@@ -152,7 +152,7 @@ Drop the exe in an empty directory and run it. On first launch, if `config.yaml`
 | `runtime.llm_send_count` | Recent messages sent per request (reset window) | `200` |
 | `runtime.max_cache_msg` | Max ring-buffer messages (≈31×llm_send_count) | `6200` |
 | `runtime.llm_timeout_sec` | LLM timeout (seconds) | `20` |
-| `runtime.max_msg_rune` | Max characters per message | `500` |
+| `runtime.max_msg_rune` | Max characters per message | `1000` |
 | `runtime.reply_send_interval_ms` | Sentence send interval: >0 sends up to 5 messages one by one; 0 = single message | `800` |
 | `runtime.im_listen_addr` | Ingress address for AstrBot-pushed events | `127.0.0.1:18090` |
 | `runtime.web_port` | Web panel port (<=0 to disable) | `8080` |

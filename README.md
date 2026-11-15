@@ -152,7 +152,7 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `runtime.llm_send_count`    | 每次发送的最近消息条数（重置窗口）               | `200`                      |
 | `runtime.max_cache_msg`     | 环形缓冲条数上限（建议 ≈31×llm_send_count） | `6200`                     |
 | `runtime.llm_timeout_sec`   | 大模型超时（秒）                        | `20`                       |
-| `runtime.max_msg_rune`      | 单条消息最大字符数                       | `500`                      |
+| `runtime.max_msg_rune`      | 单条消息最大字符数                       | `1000`                      |
 | `runtime.reply_send_interval_ms` | 分句发送间隔：>0 拆成最多 5 条逐条发；0=合成一条 | `800`                      |
 | `runtime.im_listen_addr`    | AstrBot 推送事件的监听地址               | `127.0.0.1:18090`           |
 | `runtime.web_port`          | Web 管理面板端口（<=0 禁用）              | `8080`                     |
