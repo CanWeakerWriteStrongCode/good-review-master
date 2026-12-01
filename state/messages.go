@@ -357,3 +357,30 @@ func (s *Scope) ResolveMessageID(groupID, refIdx string) string {
 	}
 	return id
 }
+
+// RepliedMessages 返回这些入站消息里已经被机器人回复过的集合。
+// 判定依据是 messages.reply_to：机器人每条出站回复都记着它回的是哪条入站消息。
+// 只认机器人自己的出站消息（message_id 是 bot- 前缀，或 user_id 等于 botID），
+// 避免把"用户引用别人"误判成"机器人已经回过"。
+func (s *Scope) RepliedMessages(groupID string, messageIDs []string, botID string) map[string]bool {
+	out := make(map[string]bool)
+	if s == nil || s.store == nil || groupID == "" || len(messageIDs) == 0 || s.store.closed.Load() {
+		return out
+	}
+	query := s.store.db.Model(&messageRow{}).
+		Where("workspace_id = ? AND group_id = ? AND reply_to IN ?", s.workspaceID, groupID, messageIDs)
+	if botID != "" {
+		query = query.Where("(message_id LIKE 'bot-%' OR user_id = ?)", botID)
+	} else {
+		query = query.Where("message_id LIKE 'bot-%'")
+	}
+	var replied []string
+	if err := query.Pluck("reply_to", &replied).Error; err != nil {
+		s.store.noteFailure("查询已回复消息", err)
+		return out
+	}
+	for _, id := range replied {
+		out[id] = true
+	}
+	return out
+}

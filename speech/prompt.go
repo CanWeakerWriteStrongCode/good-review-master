@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"good-review-master/config"
-	"good-review-master/onebot"
 )
 
 // system prompt 的拼装。只拼字符串，不读缓存、不调模型，所以单测能直接比对。
@@ -13,29 +12,15 @@ import (
 // 否则"评测全绿、线上照样回归"。
 
 // ComposeSystemPrompt 拼装发给大模型的 system prompt：
-// 可选的人格块 + 机器人身份（昵称 / 稳定 ID）+ 聊天记录约定 + 【要求】句 + 末尾的回复焦点提示。
+// 可选的人格块 + 机器人身份（昵称 / 稳定 ID）+ 聊天记录约定 + 【要求】句。
 // botID 为空时省略 ID 行（例如离线评测或拿不到 bot 身份时）。
-// requirement 是【要求】句，focus 是回复焦点提示（空串表示不追加），直答分别传
-// promptCfg.ReplyRequirement() / directFocusPrompt(event)（群 @ 用 mention 版，私聊用 focus_last）。
+// requirement 是【要求】句，直答传 promptCfg.ReplyRequirement()、批量传 BatchReplyRequirement()。
 //
 // 人格块放最前面：先立"你是谁"，再讲工具、聊天记录与要求——人格是对整段回答的总前提，
 // 而不是对某条规则的补充说明。整段 system 每轮都不变（变的是 user 里的聊天记录），
 // 所以段内顺序不影响缓存命中范围，只影响模型怎么理解指令的主次。
-func ComposeSystemPrompt(cfg *config.Config, botID, personaBlock, requirement, focus string) string {
-	systemPrompt := composeSystemPrompt(cfg, botID, personaBlock, requirement)
-	if focus != "" {
-		systemPrompt += "\n" + focus
-	}
-	return systemPrompt
-}
-
-// directFocusPrompt 直答的焦点提示：群里被点名（@ 或叫昵称）只回最后一条点名消息；
-// 私聊没有 @ 语义，仍按"最后一条消息"处理。
-func (r *Router) directFocusPrompt(event onebot.Event) string {
-	if event.IsPrivate() {
-		return r.promptCfg.FocusPrompt(true)
-	}
-	return r.promptCfg.MentionFocusPrompt()
+func ComposeSystemPrompt(cfg *config.Config, botID, personaBlock, requirement string) string {
+	return composeSystemPrompt(cfg, botID, personaBlock, requirement)
 }
 
 // ComposeProactiveSystemPrompt 主动插话变体：聊天记录约定、身份、人格块都与上面一致，

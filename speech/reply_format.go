@@ -25,8 +25,7 @@ import (
 //  6. 群聊记录随 user 消息一并附上：只给一段回复，排版器不知道"他/这个"指谁、也不清楚
 //     该保留哪些信息，改写容易跑偏；记录之后才是要改写的那条回复。
 
-// sentenceReplySchema 排版输出的 JSON Schema。strict 模式要求所有属性都进
-// required、additionalProperties 必须为 false。
+// sentenceReplySchema 单条排版输出的 JSON Schema（保留给单条调用与测试）。
 func sentenceReplySchema(max int) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{
   "type": "object",
@@ -43,19 +42,70 @@ func sentenceReplySchema(max int) json.RawMessage {
 }`, max))
 }
 
-// rewriteReply 把最终回复改写成最多 cfg.LLMConfig.ReplyMaxSentences 句短句，返回句子数组。
-// chatLog 是生成这条回复时用的同一份群聊记录（与正文同样的 JSON 行格式，可为空），
-// 排版器靠它理解上下文；botName/botID 让它在记录里认出哪条是机器人自己。
-// ReplyMaxSentences<=0（关闭排版）、输入为空，或不足 ReplyRewriteMinRunes 字（0=不设下限）时，
-// 返回只含原文的单元素切片。
+// batchSentenceSchema 批量排版输出的 JSON Schema：每个 id 一组短句。
+func batchSentenceSchema(max int) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{
+  "type": "object",
+  "properties": {
+    "replies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "integer"},
+          "sentences": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": %d,
+            "items": {"type": "string"}
+          }
+        },
+        "required": ["id", "sentences"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["replies"],
+  "additionalProperties": false
+}`, max))
+}
+
+// rewriteReply 单条排版：内部走批量入口，只是列表长度为 1。
 func (r *Router) rewriteReply(ctx context.Context, cfg *config.Config, draft, chatLog, botName, botID string) []string {
-	maxSentences := cfg.LLMConfig.ReplyMaxSentences
-	if maxSentences <= 0 || strings.TrimSpace(draft) == "" {
-		return []string{draft}
+	out := r.rewriteReplies(ctx, cfg, []ReplyItem{{ID: 0, Content: draft}}, chatLog, botName, botID)
+	if sentences := out[0]; len(sentences) > 0 {
+		return sentences
 	}
-	if minRunes := cfg.LLMConfig.ReplyRewriteMinRunes; minRunes > 0 && len([]rune(draft)) < minRunes {
-		logutil.Debug("回复较短，跳过排版", "字符数", len([]rune(draft)), "下限", minRunes)
-		return []string{draft}
+	return []string{draft}
+}
+
+// rewriteReplies 批量排版：一次调用把多条草稿各自拆成短句。
+// long_form 的目标由调用方提前标记并跳过；这里只按长度与开关决定发不发排版请求。
+func (r *Router) rewriteReplies(ctx context.Context, cfg *config.Config, items []ReplyItem, chatLog, botName, botID string) map[int64][]string {
+	out := make(map[int64][]string, len(items))
+	maxSentences := cfg.LLMConfig.ReplyMaxSentences
+	if maxSentences <= 0 {
+		for _, item := range items {
+			out[item.ID] = []string{item.Content}
+		}
+		return out
+	}
+
+	minRunes := cfg.LLMConfig.ReplyRewriteMinRunes
+	var pending []ReplyItem
+	for _, item := range items {
+		if strings.TrimSpace(item.Content) == "" {
+			out[item.ID] = []string{item.Content}
+			continue
+		}
+		if minRunes > 0 && len([]rune(item.Content)) < minRunes {
+			out[item.ID] = []string{item.Content}
+			continue
+		}
+		pending = append(pending, item)
+	}
+	if len(pending) == 0 {
+		return out
 	}
 
 	var b strings.Builder
@@ -63,37 +113,87 @@ func (r *Router) rewriteReply(ctx context.Context, cfg *config.Config, draft, ch
 		b.WriteString(line + "\n")
 	}
 	b.WriteString(fmt.Sprintf(
-		"【上限】最多 %d 句。句数按内容长短定：短就 1~2 句，长才多拆几句；不要为了凑句数硬拆，能短则短。\n", maxSentences))
+		"【上限】每条最多 %d 句。句数按内容长短定：短就 1~2 句，长才多拆几句；不要为了凑句数硬拆，能短则短。\n", maxSentences))
 	if chatLog = strings.TrimSpace(chatLog); chatLog != "" {
 		b.WriteString("【群聊记录】\n" + chatLog + "\n")
 	}
-	b.WriteString("【生成的回复】这是你（机器人）刚生成的回复，结合上面的群聊记录改写它：\n" + draft)
-	userText := b.String()
+	b.WriteString("【待改写回复】下面是机器人刚生成的多条回复，逐条改写，id 原样保留：\n")
+	for _, item := range pending {
+		fmt.Fprintf(&b, "id=%d\n草稿：%s\n---\n", item.ID, item.Content)
+	}
 	messages := []llm.Message{
 		{Role: llm.RoleSystem, Content: r.promptCfg.ReplyRewritePrompt()},
-		{Role: llm.RoleUser, Content: userText},
+		{Role: llm.RoleUser, Content: b.String()},
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, cfg.LLMTimeout)
 	defer cancel()
-	resp, err := r.llmClient.ChatStructured(ctx, messages, sentenceReplySchema(maxSentences))
+	resp, err := r.llmClient.ChatStructured(ctx, messages, batchSentenceSchema(maxSentences))
 	if err != nil {
-		logutil.Warn("回复排版失败，使用原文", "err", err, "原文字符数", len([]rune(draft)))
-		return []string{draft}
+		logutil.Warn("批量排版失败，使用原文", "err", err, "条数", len(pending))
+		for _, item := range pending {
+			out[item.ID] = []string{item.Content}
+		}
+		return out
 	}
-	sentences, err := parseSentenceReply(resp.Content)
+	parsed, err := parseSentenceItems(resp.Content)
 	if err != nil {
-		logutil.Warn("回复排版结果无法解析，使用原文", "err", err, "原始", truncateJudgeLog(resp.Content))
-		return []string{draft}
+		if len(pending) == 1 {
+			if sentences, singleErr := parseSentenceReply(resp.Content); singleErr == nil {
+				out[pending[0].ID] = limitSentences(sentences, maxSentences)
+				return out
+			}
+		}
+		logutil.Warn("批量排版结果无法解析，使用原文", "err", err, "原始", truncateJudgeLog(resp.Content))
+		for _, item := range pending {
+			out[item.ID] = []string{item.Content}
+		}
+		return out
 	}
-	if len(sentences) > maxSentences {
-		// schema 在部分后端只是提示词约束（降级到 json_object/none 时没有 grammar），
-		// 多出来的句子不丢：合并进最后一句，保证最终仍是不超过上限的句数。
-		tail := strings.Join(sentences[maxSentences-1:], "")
-		sentences = append(sentences[:maxSentences-1], tail)
+	byID := make(map[int64][]string, len(parsed))
+	for _, item := range parsed {
+		byID[item.ID] = item.Sentences
 	}
-	logutil.Debug("回复已排版", "句数", len(sentences), "原文字符数", len([]rune(draft)))
-	return sentences
+	if len(pending) == 1 && len(byID) == 1 && byID[pending[0].ID] == nil {
+		for _, sentences := range byID {
+			byID[pending[0].ID] = sentences
+		}
+	}
+	for _, item := range pending {
+		sentences := cleanSentences(byID[item.ID])
+		if len(sentences) == 0 {
+			sentences = []string{item.Content}
+		}
+		out[item.ID] = limitSentences(sentences, maxSentences)
+	}
+	logutil.Debug("批量回复已排版", "条数", len(pending))
+	return out
+}
+
+// limitSentences 把超出的句子合并进最后一句，保证最终仍不超过上限。
+func limitSentences(sentences []string, max int) []string {
+	if max <= 0 || len(sentences) <= max {
+		return sentences
+	}
+	tail := strings.Join(sentences[max-1:], "")
+	return append(sentences[:max-1], tail)
+}
+
+// parseSentenceItems 解析批量排版输出。
+func parseSentenceItems(raw string) ([]SentenceItem, error) {
+	text := stripJSONFences(raw)
+	start := strings.Index(text, "{")
+	end := strings.LastIndex(text, "}")
+	if start < 0 || end <= start {
+		return nil, fmt.Errorf("排版结果不是 JSON：%s", truncateJudgeLog(raw))
+	}
+	var payload struct {
+		Replies []SentenceItem `json:"replies"`
+	}
+	if err := json.Unmarshal([]byte(text[start:end+1]), &payload); err == nil && len(payload.Replies) > 0 {
+		return payload.Replies, nil
+	}
+	return nil, fmt.Errorf("排版结果里没有 replies：%s", truncateJudgeLog(raw))
 }
 
 // parseSentenceReply 从排版结果里取句子。容忍代码围栏、前后散文、以及

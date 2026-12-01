@@ -222,9 +222,9 @@ internal:
 	}
 }
 
-// TestFocusPrompt 验证焦点提示词按场景三选一，且分别从
-// internal.focus_context / focus_last / focus_mention 读取。
-func TestFocusPrompt(t *testing.T) {
+// TestBatchReplyRequirement 验证批量回复契约从 prompt_system.yaml 的
+// internal.batch_reply_requirement 读取；老配置没有这一段时退回内置默认值。
+func TestBatchReplyRequirement(t *testing.T) {
 	dir := t.TempDir()
 	systemPath := filepath.Join(dir, "prompt_system.yaml")
 	customPath := filepath.Join(dir, "prompt_custom.yaml")
@@ -235,28 +235,22 @@ func TestFocusPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
 	}
-	if got := pc.FocusPrompt(false); got != defaultFocusContext {
-		t.Errorf("缺省应退回整体上下文兜底，实际 %q", got)
+	if got := pc.BatchReplyRequirement(); got != defaultBatchReplyRequirement {
+		t.Errorf("缺省应退回批量回复兜底，实际 %q", got)
 	}
-	if got := pc.FocusPrompt(true); got != defaultFocusLast {
-		t.Errorf("缺省应退回最后一条兜底，实际 %q", got)
-	}
-	if got := pc.MentionFocusPrompt(); got != defaultFocusMention {
-		t.Errorf("缺省应退回点名兜底，实际 %q", got)
+	if got := pc.BatchReplyOutput(); got != defaultBatchReplyOutput {
+		t.Errorf("缺省应退回批量输出兜底，实际 %q", got)
 	}
 
-	if err := os.WriteFile(systemPath, []byte(promptSystemYAML+"\ninternal:\n  focus_context: \"看整体\"\n  focus_last: \"看最后\"\n  focus_mention: \"看点名\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(systemPath, []byte(promptSystemYAML+"\ninternal:\n  batch_reply_requirement: \"按 id 逐条回\"\n  batch_reply_output: \"只输出 replies\"\n"), 0o600); err != nil {
 		t.Fatalf("写入失败：%v", err)
 	}
 	pc.Reload()
-	if got := pc.FocusPrompt(false); got != "看整体" {
-		t.Errorf("应从 prompt_system.yaml 读取整体上下文提示，实际 %q", got)
+	if got := pc.BatchReplyRequirement(); got != "按 id 逐条回" {
+		t.Errorf("应从 prompt_system.yaml 读取批量回复契约，实际 %q", got)
 	}
-	if got := pc.FocusPrompt(true); got != "看最后" {
-		t.Errorf("应从 prompt_system.yaml 读取最后一条提示，实际 %q", got)
-	}
-	if got := pc.MentionFocusPrompt(); got != "看点名" {
-		t.Errorf("应从 prompt_system.yaml 读取点名提示，实际 %q", got)
+	if got := pc.BatchReplyOutput(); got != "只输出 replies" {
+		t.Errorf("应从 prompt_system.yaml 读取批量输出契约，实际 %q", got)
 	}
 }
 
@@ -322,7 +316,7 @@ func TestPromptSystem示例含内置提示词(t *testing.T) {
 	for _, key := range []string{
 		"reply_requirement", "add_persona", "proactive_judge_role", "proactive_judge_mechanical",
 		"proactive_judge_vibe", "proactive_judge_output", "proactive_judge_persona_intro",
-		"proactive_requirement", "focus_context", "focus_last", "focus_mention", "reply_rewrite", "image_describe",
+		"proactive_requirement", "batch_reply_requirement", "batch_reply_output", "reply_rewrite", "image_describe",
 	} {
 		if strings.TrimSpace(cfg.Internal[key]) == "" {
 			t.Errorf("prompt_system_example.yaml 缺少 internal.%s", key)

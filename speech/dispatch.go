@@ -41,7 +41,7 @@ func (r *Router) ReplyAddressedNow(ctx context.Context, content string, event on
 	// 与 routeMessage 同一个剥前缀函数：这里不匹配关键字，但正文仍要去掉 @昵称。
 	text := stripCQPrefix(content, cfg)
 	systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
-		r.promptCfg.ReplyRequirement(), r.directFocusPrompt(event))
+		r.promptCfg.ReplyRequirement())
 	r.replyDefaultNow(ctx, text, event, groupID, systemPrompt, snapshot)
 }
 
@@ -77,7 +77,7 @@ func (r *Router) routeMessage(ctx context.Context, content string, event onebot.
 		// 未命中：走普通问答。人格块与焦点提示在这里一次拼好：
 		// 人格在最前（先立角色），焦点在最后（决定这次回应到哪）。
 		systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
-			r.promptCfg.ReplyRequirement(), r.directFocusPrompt(event))
+			r.promptCfg.ReplyRequirement())
 		if sync {
 			r.replyDefaultNow(ctx, text, event, groupID, systemPrompt, snapshot)
 		} else {
@@ -102,8 +102,7 @@ func (r *Router) routeMessage(ctx context.Context, content string, event onebot.
 	if route.Persona != nil {
 		persona = RenderPersona(*route.Persona, route.SharedRules)
 	}
-	// 有人直接 @ 机器人说话：只回最后一条点名消息，避免把回复铺到更早的 @ 或别的话题上。
-	systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), persona, r.promptCfg.ReplyRequirement(), r.directFocusPrompt(event))
+	systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), persona, r.promptCfg.ReplyRequirement())
 	span.SetAttributes(attribute.String("speech.keyword", route.Keyword),
 		attribute.String("speech.category", route.Category))
 	if sync && route.Category == "chat_review" {

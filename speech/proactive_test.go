@@ -22,19 +22,20 @@ import (
 // ---- 纯函数：解析与窗口 ----
 
 func TestParseJudgeVerdict(t *testing.T) {
-	yes := true
-	no := false
-
 	cases := []struct {
 		name    string
 		raw     string
-		want    *bool
+		wantIDs []int64
 		wantErr bool
 	}{
-		{name: "干净JSON", raw: `{"reply": true, "reason": "值得接话"}`, want: &yes},
-		{name: "代码围栏", raw: "```json\n{\"reply\": false, \"reason\": \"私聊\"}\n```", want: &no},
-		{name: "前后有散文", raw: `我觉得应该回：{"reply": true, "reason": "有人提问"} 完毕`, want: &yes},
-		{name: "缺reply字段", raw: `{"reason": "没有结论"}`, wantErr: true},
+		{name: "干净JSON", raw: `{"focus": [{"id": 1287, "long_form": false, "reason": "值得接话"}]}`, wantIDs: []int64{1287}},
+		{name: "空列表", raw: `{"focus": []}`},
+		{name: "代码围栏", raw: "```json\n{\"focus\": []}\n```"},
+		{name: "前后有散文", raw: `我觉得应该回：{"focus": [{"id": 1288, "long_form": true, "reason": "有人提问"}]} 完毕`, wantIDs: []int64{1288}},
+		{name: "缺focus字段", raw: `{"reason": "没有结论"}`, wantErr: true},
+		{name: "focus不是数组", raw: `{"focus": "最后一条消息"}`, wantErr: true},
+		{name: "旧格式降级为单条", raw: `{"reply": true, "long_form": true, "focus": "最后一条消息", "reason": "值得回"}`, wantIDs: []int64{0}},
+		{name: "旧格式不回", raw: `{"reply": false, "long_form": false, "focus": "整体上下文", "reason": "不回"}`},
 		{name: "非JSON", raw: "不回", wantErr: true},
 		{name: "空输出", raw: "", wantErr: true},
 	}
@@ -50,8 +51,13 @@ func TestParseJudgeVerdict(t *testing.T) {
 			if err != nil {
 				t.Fatalf("解析失败：%v", err)
 			}
-			if got.Reply == nil || *got.Reply != *tc.want {
-				t.Fatalf("reply = %v，期望 %v", got.Reply, *tc.want)
+			if len(got.Focus) != len(tc.wantIDs) {
+				t.Fatalf("focus = %+v，期望 %d 条", got.Focus, len(tc.wantIDs))
+			}
+			for i, id := range tc.wantIDs {
+				if got.Focus[i].ID != id {
+					t.Fatalf("focus[%d].id = %d，期望 %d", i, got.Focus[i].ID, id)
+				}
 			}
 		})
 	}
@@ -265,7 +271,7 @@ func Test裁判与生成用同一份窗口(t *testing.T) {
 	cfg := proactiveTestConfig()
 	cfg.LLMSendCount = 3
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": true, "reason": "有群友提问"}`)
+	fake.SetJSONReply(`{"focus": [{"id": 0, "long_form": false, "reason": "有群友提问"}]}`)
 	fake.SetReply("嗯")
 
 	contents := []string{"第1条消息", "第2条消息", "第3条消息", "第4条消息", "第5条消息", "第6条消息"}
@@ -343,7 +349,7 @@ func assertJudgeAndGenSameWindow(t *testing.T, fake *testutil.FakeLLM, when stri
 func TestProactive判定为是要生成回复(t *testing.T) {
 	cfg := proactiveTestConfig()
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": true, "reason": "有群友提问"}`)
+	fake.SetJSONReply(`{"focus": [{"id": 0, "long_form": false, "reason": "有群友提问"}]}`)
 	fake.SetReply("可以这样解决：……")
 
 	seedMessages(instance, cfg,
@@ -395,7 +401,7 @@ func TestProactive判定为是要生成回复(t *testing.T) {
 func TestProactive判定为否不生成(t *testing.T) {
 	cfg := proactiveTestConfig()
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": false, "reason": "两人私聊"}`)
+	fake.SetJSONReply(`{"focus": []}`)
 
 	seedMessages(instance, cfg,
 		conversation.Message{MessageID: "m1", GroupID: "g1", UserID: "u1", Nickname: "张三", Content: "晚上吃啥"},

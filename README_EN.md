@@ -126,9 +126,9 @@ Drop the exe in an empty directory and run it. On first launch, if `config.yaml`
 | `bot.allow_workspace_accounts` | Workspace IDs allowed to auto-provision: `platform_kind_account` (e.g. `qq_official_bot_1906xxxx`; `*` for all; YAML list or comma-separated string) | `["qq_official_bot_1906xxxx"]` |
 | `bot.record_only_accounts` | Workspace IDs that only record and never reply (same syntax as `allow_workspace_accounts`, `*` not allowed): messages are still stored, image-tagged and cached, but the account never @-replies, answers DMs or joins proactively; when mentioned or DM'ed it answers a single fixed line. Use it for the standby bot of a primary/standby pair | `["qq_official_bot_1904xxxx"]` |
 | `bot.proactive_enabled` | Proactive replies: let the LLM decide whether to join when not mentioned | `false` |
-| `bot.proactive_cooldown_sec` | Per-group cooldown after a proactive reply (0 = no cooldown) | `90` |
+| `bot.proactive_cooldown_sec` | Per-group cooldown after a proactive reply (0 = no cooldown) | `0` |
 | `bot.proactive_max_streak` | Max consecutive proactive replies on one topic (0 = never) | `5` |
-| `bot.proactive_judge_interval_sec` | Minimum interval between judge runs, measured from the previous start (0 = none) | `20` |
+| `bot.proactive_judge_interval_sec` | Minimum interval between judge runs, measured from the previous start (0 = none) | `0` |
 | `bot.proactive_judge_timeout_sec` | Judge timeout (timeout = no reply; 0 = use `runtime.llm_timeout_sec`) | `20` |
 | `bot.proactive_judge_images` | Max images attached per judge (0 = image messages skipped) | `1` |
 | `llm.provider` | Always `openai` (OpenAI-compatible) | `openai` |
@@ -211,14 +211,14 @@ rules:
 
 Add a new variant by adding an entry under the same list — no code changes needed. If a `persona` block is present, all 5 fields are required; it is rendered at the tail of the user message sent to the LLM (see [Core Mechanisms](#core-mechanisms)).
 
-`internal` holds the built-in features' own prompts. Edit them directly in `prompt_system.yaml`; hot reload picks them up. The first three are listed in the order they are assembled into the reply system prompt; the last four are standalone calls:
+`internal` holds the built-in features' own prompts. Edit them directly in `prompt_system.yaml`; hot reload picks them up. The first three are assembled into the reply system prompt in order; the rest are standalone calls:
 
 1. `internal.reply_requirement`: the 【要求】 line in the system prompt for @ replies
-2. `internal.proactive_requirement`: the 【要求】 line used instead when replying proactively
-3. `internal.focus_mention` / `internal.focus_last` / `internal.focus_context`: the focus hint appended at the end of the system prompt; a group mention always uses `focus_mention` (reply only to the last message that called the bot), private chat uses `focus_last`, proactive replies pick one via the judge's `focus`
-4. `internal.proactive_judge`: the judge prompt that decides whether to reply proactively to a non-@ message; it outputs `reply / long_form / focus / reason` (never reply when the last message @s someone other than the bot)
+2. `internal.batch_reply_requirement`: appended after 【要求】 for batch replies; answer every id in 【需要回复的消息】 once, without merging or omitting any
+3. `internal.proactive_requirement`: the 【要求】 line used instead when replying proactively
+4. `internal.proactive_judge`: the judge prompt that decides which candidates in the batch are worth a proactive reply; it outputs a `focus` object list (`id / long_form / reason`), where an empty array means no reply, and addressed candidates must appear in the list
 5. `internal.add_persona`: system prompt used by `#添加人格` when generating a prompt + persona
-6. `internal.reply_rewrite`: formatting prompt that rewrites the drafted reply into at most N short sentences (N = `llm.reply_max_sentences`); the request carries the bot identity, the chat log used to generate the reply and the reply itself, and asks the model to preserve the original tone
+6. `internal.reply_rewrite`: formatting prompt that rewrites the drafted replies into at most N short sentences each (N = `llm.reply_max_sentences`); the request carries the bot identity, the chat log used to generate the replies and every draft, and asks the model to preserve the original tone
 7. `internal.image_describe`: generates a chat-independent description of a newly received image (type / topic / information level / whether it has text) into the global `image_notes` library, so the candidate list can decide whether the full image is worth viewing
 
 ## Command System

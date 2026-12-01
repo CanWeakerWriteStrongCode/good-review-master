@@ -157,3 +157,31 @@ func TestBackfillSelfUserID只填空发送者(t *testing.T) {
 		t.Fatalf("重复回填应改 0 行，实际 %d, %v", again, err)
 	}
 }
+
+// RepliedMessages 只认机器人自己的出站消息：bot- 合成 ID 或 user_id 命中 botID。
+// 用户引用别人的 reply_to 不能被算成"机器人已经回过"。
+func TestRepliedMessages只认机器人出站(t *testing.T) {
+	_, scope := openTemp(t)
+	for _, msg := range []conversation.Message{
+		{GroupID: "g1", MessageID: "bot-1", UserID: "bot", Content: "回了", ReplyToID: "m1", Time: 1},
+		{GroupID: "g1", MessageID: "bot-2", UserID: "bot", Content: "又回", ReplyToID: "m1", Time: 2},
+		{GroupID: "g1", MessageID: "real-3", UserID: "bot", Content: "回传", ReplyToID: "m4", Time: 3},
+		{GroupID: "g1", MessageID: "u-1", UserID: "u2", Content: "引用别人", ReplyToID: "m3", Time: 4},
+	} {
+		scope.SaveMessage(msg)
+	}
+
+	got := scope.RepliedMessages("g1", []string{"m1", "m2", "m3", "m4"}, "bot")
+	if !got["m1"] {
+		t.Fatal("m1 被多条出站消息引用，应判为已回复")
+	}
+	if got["m2"] {
+		t.Fatal("没有出站消息指向 m2")
+	}
+	if got["m3"] {
+		t.Fatal("用户引用不应算机器人已回复")
+	}
+	if !got["m4"] {
+		t.Fatal("user_id 命中 botID 的入站回传也应算已回复")
+	}
+}

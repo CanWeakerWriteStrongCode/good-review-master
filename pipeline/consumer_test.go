@@ -369,3 +369,125 @@ func Test看不见队列的缓冲不能直接套Consumer(t *testing.T) {
 	}()
 	NewConsumer(ConsumerOptions{Name: "opaque", Buffer: opaqueBuffer{}})
 }
+
+// 队列不足一批时，首条到达后要等 Linger 再取，给同一会话的后续消息一个攒批窗口。
+func TestConsumer不足一批时先等Linger(t *testing.T) {
+	buf := NewMemoryBuffer(10, 10)
+	got := make(chan int, 1)
+	consumer := NewConsumer(ConsumerOptions{
+		Name:   "test",
+		Buffer: buf,
+		Config: func() ConsumerConfig {
+			return ConsumerConfig{Batch: 3, Linger: 200 * time.Millisecond, Concurrency: 1}
+		},
+		Handler: func(ctx context.Context, key string, items []Item) []FailedItem {
+			got <- len(items)
+			return nil
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	consumer.Run(ctx)
+
+	start := time.Now()
+	if err := buf.Put(ctx, mustItem(t, NodeSync, "k", "one", struct{}{})); err != nil {
+		t.Fatal(err)
+	}
+	consumer.Submit("k")
+
+	select {
+	case n := <-got:
+		if n != 1 {
+			t.Fatalf("本批条数 = %d，期望 1", n)
+		}
+		if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+			t.Fatalf("不足一批时应等 Linger，实际只用了 %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 handler 超时")
+	}
+}
+
+// 队列里已经够一批时不等 Linger：积压是上一轮处理期间攒下的，再等只是白拖延迟。
+func TestConsumer满批不等Linger(t *testing.T) {
+	buf := NewMemoryBuffer(10, 10)
+	got := make(chan int, 1)
+	consumer := NewConsumer(ConsumerOptions{
+		Name:   "test",
+		Buffer: buf,
+		Config: func() ConsumerConfig {
+			return ConsumerConfig{Batch: 3, Linger: 500 * time.Millisecond, Concurrency: 1}
+		},
+		Handler: func(ctx context.Context, key string, items []Item) []FailedItem {
+			got <- len(items)
+			return nil
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	consumer.Run(ctx)
+
+	for _, id := range []string{"a", "b", "c"} {
+		if err := buf.Put(ctx, mustItem(t, NodeSync, "k", id, struct{}{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	consumer.Submit("k")
+
+	select {
+	case n := <-got:
+		if n != 3 {
+			t.Fatalf("本批条数 = %d，期望 3", n)
+		}
+		if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+			t.Fatalf("满批不应等 Linger，实际用了 %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 handler 超时")
+	}
+}
+
+// Linger 等待期间新到的同会话消息会被补进本批。
+func TestConsumerLinger期间补足一批(t *testing.T) {
+	buf := NewMemoryBuffer(10, 10)
+	got := make(chan int, 1)
+	consumer := NewConsumer(ConsumerOptions{
+		Name:   "test",
+		Buffer: buf,
+		Config: func() ConsumerConfig {
+			return ConsumerConfig{Batch: 3, Linger: 200 * time.Millisecond, Concurrency: 1}
+		},
+		Handler: func(ctx context.Context, key string, items []Item) []FailedItem {
+			got <- len(items)
+			return nil
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	consumer.Run(ctx)
+
+	start := time.Now()
+	if err := buf.Put(ctx, mustItem(t, NodeSync, "k", "a", struct{}{})); err != nil {
+		t.Fatal(err)
+	}
+	consumer.Submit("k")
+	time.Sleep(50 * time.Millisecond)
+	for _, id := range []string{"b", "c"} {
+		if err := buf.Put(ctx, mustItem(t, NodeSync, "k", id, struct{}{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	select {
+	case n := <-got:
+		if n != 3 {
+			t.Fatalf("Linger 期间到达的消息应补进本批，实际 %d 条", n)
+		}
+		if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+			t.Fatalf("应在 Linger 结束后才处理，实际 %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 handler 超时")
+	}
+}

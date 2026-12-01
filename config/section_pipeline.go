@@ -22,7 +22,7 @@ type pipelineSection struct {
 	AssetConcurrency *int `yaml:"asset_concurrency"`
 	AssetRetries     *int `yaml:"asset_retries"`
 
-	AgentBatch       *int `yaml:"agent_batch"`
+	AgentMaxBatch    *int `yaml:"agent_max_batch"`
 	AgentLingerMs    *int `yaml:"agent_linger_ms"`
 	AgentConcurrency *int `yaml:"agent_concurrency"`
 	AgentRetries     *int `yaml:"agent_retries"`
@@ -42,10 +42,10 @@ type pipelineSection struct {
 const (
 	defaultSyncBatch          = 20
 	defaultAssetBatch         = 4
-	defaultAgentBatch         = 1
+	defaultAgentMaxBatch      = 10
 	defaultSyncLingerMs       = 20
 	defaultAssetLingerMs      = 20
-	defaultAgentLingerMs      = 0
+	defaultAgentLingerMs      = 300
 	defaultSyncConcurrency    = 8
 	defaultAssetConcurrency   = 3
 	defaultAgentConcurrency   = 3
@@ -79,7 +79,7 @@ func (s *pipelineSection) SetDefaults() {
 	set(&s.AssetLingerMs, defaultAssetLingerMs)
 	set(&s.AssetConcurrency, defaultAssetConcurrency)
 	set(&s.AssetRetries, defaultRetries)
-	set(&s.AgentBatch, defaultAgentBatch)
+	set(&s.AgentMaxBatch, defaultAgentMaxBatch)
 	set(&s.AgentLingerMs, defaultAgentLingerMs)
 	set(&s.AgentConcurrency, defaultAgentConcurrency)
 	set(&s.AgentRetries, defaultRetries)
@@ -100,7 +100,7 @@ func (s *pipelineSection) Validate() error {
 		{"pipeline.sync_concurrency", s.SyncConcurrency},
 		{"pipeline.asset_batch", s.AssetBatch},
 		{"pipeline.asset_concurrency", s.AssetConcurrency},
-		{"pipeline.agent_batch", s.AgentBatch},
+		{"pipeline.agent_max_batch", s.AgentMaxBatch},
 		{"pipeline.agent_concurrency", s.AgentConcurrency},
 		{"pipeline.command_batch", s.CommandBatch},
 		{"pipeline.command_concurrency", s.CommandConcurrency},
@@ -145,7 +145,7 @@ func (s *pipelineSection) convert() PipelineConf {
 		AssetLinger:        ms(s.AssetLingerMs),
 		AssetConcurrency:   *s.AssetConcurrency,
 		AssetRetries:       *s.AssetRetries,
-		AgentBatch:         *s.AgentBatch,
+		AgentMaxBatch:      *s.AgentMaxBatch,
 		AgentLinger:        ms(s.AgentLingerMs),
 		AgentConcurrency:   *s.AgentConcurrency,
 		AgentRetries:       *s.AgentRetries,

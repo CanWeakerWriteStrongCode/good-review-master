@@ -69,34 +69,35 @@ const defaultProactiveJudgeVibe = `【氛围层·机械层没命中时才看】
 7. 群友话里有"求回应"的潜台词：分享趣事、自嘲、吐槽、抛梗，明显希望大家捧个场——这种常常值得回一句，别让对方冷场。
 内敛、正式的角色通常只认前几条；外放、爱逗人的角色，第 6、7 条也成立。按"这个角色会不会这么做"判断，不要为了热闹硬接。`
 
-// defaultProactiveJudgeOutput 是判官的输出契约：focus / long_form 的口径与 JSON 形状。
+// defaultProactiveJudgeOutput 是判官的输出契约：focus 列表、long_form 口径与 JSON 形状。
 // 放最后一段，让"只输出 JSON"是模型读到的最后一句。
 const defaultProactiveJudgeOutput = `【输出】只输出 JSON，不要代码块、不要解释。
-focus（不回时填"整体上下文"即可）：
-- "最后一条消息"：最后一条是独立提问、追问或点名，或与前文无关，只需回应它；
-- "整体上下文"：话题在延续、需要承接前文，或最后一条只有结合上文才看得懂，按整段语境回应。
-long_form（是否需要查资料 / 正式知识型长篇解答）：
-- true：需要查证事实、新闻、数据、规则，或在解释概念、教程、对比等必须完整展开的问题；
-- false：日常闲聊、接梗、简短问答。
-格式：{"reply": true 或 false, "long_form": true 或 false, "focus": "整体上下文 或 最后一条消息", "reason": "不超过 20 字的理由"}`
+focus 是数组，每条 = 一条值得回复的候选消息：
+- id：候选消息的 message_id，原样复制；
+- long_form：这条是否需要查资料 / 正式知识型长篇解答。true：需要查证事实、新闻、数据、规则，或在解释概念、教程、对比等必须完整展开的问题；false：日常闲聊、接梗、简短问答；
+- reason：不超过 20 字的理由。
+候选里标记【必须回复】的消息一定要放进 focus；其余按规则决定。整批都不值得回时输出 {"focus": []}。
+格式：{"focus": [{"id": 123, "long_form": false, "reason": "有群友提问"}]}`
 
 // defaultJudgePersonaIntro 是判官人格片的外壳：只在群设了人格时出现，拼在四段规则之前。
 // 必须写明"只决定氛围层"，否则人格会把机械层一起带走。
 const defaultJudgePersonaIntro = `【你扮演的角色】以下是你在群里的人格，用来判断这件事与你是否相关、你愿不愿意接。它只决定氛围层的尺度，不改变机械层。`
 
-// defaultFocusContext / defaultFocusLast / defaultFocusMention 是生成回复时追加的
-// "回复焦点"提示词兜底（正常从 internal.focus_context / focus_last / focus_mention 读取）：
-// 群里被点名用 focus_mention（只回最后一条找机器人的消息）；私聊与直接 @ 以外的
-// 直答用 focus_last；主动接话按裁判给出的 focus 二选一。
-const (
-	defaultFocusContext = "【回复焦点】结合整体上下文：先理解整段聊天的话题和来龙去脉，再回应最后一条消息，不要只盯着最后一句孤立作答。"
-	defaultFocusLast    = "【回复焦点】只回复最后一条消息，不要回答多余的内容；前文仅用于理解语境。"
-	defaultFocusMention = "【回复焦点】只回复最后一条找你（@ 你或叫你昵称）的消息，不要回答更早的消息；前文仅用于理解语境。"
-)
-
 // defaultReplyRequirement 是 @ 回复时 system prompt 里"【要求】"句的兜底：
 // 正常从 prompt_system.yaml 的 internal.reply_requirement 读取，老配置文件没有这一段时用这份。
 const defaultReplyRequirement = "【要求】发给你的内容是聊天记录，继续聊天或者执行指令后回复。"
+
+// defaultBatchReplyRequirement 是批量回复时追加在【要求】句后面的批量契约：
+// 一次为多条候选消息各写一条回复，按 id 归属。
+const defaultBatchReplyRequirement = "【批量要求】本次需要回复多条消息。请只针对【需要回复的消息】里列出的 id 逐条作答，" +
+	"每条回复独立成文、id 原样保留，不要合并、不要遗漏，也不要回复列表之外的消息。"
+
+// defaultBatchReplyOutput 是批量生成的输出形状：固定指令放 system，具体 id 在 user 里。
+const defaultBatchReplyOutput = `【批量输出】只输出 JSON，不要代码块、不要解释：
+{"replies": [{"id": 123, "content": "这一条消息的回复"}]}
+- id 原样复制【需要回复的消息】里列出的 id；
+- 每条回复独立成文，不要合并、不要复述其它目标；
+- 不在列表里的消息不要输出。`
 
 // defaultImageDescribe 是"入库图片描述"的系统提示词兜底：
 // 图片进群时把降采样图发回来，生成一句与聊天语境无关的内容摘要，供后续判断是否值得看原图。
@@ -112,12 +113,13 @@ const defaultImageDescribe = `你是一个图片描述器。用一两句话说�
 
 // defaultReplyRewrite 是"最终回复再排一次版"的系统提示词兜底：
 // 模型出稿后，连同群聊记录一起发回来，用 JSON schema 约束成最多 N 句短句（N 在 user 消息里给）。
-const defaultReplyRewrite = `你是群聊回复的排版器。用户消息里有群聊记录和机器人刚生成的一条回复，结合上下文理解后把它改写成短句（句数上限以用户消息为准）：
+const defaultReplyRewrite = `你是群聊回复的排版器。用户消息里有群聊记录和机器人刚生成的多条回复，结合上下文逐条理解后把它们改写成短句（每条句数上限以用户消息为准）：
+- 每条回复独立排版，id 原样保留，不要合并、不要遗漏；
 - 句数由内容长短决定：短就 1~2 句，长才多拆几句；不要为了凑数把一句话硬拆成几句；
 - 保持原回复的语气、人称和人格色彩：只调整断句和长度，不要改成生硬的书面语、客服腔或新闻播报腔；
 - 可以适当删减，以应对多个短句的形式；
 - 每句尽量短（一般不超过 50 字），口语化，像真人在群里发消息；
-- 只输出 JSON，不要解释：{"sentences": ["第一句", "第二句"]}。键名必须是 sentences，值是字符串数组，一句一个元素。
+- 只输出 JSON，不要解释：{"replies": [{"id": 123, "sentences": ["第一句", "第二句"]}]}。键名必须是 replies / id / sentences，sentences 是字符串数组，一句一个元素。
   后端不支持 JSON schema 时（response_format 被降级），这一句就是唯一的形状约束，不要换成别的键名。`
 
 // defaultProactiveRequirement 是主动插话（裁判判定要回后）生成回复时，
@@ -348,6 +350,16 @@ func (pc *PromptConfig) ReplyRequirement() string {
 	return pc.internalPrompt("reply_requirement", defaultReplyRequirement)
 }
 
+// BatchReplyRequirement 返回批量回复时追加在【要求】句后的批量契约。
+func (pc *PromptConfig) BatchReplyRequirement() string {
+	return pc.internalPrompt("batch_reply_requirement", defaultBatchReplyRequirement)
+}
+
+// BatchReplyOutput 返回批量生成的 JSON 输出契约（固定指令，missing 时用内置默认值）。
+func (pc *PromptConfig) BatchReplyOutput() string {
+	return pc.internalPrompt("batch_reply_output", defaultBatchReplyOutput)
+}
+
 // ProactiveRequirement 返回主动插话生成回复时 system prompt 里的【要求】句。
 func (pc *PromptConfig) ProactiveRequirement() string {
 	return pc.internalPrompt("proactive_requirement", defaultProactiveRequirement)
@@ -363,21 +375,6 @@ func (pc *PromptConfig) ReplyRewritePrompt() string {
 // internal.image_describe）。描述只写图本身，跨群/跨账号复用。
 func (pc *PromptConfig) ImageDescribePrompt() string {
 	return pc.internalPrompt("image_describe", defaultImageDescribe)
-}
-
-// FocusPrompt 返回生成回复时追加的"回复焦点"提示词：
-// focusLast=true 聚焦最后一条（私聊等没有 @ 语义的直答用它），否则按整体上下文。
-func (pc *PromptConfig) FocusPrompt(focusLast bool) string {
-	if focusLast {
-		return pc.internalPrompt("focus_last", defaultFocusLast)
-	}
-	return pc.internalPrompt("focus_context", defaultFocusContext)
-}
-
-// MentionFocusPrompt 返回群里被点名（@ 或叫昵称）直答时的焦点提示词：
-// 只回最后一条找机器人的消息，别翻回更早的 @ 作答。
-func (pc *PromptConfig) MentionFocusPrompt() string {
-	return pc.internalPrompt("focus_mention", defaultFocusMention)
 }
 
 // internalPrompt 取 prompt_system.yaml 的 internal.<key>；缺失或为空时退回内置默认值，

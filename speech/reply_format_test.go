@@ -212,35 +212,35 @@ func Test回复排版关闭时不调用(t *testing.T) {
 	}
 }
 
-// TestJudgeVerdict不再输出背景 裁判只给结论字段：
+// TestJudgeVerdict不再输出背景 裁判只给 focus 列表：
 // 老提示词多给的 background 会被忽略，schema 里也不该再有它。
 func TestJudgeVerdict不再输出背景(t *testing.T) {
-	verdict, err := parseJudgeVerdict(`{"reply": true, "long_form": false, "focus": "最后一条消息", "background": "旧字段", "reason": "闲聊"}`)
+	verdict, err := parseJudgeVerdict(`{"focus": [{"id": 1287, "long_form": false, "reason": "闲聊"}], "background": "旧字段"}`)
 	if err != nil {
 		t.Fatalf("多出的旧字段不应导致解析失败：%v", err)
 	}
-	if !verdict.shouldReply() {
-		t.Fatal("reply=true 应被解析出来")
+	if !verdict.hasFocus() {
+		t.Fatal("focus 数组应被解析出来")
 	}
 	if strings.Contains(string(proactiveVerdictSchema), `"background"`) {
 		t.Fatal("裁判 schema 不应再包含 background")
 	}
 }
 
-// TestJudgeVerdictLongForm 裁判新增 long_form：解析为 true；老输出缺字段时按 false。
+// TestJudgeVerdictLongForm 裁判的 long_form 按条给出：解析为 true；缺字段时按 false。
 func TestJudgeVerdictLongForm(t *testing.T) {
-	withField, err := parseJudgeVerdict(`{"reply": true, "long_form": true, "focus": "最后一条消息", "reason": "查资料"}`)
+	withField, err := parseJudgeVerdict(`{"focus": [{"id": 1287, "long_form": true, "reason": "查资料"}]}`)
 	if err != nil {
 		t.Fatalf("解析失败：%v", err)
 	}
-	if !withField.LongForm {
+	if !withField.firstLongForm() {
 		t.Fatal("long_form=true 应被解析出来")
 	}
-	without, err := parseJudgeVerdict(`{"reply": true, "focus": "最后一条消息", "reason": "闲聊"}`)
+	without, err := parseJudgeVerdict(`{"focus": [{"id": 1287, "reason": "闲聊"}]}`)
 	if err != nil {
 		t.Fatalf("缺 long_form 不应报错：%v", err)
 	}
-	if without.LongForm {
+	if without.firstLongForm() {
 		t.Fatal("缺 long_form 时按 false 处理")
 	}
 	if !strings.Contains(string(proactiveVerdictSchema), "long_form") {
@@ -254,7 +254,7 @@ func Test直答知识型长篇跳过排版(t *testing.T) {
 	cfg := proactiveTestConfig()
 	cfg.LLMConfig.ReplyMaxSentences = 5
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": false, "long_form": true, "focus": "最后一条消息", "reason": "知识型"}`)
+	fake.SetJSONReply(`{"focus": [{"id": 0, "long_form": true, "reason": "知识型"}]}`)
 	fake.SetReply("这是一个需要完整展开的知识型答案，包含背景、原因和结论。")
 	fake.SetStructuredReply(`{"sentences":["不该用到"]}`)
 
@@ -288,7 +288,7 @@ func Test直答普通问答仍然排版(t *testing.T) {
 	cfg := proactiveTestConfig()
 	cfg.LLMConfig.ReplyMaxSentences = 5
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": true, "long_form": false, "focus": "最后一条消息", "reason": "闲聊"}`)
+	fake.SetJSONReply(`{"focus": [{"id": 0, "long_form": false, "reason": "闲聊"}]}`)
 	fake.SetReply(strings.Repeat("原稿一句话，先说结论再说原因。", 10))
 	fake.SetStructuredReply(`{"sentences":["拆成两句","这是第二句"]}`)
 
@@ -308,7 +308,7 @@ func Test直答普通问答仍然排版(t *testing.T) {
 
 	structured := fake.StructuredCalls()[0]
 	userMsg := structured.Messages[len(structured.Messages)-1].Content
-	for _, want := range []string{"ID：bot-openid", "【群聊记录】", "@bot(bot-openid) 在吗", "【生成的回复】"} {
+	for _, want := range []string{"ID：bot-openid", "【群聊记录】", "@bot(bot-openid) 在吗", "【待改写回复】"} {
 		if !strings.Contains(userMsg, want) {
 			t.Fatalf("排版请求缺少 %q：%s", want, userMsg)
 		}
@@ -324,7 +324,7 @@ func Test主动接话知识型长篇跳过排版(t *testing.T) {
 	cfg := proactiveTestConfig()
 	cfg.LLMConfig.ReplyMaxSentences = 5
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": true, "long_form": true, "focus": "整体上下文", "reason": "需要解释"}`)
+	fake.SetJSONReply(`{"focus": [{"id": 0, "long_form": true, "reason": "需要解释"}]}`)
 	fake.SetReply("一段需要完整展开的解释。")
 	fake.SetStructuredReply(`{"sentences":["不该用到"]}`)
 
@@ -355,7 +355,7 @@ func Test主动接话排版带上聊天记录(t *testing.T) {
 	cfg := proactiveTestConfig()
 	cfg.LLMConfig.ReplyMaxSentences = 5
 	instance, fake := newProactiveTestRouter(t, cfg)
-	fake.SetJSONReply(`{"reply": true, "long_form": false, "focus": "整体上下文", "reason": "回答问题"}`)
+	fake.SetJSONReply(`{"focus": [{"id": 0, "long_form": false, "reason": "回答问题"}]}`)
 	fake.SetReply(strings.Repeat("先看日志再定位问题。", 10))
 	fake.SetStructuredReply(`{"sentences":["先看日志","再定位问题"]}`)
 
@@ -373,7 +373,7 @@ func Test主动接话排版带上聊天记录(t *testing.T) {
 		t.Fatalf("等待异步任务失败：%v", err)
 	}
 	userMsg := fake.StructuredCalls()[0].Messages[len(fake.StructuredCalls()[0].Messages)-1].Content
-	for _, want := range []string{"【群聊记录】", "有人知道这个报错怎么解吗", "【生成的回复】"} {
+	for _, want := range []string{"【群聊记录】", "有人知道这个报错怎么解吗", "【待改写回复】"} {
 		if !strings.Contains(userMsg, want) {
 			t.Fatalf("主动接话的排版请求缺少 %q：%s", want, userMsg)
 		}

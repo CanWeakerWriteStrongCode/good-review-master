@@ -379,6 +379,8 @@ func (m *Manager) load(id, platform, accountKind, account string) (*Workspace, e
 		// 选窗锚点也要落库：它是"上次发到哪"的位置，重启后靠它接着往后加，
 		// 不然每个群重启后第一次请求都得当冷启动处理。
 		ws.Router.SetAnchorSink(st.SaveAnchor)
+		// 已经回复过的入站消息：窗口里看不到那条出站回复时按 messages.reply_to 兜底。
+		ws.Router.SetRepliedLookup(st.RepliedMessages)
 		ws.Router.SetSendLedger(sendLedger{scope: st})
 	}
 

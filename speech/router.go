@@ -90,6 +90,10 @@ type Router struct {
 	// nil 时只写内存，行为与接入前一致。
 	saveAnchor func(groupID string, anchor conversation.LLMAnchor)
 
+	// repliedLookup 查库里"已经被机器人回复过"的入站消息 ID（messages.reply_to）。
+	// 聊天窗口里通常就能看到，窗口缺失或过期时用它兜底。nil 时只靠窗口。
+	repliedLookup func(groupID string, messageIDs []string, botID string) map[string]bool
+
 	// ledger 发送台账：动作编号为键，重试时跳过已发动作。
 	ledger SendLedger
 }
@@ -150,6 +154,12 @@ func (r *Router) SetMessageSink(sink func(conversation.Message) int64) { r.saveM
 // 不用每个群重新攒一遍前缀。nil 时锚点只留在内存。
 func (r *Router) SetAnchorSink(sink func(groupID string, anchor conversation.LLMAnchor)) {
 	r.saveAnchor = sink
+}
+
+// SetRepliedLookup 注入"已被机器人回复过"的库查询（State.RepliedMessages），
+// 用于窗口里看不到那条回复时兜底过滤。
+func (r *Router) SetRepliedLookup(fn func(groupID string, messageIDs []string, botID string) map[string]bool) {
+	r.repliedLookup = fn
 }
 
 // SetSendLedger 注入发送台账（state.db 实现）。nil 时保持进程内台账。

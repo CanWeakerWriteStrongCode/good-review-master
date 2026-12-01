@@ -96,6 +96,7 @@ func (r *Router) deliverChat(ctx context.Context, reply *Reply) error {
 	if err := r.sendReply(ctx, reply.Event, reply.ChatID, reply.Mention, reply.Sentences, r.appCfg()); err != nil {
 		return err
 	}
+	r.proactive.noteDirect(reply.ChatID, time.Now())
 	// 保存锚点（窗口首条 + 末条 message_id）。只有整次发送完成才推进，
 	// 未发出的句子不会因为锚点前移而被跳过。
 	if reply.Anchor == nil {
@@ -108,7 +109,59 @@ func (r *Router) deliverChat(ctx context.Context, reply *Reply) error {
 	return nil
 }
 
-// RecordOnlyReply 备用号（只记录不回复的账号）被点名时的固定回答。
+// DeliverBatch 批量交付：每个 part 用自己的事件引用/@ 自己的那条消息，
+// 整批全部发完才推进锚点；部分失败不重跑，继续发后面的目标。
+func (r *Router) DeliverBatch(ctx context.Context, groupID string, batch *BatchReply) error {
+	if batch == nil || len(batch.Parts) == 0 {
+		return nil
+	}
+	cfg := r.appCfg()
+	var firstErr error
+	sentAny := false
+	proactiveSent := false
+	directSent := false
+	for _, part := range batch.Parts {
+		if len(part.Sentences) == 0 {
+			continue
+		}
+		if err := r.sendReply(ctx, part.Event, groupID, part.Mention, part.Sentences, cfg); err != nil {
+			logutil.Warn("批量交付中的一条发送失败", "group", groupID,
+				"message", part.Event.MessageID, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sentAny = true
+		if part.Proactive {
+			proactiveSent = true
+		} else {
+			directSent = true
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	if !sentAny {
+		return nil
+	}
+	if batch.Anchor != nil {
+		r.cacheStore().SetLLMAnchor(groupID, *batch.Anchor)
+		if r.saveAnchor != nil {
+			r.saveAnchor(groupID, *batch.Anchor)
+		}
+	}
+	// 计数按整批算一次：被点名回的算"对话对象切回来了"，主动接话才算连续发言。
+	// 逐条 part 各记一次会把同一批里的主动回复也清零，连发上限就永远涨不上去。
+	if directSent {
+		r.proactive.noteDirect(groupID, time.Now())
+	}
+	if proactiveSent {
+		r.proactive.recordReply(groupID, time.Now())
+	}
+	return nil
+}
+
 // 放在这里而不是编排层：话术是发言域的东西，谁触发它不该再抄一份字符串。
 const RecordOnlyReply = "我是备用号，不负责回答"
 
@@ -120,10 +173,16 @@ func (r *Router) SayFixed(event onebot.Event, chatID, text string) error {
 	if text == "" {
 		return nil
 	}
+	var err error
 	if event.IsPrivate() {
-		return r.obClient.SendPrivateReplyE(event.UserID, text)
+		err = r.obClient.SendPrivateReplyE(event.UserID, text)
+	} else {
+		err = r.obClient.SendGroupReplyE(chatID, event.MessageID, event.UserID, text)
 	}
-	return r.obClient.SendGroupReplyE(chatID, event.MessageID, event.UserID, text)
+	if err == nil {
+		r.recordSelfReply(event, chatID, text)
+	}
+	return err
 }
 
 // reply 回复触发消息：引用这条触发消息本身，并 @ 发送者。
@@ -168,6 +227,9 @@ func (r *Router) recordSelfReply(event onebot.Event, chatID, text string) {
 		UserID:    event.BotID(),
 		Nickname:  cfg.BotNickname,
 		Content:   text,
+		// 标明这条出站消息回复的是哪条入站消息：下一批据此过滤“已经回过的消息”，
+		// 避免裁判看窗口时又把旧消息选一遍。
+		ReplyToID: event.MessageID,
 		Time:      now.Unix(),
 	}
 	// 先落库拿到行号再进内存缓存：聊天记录里的 message_id 就是这一行。
@@ -241,9 +303,6 @@ func (r *Router) sendReply(ctx context.Context, event onebot.Event, chatID strin
 		if err != nil {
 			return err
 		}
-	}
-	if len(actions) > 0 {
-		r.proactive.noteDirect(chatID, time.Now())
 	}
 	logutil.Debug("分条发送完成", "group", chatID, "动作数", len(actions), "间隔", cfg.ReplySendInterval)
 	return nil

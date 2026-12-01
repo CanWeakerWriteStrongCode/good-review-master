@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 func TestComposeSystemPrompt包含稳定身份与at约定(t *testing.T) {
 	cfg := &config.Config{BotNickname: "不是好评大师", LLMConfig: config.LLMConf{ModelName: "m"}}
 
-	prompt := ComposeSystemPrompt(cfg, "0C2F9A2A", "", "【要求】测试", "")
+	prompt := ComposeSystemPrompt(cfg, "0C2F9A2A", "", "【要求】测试")
 	if !strings.Contains(prompt, "你的昵称是【不是好评大师】，用户ID是【0C2F9A2A】") {
 		t.Fatalf("提示词应同时给出昵称与稳定 ID：%s", prompt)
 	}
@@ -165,9 +165,9 @@ func TestReply引用触发消息(t *testing.T) {
 	}
 }
 
-// Test直接at只回最后一条点名消息 群内被点名时：焦点提示换成点名版，
-// 且窗口截止到触发消息——触发后才到达的消息不能进入本次请求。
-func Test直接at只回最后一条点名消息(t *testing.T) {
+// Test直接at窗口截止到触发消息 群内被点名时窗口截止到触发消息——
+// 触发后才到达的消息不能进入本次请求。不再有整体上下文/最后一条的焦点提示。
+func Test直接at窗口截止到触发消息(t *testing.T) {
 	cfg := proactiveTestConfig()
 	instance, fake := newProactiveTestRouter(t, cfg)
 	fake.SetReply("收到")
@@ -188,9 +188,6 @@ func Test直接at只回最后一条点名消息(t *testing.T) {
 	calls := fake.Calls()
 	if len(calls) != 1 {
 		t.Fatalf("应只有一次生成调用，实际 %d", len(calls))
-	}
-	if !strings.Contains(calls[0].SystemPrompt, "只回复最后一条找你") {
-		t.Fatalf("群内 @ 应使用点名焦点提示：%s", calls[0].SystemPrompt)
 	}
 	if !strings.Contains(calls[0].ChatLog, "这个报错怎么解") {
 		t.Fatalf("触发消息本身应在窗口里：%s", calls[0].ChatLog)
@@ -233,7 +230,9 @@ func Test回传模式下不重复记录回复(t *testing.T) {
 	}
 }
 
-func Test私聊直答仍用最后一条焦点(t *testing.T) {
+// Test私聊直答只带入本次窗口 私聊回复同样要把回复写回缓存，
+// 下一轮才能看到机器人自己说过什么。
+func Test私聊直答只带入本次窗口(t *testing.T) {
 	cfg := proactiveTestConfig()
 	instance, fake := newProactiveTestRouter(t, cfg)
 	fake.SetReply("收到")
@@ -256,13 +255,6 @@ func Test私聊直答仍用最后一条焦点(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("应只有一次生成调用，实际 %d", len(calls))
 	}
-	if !strings.Contains(calls[0].SystemPrompt, "只回复最后一条消息") {
-		t.Fatalf("私聊应继续使用 focus_last：%s", calls[0].SystemPrompt)
-	}
-	if strings.Contains(calls[0].SystemPrompt, "（@ 你或叫你昵称）") {
-		t.Fatalf("私聊不应使用点名焦点提示：%s", calls[0].SystemPrompt)
-	}
-
 	// 私聊回复同样要写回缓存：下一轮才能看到机器人自己说过什么。
 	msgs := instance.cacheStore().GetGroupCache(chatID, cfg.MaxCacheMsg).GetAll()
 	if len(msgs) != 2 || msgs[1].Content != "收到" {

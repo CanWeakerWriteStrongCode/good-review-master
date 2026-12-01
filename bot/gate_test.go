@@ -128,16 +128,17 @@ func (e *gateTestEnv) send(t *testing.T, msgID, text string) {
 }
 
 // waitCalls 等模型被调用到 want 次；等不到就由调用方决定怎么报错。
-func (e *gateTestEnv) waitCalls(t *testing.T, want int) []testutil.LLMCall {
+// 生成走批量结构化接口（ChatStructured），这里按它计数。
+func (e *gateTestEnv) waitCalls(t *testing.T, want int) []testutil.JSONCall {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if calls := e.fake.Calls(); len(calls) >= want {
+		if calls := e.fake.StructuredCalls(); len(calls) >= want {
 			return calls
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("大模型调用数未达预期: want>=%d got=%d", want, len(e.fake.Calls()))
+	t.Fatalf("大模型调用数未达预期: want>=%d got=%d", want, len(e.fake.StructuredCalls()))
 	return nil
 }
 
@@ -187,8 +188,8 @@ func Test启动指令开闸门之后这句话仍被回复(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("这条门控指令应当只生成一次回复，实际 %d 次", len(calls))
 	}
-	if !strings.Contains(calls[0].SystemPrompt, "毒舌点评人") {
-		t.Fatalf("#启动！ 锐评下 之后应当用这个人格回复：\n%s", calls[0].SystemPrompt)
+	if !strings.Contains(calls[0].Messages[0].Content, "毒舌点评人") {
+		t.Fatalf("#启动！ 锐评下 之后应当用这个人格回复：\n%s", calls[0].Messages[0].Content)
 	}
 	ws := e.workspace(t)
 	if !ws.Router.AgentEnabled(e.group) {
@@ -221,8 +222,8 @@ func Test人格名写在前面也能启动(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("只该生成一次回复，实际 %d 次", len(calls))
 	}
-	if !strings.Contains(calls[0].SystemPrompt, "毒舌点评人") {
-		t.Fatalf("#锐评下，启动！ 之后应当用这个人格回复：\n%s", calls[0].SystemPrompt)
+	if !strings.Contains(calls[0].Messages[0].Content, "毒舌点评人") {
+		t.Fatalf("#锐评下，启动！ 之后应当用这个人格回复：\n%s", calls[0].Messages[0].Content)
 	}
 	if !e.workspace(t).Router.AgentEnabled(e.group) {
 		t.Fatal("开关应当是开着的")
@@ -240,8 +241,8 @@ func Test切换人格之后这句话也由新人格回(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("切人格之后这句话应当只被回一次，实际 %d 次", len(calls))
 	}
-	if !strings.Contains(calls[0].SystemPrompt, "毒舌点评人") {
-		t.Fatalf("应当用刚换上的人格回：\n%s", calls[0].SystemPrompt)
+	if !strings.Contains(calls[0].Messages[0].Content, "毒舌点评人") {
+		t.Fatalf("应当用刚换上的人格回：\n%s", calls[0].Messages[0].Content)
 	}
 	if !e.cachedWith(t, "锐评下正在启动中...") {
 		t.Fatal("切人格的回执应当带人格名并进缓存")

@@ -285,7 +285,7 @@ func resolvePrompt(promptCfg *config.PromptConfig, cfg *config.Config, one check
 		if entry.Persona != nil {
 			personaBlock = speech.RenderPersona(*entry.Persona, data.SharedRules[one.Prompt.Category])
 		}
-		return speech.ComposeSystemPrompt(cfg, "", personaBlock, promptCfg.ReplyRequirement(), promptCfg.MentionFocusPrompt()), entry.Prompt, nil
+		return speech.ComposeSystemPrompt(cfg, "", personaBlock, promptCfg.ReplyRequirement()), entry.Prompt, nil
 	}
 	keywords := make([]string, 0, len(entries))
 	for _, entry := range entries {

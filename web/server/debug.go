@@ -201,9 +201,11 @@ func (s *Server) handleDebugState(fakeLLM *testutil.FakeLLM) gin.HandlerFunc {
 		c.JSON(http.StatusOK, gin.H{
 			"code": 200,
 			"data": gin.H{
-				"groups":    groups,
-				"anchors":   anchors,
-				"llm_calls": fakeLLM.Calls(),
+				"groups":           groups,
+				"anchors":          anchors,
+				"llm_calls":        fakeLLM.Calls(),
+				"json_calls":       fakeLLM.JSONCalls(),
+				"structured_calls": fakeLLM.StructuredCalls(),
 			},
 		})
 	}

@@ -89,7 +89,7 @@ func (r *Router) Generate(ctx context.Context, p replyParams) (*Reply, error) {
 		// 知识型长篇不再强制排版；reply 结论忽略（被点名必须回）。
 		longForm = r.judgeLongForm(ctx, p.event, p.groupID, cfg, window)
 	} else if p.verdict != nil {
-		longForm = p.verdict.LongForm
+		longForm = p.verdict.firstLongForm()
 	}
 
 	chatLog := conversation.BuildChatLog(window)

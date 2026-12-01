@@ -25,3 +25,7 @@ llm:
   max_context_tokens: 50000
   temperature: 1.2
   top_p: 0.95
+# 批量冒烟：给三条消息留足攒批窗口，保证它们进同一轮裁判/生成。
+pipeline:
+  agent_max_batch: 10
+  agent_linger_ms: 500

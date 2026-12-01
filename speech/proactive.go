@@ -35,46 +35,37 @@ import (
 // proactiveSilenceReset 群静默超过这个时长视为新话题，连续发言计数清零。
 const proactiveSilenceReset = 5 * time.Minute
 
-// 裁判 focus 字段的两种取值（与 schema 的 enum、裁判提示词里的说明保持一致）。
-const (
-	proactiveFocusContext = "整体上下文"
-	proactiveFocusLast    = "最后一条消息"
-)
-
-// proactiveVerdictSchema 裁判输出的 JSON Schema（strict 模式的硬要求：
-// 所有属性都进 required、additionalProperties 必须是 false）。
+// proactiveVerdictSchema 裁判输出的 JSON Schema：focus 是要回复的消息列表。
+// strict 模式的硬要求：所有属性都进 required、additionalProperties 必须是 false。
 var proactiveVerdictSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
-    "reply":  {"type": "boolean", "description": "机器人是否应该主动回复最后一条消息"},
-    "long_form": {"type": "boolean", "description": "是否需要查资料或正式知识型长篇解答（允许超过排版句数上限）"},
-    "focus":  {"type": "string", "enum": ["整体上下文", "最后一条消息"], "description": "回复焦点：看整体上下文，还是只聚焦最后一条消息"},
-    "reason": {"type": "string",  "description": "不超过 20 字的理由"}
+    "focus": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id":        {"type": "integer", "description": "聊天记录里要回复的 message_id"},
+          "reason":    {"type": "string",  "description": "不超过 20 字的理由"},
+          "long_form": {"type": "boolean", "description": "是否需要查资料或正式知识型长篇解答"}
+        },
+        "required": ["id", "reason", "long_form"],
+        "additionalProperties": false
+      }
+    }
   },
-  "required": ["reply", "long_form", "focus", "reason"],
+  "required": ["focus"],
   "additionalProperties": false
 }`)
 
-// judgeVerdict 裁判结论。Reply 用指针：区分"模型明确说 false"和"字段缺失"。
-// Focus 决定生成时按哪种口径组织回复；缺失或无法识别时按整体上下文处理。
-// LongForm 表示这条需要查资料/正式知识型长篇解答，生成后跳过排版（不强制 ≤N 句）。
+// judgeVerdict 裁判结论：focus 里每条 = 一条要回复的消息。
+// 空列表表示本批都不回。旧的整体上下文/最后一条消息语义已去掉。
 type judgeVerdict struct {
-	Reply    *bool  `json:"reply"`
-	LongForm bool   `json:"long_form"`
-	Focus    string `json:"focus"`
-	Reason   string `json:"reason"`
+	Focus []FocusItem `json:"focus"`
 }
 
-func (v judgeVerdict) shouldReply() bool { return v.Reply != nil && *v.Reply }
-
-// focusLast 裁判是否要求生成时聚焦最后一条消息。
-func (v judgeVerdict) focusLast() bool { return v.Focus == proactiveFocusLast }
-
-// judgeNo 构造一个明确的"不回"结论（本地兜底时用，理由进日志）。
-func judgeNo(reason string) judgeVerdict {
-	no := false
-	return judgeVerdict{Reply: &no, Reason: reason}
-}
+// hasFocus 本批是否有要回复的消息。
+func (v judgeVerdict) hasFocus() bool { return len(v.Focus) > 0 }
 
 // proactiveCandidate 一个等待判定的消息（可能是运行期间被覆盖后剩下的最新一条）。
 type proactiveCandidate struct {
@@ -213,6 +204,55 @@ func (p *proactiveRegistry) abandon(groupID string) {
 	g.pending = nil
 }
 
+// allowBatch 批量路径进裁判前的粗门控：冷却、判定间隔、连续发言上限。
+// 和 enqueue 的区别是不排队、不置 running——批处理本身由节点串行保证。
+func (p *proactiveRegistry) allowBatch(groupID string, cfg *config.Config, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	g := p.group(groupID)
+	if g.running {
+		return false
+	}
+	if !g.lastActive.IsZero() && now.Sub(g.lastActive) > proactiveSilenceReset {
+		g.streak = 0
+	}
+	g.lastActive = now
+	if g.streak >= cfg.ProactiveMaxStreak {
+		return false
+	}
+	if coolingDown(g, cfg, now) {
+		return false
+	}
+	return !g.lastJudgeAt.Add(cfg.ProactiveJudgeEvery).After(now)
+}
+
+// proactiveBudget 本批还能说几句主动接话：连续发言上限减去已经用掉的次数。
+// allowBatch 已经放行时才调用；静默已久同样视为新话题、预算重新给满。
+func (p *proactiveRegistry) proactiveBudget(groupID string, cfg *config.Config, now time.Time) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	g := p.group(groupID)
+	if !g.lastActive.IsZero() && now.Sub(g.lastActive) > proactiveSilenceReset {
+		g.streak = 0
+	}
+	if cfg.ProactiveMaxStreak <= 0 {
+		return 0
+	}
+	return max(0, cfg.ProactiveMaxStreak-g.streak)
+}
+
+// noteJudge 记录本批裁判开始时刻（判定间隔从这一刻算）。
+func (p *proactiveRegistry) noteJudge(groupID string, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	g := p.group(groupID)
+	g.lastJudgeAt = now
+	g.lastActive = now
+}
+
 func coolingDown(g *proactiveGroup, cfg *config.Config, now time.Time) bool {
 	return !g.lastReplyAt.IsZero() && g.lastReplyAt.Add(cfg.ProactiveCooldown).After(now)
 }
@@ -305,36 +345,34 @@ func (r *Router) runProactive(ctx context.Context, groupID string) {
 }
 
 // handleProactive 对一个候选消息执行"选窗 → 裁判 → 必要时生成并发送"。
+// 这是 TryProactive 单条入口用的旧链路；agent 批量入口走 RunAgentBatch。
 func (r *Router) handleProactive(ctx context.Context, cand *proactiveCandidate, groupID string, cfg *config.Config) {
-	// 图片只下载一次：裁判看它决定要不要回，生成时也直接复用这份像素，
-	// 否则生成只能看到聊天记录里的“[图片]”，会出现“裁判看懂了新闻、回复却在聊构图”的割裂。
+	// 图片只下载一次：裁判看它决定要不要回，生成时也直接复用这份像素。
 	images := r.judgeImages(ctx, cand.event, cfg)
 
 	// 选窗放在裁判之前，算出来的这一份同时交给裁判和生成。
-	// 以前两条链路各算各的：裁判按条数滚（20~40 条），生成按 token 成本滚（可能几百条），
-	// 正式锚点一重置，裁判反而看得比生成还多——判"要不要回"和真去回时看到的不是同一段。
 	window := r.proactiveWindow(cand, groupID, cfg)
 	if len(window) == 0 {
 		logutil.Warn("没有可判定的聊天记录，本条不处理", "group", groupID)
 		return
 	}
 
-	verdict, err := r.judgeProactive(ctx, groupID, cand, cfg, images, window, false)
+	verdict, err := r.judgeProactive(ctx, groupID, cand.event.BotID(), cand.content, cfg, images, window, false)
 	if err != nil {
 		telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeError).Inc()
 		logutil.Warn("主动判定失败，本条不回复", "group", groupID, "err", err)
 		return
 	}
-	if !verdict.shouldReply() {
+	if !verdict.hasFocus() {
 		telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeNo).Inc()
-		logutil.Info("主动判定：不回复", "group", groupID, "reason", verdict.Reason)
+		logutil.Info("主动判定：不回复", "group", groupID)
 		return
 	}
+	item := verdict.Focus[0]
 	telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeYes).Inc()
-	logutil.Info("主动判定：回复", "group", groupID, "focus", verdict.Focus, "long_form", verdict.LongForm,
-		"reason", verdict.Reason)
+	logutil.Info("主动判定：回复", "group", groupID, "long_form", item.LongForm, "reason", item.Reason)
 
-	systemPrompt := r.proactiveSystemPrompt(cfg, cand.event, groupID, verdict.focusLast())
+	systemPrompt := r.proactiveSystemPrompt(cfg, cand.event, groupID)
 	sent := r.replyWithWindow(ctx, replyParams{
 		event: cand.event, groupID: groupID, cfg: cfg,
 		systemPrompt: systemPrompt, keywordPrompt: "",
@@ -346,10 +384,7 @@ func (r *Router) handleProactive(ctx context.Context, cand *proactiveCandidate, 
 }
 
 // proactiveWindow 在裁判之前就把这次要用的窗口定下来。
-//
-// 选窗需要的 system prompt 里有一句 focus（"只看最后一条" / "结合整体上下文"），
-// 而 focus 要等裁判结论才知道。这里先用通用那版算：它只是 system 末尾几十个字，
-// 对 systemTokens 的影响远小于一条消息，扩不扩展的判断不会因为这一句翻面。
+// 裁判与随后的生成看同一段记录，避免两边各算各的。
 func (r *Router) proactiveWindow(cand *proactiveCandidate, groupID string, cfg *config.Config) []conversation.Message {
 	msgs := cand.snapshot
 	if msgs == nil {
@@ -361,19 +396,15 @@ func (r *Router) proactiveWindow(cand *proactiveCandidate, groupID string, cfg *
 	if len(msgs) == 0 {
 		return nil
 	}
-	return r.selectChatWindow(msgs, groupID, r.proactiveSystemPrompt(cfg, cand.event, groupID, false), cfg)
+	return r.selectChatWindow(msgs, groupID, r.proactiveSystemPrompt(cfg, cand.event, groupID), cfg)
 }
 
 // proactiveSystemPrompt 主动插话的 system prompt：在普通问答基础上换成
 // "主动参与"的要求（原始提示词里那句"根据最后@你的群友"在这里不成立）。
-//
-// 人格块与直答一样由 ComposeProactiveSystemPrompt 放在最前，焦点提示固在最后。
-func (r *Router) proactiveSystemPrompt(cfg *config.Config, event onebot.Event, groupID string, focusLast bool) string {
-	systemPrompt := ComposeProactiveSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
+// 人格块与直答一样由 ComposeProactiveSystemPrompt 放在最前。
+func (r *Router) proactiveSystemPrompt(cfg *config.Config, event onebot.Event, groupID string) string {
+	return ComposeProactiveSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
 		r.promptCfg.ProactiveRequirement())
-	// 裁判判了回复焦点：把它作为最后一条关键提示词，决定按整段语境还是只盯最后一句组织回答。
-	systemPrompt += "\n" + r.promptCfg.FocusPrompt(focusLast)
-	return systemPrompt
 }
 
 // judgeSystemPrompt 拼主动判定与直答判定共用的 system prompt：
@@ -388,25 +419,34 @@ func (r *Router) judgeSystemPrompt(groupID string) string {
 	return composeJudgeSystem(r.promptCfg, nil)
 }
 
-// judgeProactive 问裁判"这条要不要回"。任何失败都由调用方按"不回"处理。
-// images 是已经下载好的候选图片（handleProactive 只下载一次，生成时复用）。
-// window 是调用方在裁判之前选好的窗口——裁判看到的聊天记录和随后生成用的完全一致。
-// mention=true 表示这条本身 @ 了机器人（或私聊）：reply 结论一律忽略，只取 long_form/focus。
-func (r *Router) judgeProactive(ctx context.Context, groupID string, cand *proactiveCandidate, cfg *config.Config, images []llm.Image, window []conversation.Message, mention bool) (judgeVerdict, error) {
+// judgeProactive 单条入口：把一条消息包装成候选列表后走批量裁判。
+// 任何失败都由调用方按"不回"处理。mention=true 表示这条本身 @ 了机器人（或私聊），
+// 必须进 focus，只借裁判拿 long_form。
+func (r *Router) judgeProactive(ctx context.Context, groupID, botID, content string, cfg *config.Config, images []llm.Image, window []conversation.Message, mention bool) (judgeVerdict, error) {
+	// 纯图片消息但一张都没读到：裁判看不到内容，只能按"不回"处理（直答链路不受此限）
+	if !mention && isPlaceholderOnly(content) && len(images) == 0 {
+		return judgeNo("纯图片消息未能读取到图片"), nil
+	}
+	return r.judgeCandidates(ctx, groupID, botID, cfg,
+		[]judgeCandidate{{ID: 0, Addressed: mention}}, images, nil, window)
+}
+
+// judgeCandidates 批量裁判：一次问清"本批候选里哪些值得回"。
+// 返回的 focus 已做归属校验：未知 id 丢弃、被点名的候选被漏掉时强制补入。
+// imageOwners 与 images 按顺序一一对应，用来在 user 消息里标明每张图属于哪条消息。
+func (r *Router) judgeCandidates(ctx context.Context, groupID, botID string, cfg *config.Config, candidates []judgeCandidate, images []llm.Image, imageOwners []int64, window []conversation.Message) (judgeVerdict, error) {
 	if len(window) == 0 {
 		return judgeVerdict{}, fmt.Errorf("没有可判定的聊天记录")
 	}
-
-	// 纯图片消息但一张都没读到：裁判看不到内容，只能按"不回"处理（直答链路不受此限）
-	if !mention && isPlaceholderOnly(cand.content) && len(images) == 0 {
-		return judgeNo("纯图片消息未能读取到图片"), nil
+	if len(candidates) == 0 {
+		return judgeVerdict{Focus: []FocusItem{}}, nil
 	}
 
 	dataURLs := make([]string, 0, len(images))
 	for _, img := range images {
 		dataURLs = append(dataURLs, llm.DataURL(img.MIMEType, img.Data))
 	}
-	userText := buildJudgeText(window, cfg.BotNickname, cand.event.BotID(), len(dataURLs) > 0, mention)
+	userText := buildJudgeText(window, cfg.BotNickname, botID, len(dataURLs) > 0, candidates, imageOwners)
 	// 裁判提示词来自 prompt_system.yaml 的 internal.proactive_judge_*（缺失时用内置默认值）。
 	// 内容必须逐字节稳定才能持续命中 prompt 缓存；动态内容都在 user 消息里。
 	messages := []llm.Message{
@@ -425,11 +465,57 @@ func (r *Router) judgeProactive(ctx context.Context, groupID string, cand *proac
 	if err != nil {
 		return judgeVerdict{}, err
 	}
-	return parseJudgeVerdict(resp.Content)
+	verdict, err := parseJudgeVerdict(resp.Content)
+	if err != nil {
+		return judgeVerdict{}, err
+	}
+	return reconcileFocus(verdict, candidates), nil
+}
+
+// reconcileFocus 校验裁判的 id 归属，并保证被点名的候选一定被回复。
+func reconcileFocus(verdict judgeVerdict, candidates []judgeCandidate) judgeVerdict {
+	known := make(map[int64]judgeCandidate, len(candidates))
+	for _, cand := range candidates {
+		known[cand.ID] = cand
+	}
+	seen := make(map[int64]bool, len(verdict.Focus))
+	out := make([]FocusItem, 0, len(verdict.Focus)+len(candidates))
+	for _, item := range verdict.Focus {
+		cand, ok := known[item.ID]
+		if !ok || seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		item.Reason = strings.TrimSpace(item.Reason)
+		if item.Reason == "" && cand.Addressed {
+			item.Reason = "被点名"
+		}
+		out = append(out, item)
+	}
+	for _, cand := range candidates {
+		if cand.Addressed && !seen[cand.ID] {
+			out = append(out, FocusItem{ID: cand.ID, Reason: "被点名，强制回复"})
+		}
+	}
+	verdict.Focus = out
+	return verdict
+}
+
+// judgeNo 构造一个空结论（本地兜底时用，理由只进日志）。
+func judgeNo(reason string) judgeVerdict {
+	return judgeVerdict{Focus: []FocusItem{}}
+}
+
+// firstLongForm 单条链路取裁判给的 long_form；没有焦点时按普通回复处理。
+func (v judgeVerdict) firstLongForm() bool {
+	if len(v.Focus) == 0 {
+		return false
+	}
+	return v.Focus[0].LongForm
 }
 
 // judgeLongForm 直答（@/私聊）链路的轻量判定：只取 long_form，
-// reply 结论一律忽略——被点名必须回，裁判说"不回"也不作数。
+// 是否要回一律忽略——被点名必须回，裁判说"不回"也不作数。
 //
 // window 是调用方选好的生成窗口：这次判定和随后的正式生成看同一段记录，不重复选窗。
 // 返回 longForm=true 表示这条是查资料/知识型长篇解答，生成后跳过排版（不强制 ≤N 句）。
@@ -439,16 +525,19 @@ func (r *Router) judgeLongForm(ctx context.Context, event onebot.Event, groupID 
 	if cfg.LLMConfig.ReplyMaxSentences <= 0 {
 		return false
 	}
-	cand := &proactiveCandidate{event: event}
-	verdict, err := r.judgeProactive(ctx, groupID, cand, cfg, nil, window, true)
+	verdict, err := r.judgeProactive(ctx, groupID, event.BotID(), "", cfg, nil, window, true)
 	if err != nil {
 		logutil.Warn("直答 long_form 判定失败，按普通回复排版", "group", groupID, "err", err)
 		return false
 	}
-	if verdict.LongForm {
-		logutil.Info("直答判定：知识型长篇，跳过排版", "group", groupID, "reason", verdict.Reason)
+	if !verdict.hasFocus() {
+		return false
 	}
-	return verdict.LongForm
+	item := verdict.Focus[0]
+	if item.LongForm {
+		logutil.Info("直答判定：知识型长篇，跳过排版", "group", groupID, "reason", item.Reason)
+	}
+	return item.LongForm
 }
 
 // judgeImages 读取候选消息的图（最多 cfg.ProactiveJudgeImages 张）。
@@ -478,36 +567,44 @@ func (r *Router) judgeImages(ctx context.Context, event onebot.Event, cfg *confi
 // botID 是本群可用于 @ 比较的机器人 ID：聊天记录里的「@昵称(ID)」靠它才能分辨
 // 这条消息 @ 的是机器人自己还是别的成员（同群常常还有别的机器人）。拿不到时省略。
 //
-// 不再单独写「机器人上次发言」：机器人自己说过的话已经作为一行在聊天记录里
-// （recordSelfReply 写进缓存和 state.db，昵称与 ID 都在），identityLine 又告诉它哪个身份是自己。
-//
-// 身份行也放在聊天记录之后：昵称和 ID 是运行时可变的（改名、换号、多账号），
-// 放在最前面等于让后面整段聊天记录跟着它一起失效。
-func buildJudgeText(window []conversation.Message, botName, botID string, hasImage, mention bool) string {
+// candidates 是本批要判定的消息：被点名的标【必须回复】，其余是可选主动接话。
+// 不再写「机器人上次发言」：机器人自己说过的话已经作为一行在聊天记录里。
+func buildJudgeText(window []conversation.Message, botName, botID string, hasImage bool, candidates []judgeCandidate, imageOwners []int64) string {
 	var b strings.Builder
 	b.WriteString("【最近聊天】\n")
 	b.WriteString(conversation.BuildChatLog(window))
 	if hasImage {
-		b.WriteString("\n【提示】最后一条消息附带图片，图片内容已随本次请求提供。\n")
+		if len(imageOwners) > 0 {
+			b.WriteString("\n【图片归属】按顺序：")
+			for i, id := range imageOwners {
+				fmt.Fprintf(&b, "第%d张属于 message_id=%d；", i+1, id)
+			}
+			b.WriteByte('\n')
+		} else {
+			b.WriteString("\n【提示】候选消息附带图片，图片内容已随本次请求提供。\n")
+		}
 	}
 	if line := identityLine(botName, botID); line != "" {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	if mention {
-		// 直答链路：reply 结论不用（@/私聊必须回），只取 long_form 与 focus。
-		// 这一句不能省：它改写的是语义（"必须回、reply 填 true"），不是重复交代判定对象。
-		b.WriteString("【待判定】最后一条消息 @ 了机器人（或私聊），本条必须回复：reply 固定填 true，" +
-			"忽略\"要不要回\"的判断，只需给出 long_form 与 focus。")
+	b.WriteString("【需要判断的消息】\n")
+	for _, cand := range candidates {
+		mark := "可选：值得参与才回"
+		if cand.Addressed {
+			mark = "必须回复：@ 了机器人或私聊"
+		}
+		fmt.Fprintf(&b, "- message_id=%d（%s）\n", cand.ID, mark)
 	}
-	// 非 @ 的主动接话在这里不写任何"待判定"：
-	// 判什么、按什么判，system 里的判定规则已经写明（最后一条消息），
-	// 再补一句只是重复，还白白多一行 user 正文。
+	b.WriteString("只输出 focus 数组；标记【必须回复】的候选必须出现在 focus 里。")
 	return b.String()
 }
 
-// parseJudgeVerdict 解析裁判输出。宽松剥围栏 + 取 JSON 区间，但要求 reply 字段存在：
+// parseJudgeVerdict 解析裁判输出。宽松剥围栏 + 取 JSON 区间，但要求 focus 字段存在：
 // 模型胡说、被中转忽略 schema 时都走"解析失败 → 不回"。
+//
+// 旧格式（{"reply":true,"long_form":...,"focus":"最后一条消息","reason":...}）只作
+// 容错降级：能映射成一条 id=0 的 focus 就映射（单条链路能用上），映射不了仍按失败处理。
 func parseJudgeVerdict(raw string) (judgeVerdict, error) {
 	text := stripJSONFences(raw)
 	start := strings.Index(text, "{")
@@ -515,14 +612,39 @@ func parseJudgeVerdict(raw string) (judgeVerdict, error) {
 	if start < 0 || end <= start {
 		return judgeVerdict{}, fmt.Errorf("裁判输出不是 JSON：%s", truncateJudgeLog(raw))
 	}
+	body := []byte(text[start : end+1])
+
 	var verdict judgeVerdict
-	if err := json.Unmarshal([]byte(text[start:end+1]), &verdict); err != nil {
+	if err := json.Unmarshal(body, &verdict); err == nil && verdict.Focus != nil {
+		return verdict, nil
+	}
+	if legacy, ok := legacyJudgeVerdict(body); ok {
+		return legacy, nil
+	}
+	var syntax map[string]json.RawMessage
+	if err := json.Unmarshal(body, &syntax); err != nil {
 		return judgeVerdict{}, fmt.Errorf("裁判输出解析失败：%w（原文 %s）", err, truncateJudgeLog(raw))
 	}
-	if verdict.Reply == nil {
-		return judgeVerdict{}, fmt.Errorf("裁判输出缺少 reply 字段：%s", truncateJudgeLog(raw))
+	return judgeVerdict{}, fmt.Errorf("裁判输出缺少 focus 字段：%s", truncateJudgeLog(raw))
+}
+
+// legacyJudgeVerdict 把旧的单结论字段降级成一条 id=0 的 focus。
+// 旧输出没有消息 id，只能对应"唯一候选"的单条链路；批量里 reconcileFocus 会把它丢掉。
+func legacyJudgeVerdict(body []byte) (judgeVerdict, bool) {
+	var legacy struct {
+		Reply    *bool  `json:"reply"`
+		LongForm bool   `json:"long_form"`
+		Reason   string `json:"reason"`
 	}
-	return verdict, nil
+	if err := json.Unmarshal(body, &legacy); err != nil || legacy.Reply == nil {
+		return judgeVerdict{}, false
+	}
+	if !*legacy.Reply {
+		return judgeVerdict{Focus: []FocusItem{}}, true
+	}
+	return judgeVerdict{Focus: []FocusItem{{
+		ID: 0, Reason: legacy.Reason, LongForm: legacy.LongForm,
+	}}}, true
 }
 
 func truncateJudgeLog(raw string) string {

@@ -47,7 +47,7 @@ type runtimePipelineSettings struct {
 	AssetLingerMs    *int `json:"asset_linger_ms"`
 	AssetConcurrency *int `json:"asset_concurrency"`
 	AssetRetries     *int `json:"asset_retries"`
-	AgentBatch       *int `json:"agent_batch"`
+	AgentMaxBatch    *int `json:"agent_max_batch"`
 	AgentLingerMs    *int `json:"agent_linger_ms"`
 	AgentConcurrency *int `json:"agent_concurrency"`
 	AgentRetries     *int `json:"agent_retries"`
@@ -83,7 +83,7 @@ func (s runtimePipelineSettings) applyTo(out *PipelineConf) {
 	applyMs(s.AssetLingerMs, &out.AssetLinger)
 	applyPositive(s.AssetConcurrency, &out.AssetConcurrency)
 	applyNonNegative(s.AssetRetries, &out.AssetRetries)
-	applyPositive(s.AgentBatch, &out.AgentBatch)
+	applyPositive(s.AgentMaxBatch, &out.AgentMaxBatch)
 	applyMs(s.AgentLingerMs, &out.AgentLinger)
 	applyPositive(s.AgentConcurrency, &out.AgentConcurrency)
 	applyNonNegative(s.AgentRetries, &out.AgentRetries)

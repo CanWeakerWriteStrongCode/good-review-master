@@ -183,7 +183,7 @@ func (b *Bot) persistDeferred(synced conversation.Synced, result assets.TagResul
 	}
 }
 
-// handleAgent 是生成域：提交缓存、冻结快照、同步执行一次路由/主动接话。
+// handleAgent 是生成域：提交缓存、冻结快照，然后整批交给发言域处理。
 //
 // 每条经手的消息都交一条 EventReplied 事件，包括"判定不该回"的那些——
 // 域只汇报这一条处理完了；之后还有没有事，由链的拓扑决定。
@@ -193,12 +193,13 @@ func (b *Bot) persistDeferred(synced conversation.Synced, result assets.TagResul
 //  2. 会话开关关着（#关闭 过）：同样只记录，但连那句话也不回。
 func (b *Bot) handleAgent(ctx context.Context, key string, items []pipeline.Item) Outcome {
 	var out Outcome
-	type proactiveTask struct {
-		ws       *workspace.Workspace
-		synced   conversation.Synced
-		snapshot []conversation.Message
+	type chatBatch struct {
+		ws     *workspace.Workspace
+		chatID string
+		units  []speech.AgentUnit
 	}
-	var latestProactive *proactiveTask
+	var batches []*chatBatch
+	byChat := make(map[string]*chatBatch)
 
 	for _, item := range items {
 		synced, err := pipeline.DecodeItem[conversation.Synced](item)
@@ -252,24 +253,29 @@ func (b *Bot) handleAgent(ctx context.Context, key string, items []pipeline.Item
 		}
 		snapshot := msgs[:index+1]
 
-		// 门控指令（#启动）已经执行完了：这句 @ 要回，但不能再当指令匹配一遍
-		// （那会二次执行、并且一句不回）。直接按当前人格直答。
-		if synced.CommandRan != "" {
-			ws.Router.ReplyAddressedNow(ctx, synced.Message.Content, synced.Event, synced.ChatID, snapshot)
-			continue
+		batch := byChat[key]
+		if batch == nil {
+			batch = &chatBatch{ws: ws, chatID: synced.ChatID}
+			byChat[key] = batch
+			batches = append(batches, batch)
 		}
-
-		if b.addressed(ws, cfg, synced) {
-			ws.Router.RouteMessageNow(ctx, synced.Message.Content, synced.Event, synced.ChatID, snapshot)
-			continue
-		}
-		// 主动接话 latest-wins：同一批只看最后一条，且后面还有积压时也不判，
-		// 交给下一批的最后一条。避免刷屏时每条都跑一次裁判。
-		latestProactive = &proactiveTask{ws: ws, synced: synced, snapshot: snapshot}
+		// 门控指令（#启动）已经执行完了：这句 @ 要回，但不能再当指令匹配一遍。
+		commandRan := synced.CommandRan != ""
+		batch.units = append(batch.units, speech.AgentUnit{
+			Event:      synced.Event,
+			Content:    synced.Message.Content,
+			MessageID:  synced.Message.MessageID,
+			RowID:      synced.Message.RowID,
+			Addressed:  commandRan || b.addressed(ws, cfg, synced),
+			CommandRan: commandRan,
+			Snapshot:   snapshot,
+		})
 	}
-	if latestProactive != nil && b.orch.backlog(pipeline.NodeAgent, key) == 0 {
-		latestProactive.ws.Router.TryProactiveNow(ctx, latestProactive.synced.Event,
-			latestProactive.synced.ChatID, latestProactive.synced.Message.Content, latestProactive.snapshot)
+	for _, batch := range batches {
+		if len(batch.units) == 0 {
+			continue
+		}
+		batch.ws.Router.RunAgentBatch(ctx, batch.chatID, batch.units)
 	}
 	return out
 }

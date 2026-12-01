@@ -152,7 +152,7 @@ func (b *Bot) assetConfig() pipeline.ConsumerConfig {
 func (b *Bot) agentConfig() pipeline.ConsumerConfig {
 	p := b.cfg().Pipeline
 	return pipeline.ConsumerConfig{
-		Batch: p.AgentBatch, Linger: p.AgentLinger,
+		Batch: p.AgentMaxBatch, Linger: p.AgentLinger,
 		Concurrency: p.AgentConcurrency, Retries: p.AgentRetries,
 	}
 }

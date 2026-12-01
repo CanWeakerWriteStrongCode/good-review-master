@@ -502,8 +502,8 @@ func TestProactive默认值(t *testing.T) {
 	if cfg.ProactiveEnabled {
 		t.Fatal("proactive_enabled 未配置时应默认关闭")
 	}
-	if cfg.ProactiveCooldown != 90*time.Second ||
-		cfg.ProactiveMaxStreak != 5 || cfg.ProactiveJudgeEvery != 20*time.Second ||
+	if cfg.ProactiveCooldown != 0 ||
+		cfg.ProactiveMaxStreak != 5 || cfg.ProactiveJudgeEvery != 0 ||
 		cfg.ProactiveJudgeTimeout != 20*time.Second || cfg.ProactiveJudgeImages != 1 {
 		t.Fatalf("主动插话默认值不对：cooldown=%v streak=%d every=%v timeout=%v images=%d",
 			cfg.ProactiveCooldown, cfg.ProactiveMaxStreak,

@@ -34,22 +34,23 @@ type ChatCall struct {
 
 // FakeLLM 实现 llm.Client：返回固定回复并记录每次调用
 type FakeLLM struct {
-	mu              sync.Mutex
-	calls           []LLMCall
-	chatCalls       []ChatCall
-	jsonCalls       []JSONCall
-	structuredCalls []JSONCall
-	script          []*llm.ChatResponse // Chat 的依次返回值，用完后回落固定 reply
-	reply           string
-	jsonReply       string // ChatJSON 的固定返回（默认不回复）
-	structuredReply string // ChatStructured 的固定返回（默认空串 → 调用方按解析失败回退原文）
+	mu               sync.Mutex
+	calls            []LLMCall
+	chatCalls        []ChatCall
+	jsonCalls        []JSONCall
+	structuredCalls  []JSONCall
+	script           []*llm.ChatResponse // Chat 的依次返回值，用完后回落固定 reply
+	reply            string
+	jsonReply        string   // ChatJSON 的固定返回（默认不回复）
+	structuredReply  string   // ChatStructured 的固定返回（默认空串 → 调用方按解析失败回退原文）
+	structuredScript []string // ChatStructured 的依次返回值，用完后回落 structuredReply
 }
 
 // NewFakeLLM 创建返回固定回复的 FakeLLM
 func NewFakeLLM() *FakeLLM {
 	return &FakeLLM{
 		reply:     "【测试回复】锐评完毕",
-		jsonReply: `{"reply": false, "reason": "测试默认不回复"}`,
+		jsonReply: `{"focus": []}`,
 	}
 }
 
@@ -73,6 +74,14 @@ func (f *FakeLLM) SetStructuredReply(reply string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.structuredReply = reply
+}
+
+// SetStructuredScript 预设 ChatStructured 的依次返回值（批量生成后再批量排版等需要
+// 连续两次结构化调用的场景）；用完后回落 SetStructuredReply 设的固定返回。
+func (f *FakeLLM) SetStructuredScript(replies ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.structuredScript = replies
 }
 
 // Review 实现 llm.Client，记录调用并返回固定回复
@@ -147,11 +156,16 @@ func (f *FakeLLM) ChatJSON(_ context.Context, messages []llm.Message, schema jso
 func (f *FakeLLM) ChatStructured(_ context.Context, messages []llm.Message, schema json.RawMessage) (*llm.ChatResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	call := JSONCall{Schema: schema, Response: f.structuredReply}
+	content := f.structuredReply
+	if len(f.structuredScript) > 0 {
+		content = f.structuredScript[0]
+		f.structuredScript = f.structuredScript[1:]
+	}
+	call := JSONCall{Schema: schema, Response: content}
 	call.Messages = make([]llm.Message, len(messages))
 	copy(call.Messages, messages)
 	f.structuredCalls = append(f.structuredCalls, call)
-	return &llm.ChatResponse{Content: f.structuredReply}, nil
+	return &llm.ChatResponse{Content: content}, nil
 }
 
 // StructuredCalls 返回已记录的排版调用副本
@@ -190,4 +204,5 @@ func (f *FakeLLM) Reset() {
 	f.jsonCalls = nil
 	f.structuredCalls = nil
 	f.script = nil
+	f.structuredScript = nil
 }

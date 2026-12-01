@@ -3,6 +3,7 @@ package bot
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -95,16 +96,23 @@ func Test消息走完三段流水线(t *testing.T) {
 		t.Fatalf("AcceptEvent = %v, %v", accepted, err)
 	}
 
+	fake.SetStructuredReply(`{"replies": [{"id": 0, "content": "【测试回复】锐评完毕"}]}`)
+
 	deadline := time.Now().Add(3 * time.Second)
-	for len(fake.Calls()) == 0 && time.Now().Before(deadline) {
+	for len(fake.StructuredCalls()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	calls := fake.Calls()
+	calls := fake.StructuredCalls()
 	if len(calls) == 0 {
 		t.Fatal("消息没有走到 agent（FakeLLM 未被调用）")
 	}
-	if !strings.Contains(calls[0].ChatLog, "你好") {
-		t.Fatalf("发给模型的群聊记录缺少正文：%s", calls[0].ChatLog)
+	gen := calls[0]
+	userMsg := gen.Messages[len(gen.Messages)-1].Content
+	if !strings.Contains(userMsg, "你好") {
+		t.Fatalf("发给模型的群聊记录缺少正文：%s", userMsg)
+	}
+	if !strings.Contains(gen.Messages[0].Content, "你的昵称是【小助理】") {
+		t.Fatalf("system prompt 缺少机器人身份：%s", gen.Messages[0].Content)
 	}
 
 	ws, ok := mgr.ByID("qq_official_bot_1906")
@@ -397,5 +405,88 @@ func Test指令在聊天工作流入口终止(t *testing.T) {
 	}
 	if !wf.ends[EventReplied] {
 		t.Fatal("replied 应当是聊天工作流的终点")
+	}
+}
+
+// Test同一会话多条消息进同一批 验证 agent 节点按批处理：150ms 攒批窗口内
+// 到达的三条 @ 消息只触发一次裁判、一次生成候选列表（三条 id）。
+func Test同一会话多条消息进同一批(t *testing.T) {
+	dir := t.TempDir()
+	system := filepath.Join(dir, "prompt_system.yaml")
+	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		AllowGroups:         []string{"g1"},
+		WorkspaceAccounts:   []string{"qq_official_bot_1906"},
+		BotNickname:         "小助理",
+		AgentDefaultEnabled: true,
+		MaxCacheMsg:         100,
+		MaxMsgRune:          500,
+		LLMSendCount:        10,
+		LLMTimeout:          2 * time.Second,
+		LLMConfig:           config.LLMConf{},
+		Pipeline: config.PipelineConf{
+			AgentMaxBatch:    4,
+			AgentLinger:      150 * time.Millisecond,
+			AgentConcurrency: 1,
+		},
+	}
+	snapshot := func() *config.Config { return cfg }
+	fake := testutil.NewFakeLLM()
+	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
+		fake, nil, nil, context.Background())
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	t.Cleanup(mgr.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	b := NewBot(snapshot, mgr)
+	go b.Run(ctx)
+
+	for i := 1; i <= 3; i++ {
+		event := onebot.Event{
+			ID:          fmt.Sprintf("e%d", i),
+			Time:        float64(time.Now().Unix()),
+			Type:        "message",
+			DetailType:  "group",
+			Self:        onebot.Self{Platform: "qq", UserID: "bot-openid"},
+			AccountKind: "official_bot",
+			MessageID:   fmt.Sprintf("m%d", i),
+			GroupID:     "g1",
+			UserID:      "u1",
+			Message: []onebot.Segment{
+				onebot.TextSegment(fmt.Sprintf("问题%d", i)),
+				onebot.MentionSegment("bot-openid"),
+			},
+			AltMessage: fmt.Sprintf("@小助理 问题%d", i),
+		}
+		if accepted, err := b.AcceptEvent(ctx, "1906", event); err != nil || !accepted {
+			t.Fatalf("AcceptEvent(m%d) = %v, %v", i, accepted, err)
+		}
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for len(fake.StructuredCalls()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	judges := fake.JSONCalls()
+	if len(judges) != 1 {
+		t.Fatalf("三条消息应只触发一次裁判，实际 %d 次", len(judges))
+	}
+	judgeUser := judges[0].Messages[len(judges[0].Messages)-1].Content
+	if got := strings.Count(judgeUser, "message_id="); got != 3 {
+		t.Fatalf("裁判候选应为 3 条，实际 %d：%s", got, judgeUser)
+	}
+
+	structured := fake.StructuredCalls()
+	if len(structured) == 0 {
+		t.Fatal("生成没有调用")
+	}
+	genUser := structured[0].Messages[len(structured[0].Messages)-1].Content
+	if strings.Count(genUser, "\nid=") != 3 {
+		t.Fatalf("生成候选应列出 3 条 id：%s", genUser)
 	}
 }

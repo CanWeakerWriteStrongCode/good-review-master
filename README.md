@@ -126,9 +126,9 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `bot.allow_workspace_accounts`    | 允许自动开通的工作空间 ID：`平台名_账号类型_接收账号`（如 `qq_official_bot_1906xxxx`；`*` 表示全部；支持 YAML 列表或逗号分隔字符串） | `["qq_official_bot_1906xxxx"]` |
 | `bot.record_only_accounts` | 只记录不回复的工作空间 ID（写法同 `allow_workspace_accounts`，但不接受 `*`）：消息照常入库、打图片标签、进群聊缓存，只是不 @ 回复、不接私聊、不主动接话；被 @ 或私聊只回一句"我是备用号，不负责回答"。主备双号时给备份号配这里 | `["qq_official_bot_1904xxxx"]` |
 | `bot.proactive_enabled`     | 主动插话：没被 @ 时也先由大模型判定要不要接话 | `false`                    |
-| `bot.proactive_cooldown_sec`| 主动发言后该群冷却秒数（期间不再判定；0=不冷却）        | `90`                       |
+| `bot.proactive_cooldown_sec`| 主动发言后该群冷却秒数（期间不再判定；0=不冷却）        | `0`                        |
 | `bot.proactive_max_streak`  | 同一话题最多连续主动发言次数（0=不主动发言）              | `5`                        |
-| `bot.proactive_judge_interval_sec` | 两次判定的最小间隔（秒，0=不设；从上次判定开始计时）            | `20`                       |
+| `bot.proactive_judge_interval_sec` | 两次判定的最小间隔（秒，0=不设；从上次判定开始计时）            | `0`                        |
 | `bot.proactive_judge_timeout_sec`  | 单次判定超时（秒，超时=不回复；0=沿用 `runtime.llm_timeout_sec`）          | `20`                       |
 | `bot.proactive_judge_images` | 每次判定最多附几张图（0=图片消息不判定）       | `1`                        |
 | `llm.provider`              | 固定填 `openai`（兼容所有 OpenAI 格式）    | `openai`                   |
@@ -210,14 +210,14 @@ rules:
 
 新增同类型变体只需在对应列表下加一项，无需改 Go 代码。`persona` 5 字段全必填，渲染在发给大模型的 user 消息末尾（详见[核心机制](#-核心机制)）。
 
-`internal` 下是内置指令自己的提示词，可直接在 `prompt_system.yaml` 里修改，热重载生效。前三项按拼进回复 system prompt 的先后排列，后四项是独立调用：
+`internal` 下是内置指令自己的提示词，可直接在 `prompt_system.yaml` 里修改，热重载生效。前三项按拼进回复 system prompt 的先后排列，其余是独立调用：
 
 1. `internal.reply_requirement`：@ 回复时 system prompt 里的【要求】句
-2. `internal.proactive_requirement`：主动接话时替代上一条的【要求】句
-3. `internal.focus_mention` / `internal.focus_last` / `internal.focus_context`：追加在 system prompt 末尾的回复焦点提示；群内被点名固定用 `focus_mention`（只回最后一条找机器人的消息），私聊用 `focus_last`，主动接话按裁判给出的 `focus` 二选一
-4. `internal.proactive_judge`：没有被 @ 时，判断“这条消息要不要主动回复”的裁判提示词；输出 `reply / long_form / focus / reason`（最后一条 @ 的是别人、不是机器人时一律不回）
+2. `internal.batch_reply_requirement`：批量回复时追加在【要求】后的批量契约；要求按【需要回复的消息】里的 id 逐条作答，不合并、不遗漏
+3. `internal.proactive_requirement`：主动接话时替代【要求】句的版本
+4. `internal.proactive_judge`：没有被 @ 时，判断“本批候选里哪些消息值得主动回复”的裁判提示词；输出 `focus` 对象列表（`id / long_form / reason`），空数组表示整批都不回，被点名的候选必须出现在列表里
 5. `internal.add_persona`：`#添加人格` 生成 prompt + persona 时发给大模型的系统提示词
-6. `internal.reply_rewrite`：模型出稿后，把回复发回来改写成最多 N 句短句（N 见 `llm.reply_max_sentences`）的排版提示词；请求里会附上机器人身份、生成回复时用的群聊记录和这条回复本身，并要求保持原回复的语气
+6. `internal.reply_rewrite`：模型出稿后，把多条草稿发回来逐条改写成最多 N 句短句（N 见 `llm.reply_max_sentences`）的排版提示词；请求里会附上机器人身份、生成回复时用的群聊记录和每条草稿，并要求保持原回复的语气
 7. `internal.image_describe`：图片入库时生成与聊天语境无关的内容摘要（类型 / 主题 / 信息量 / 是否有文字），写入全局图库 `image_notes`，供候选列表判断是否值得看原图
 
 ### 群内动态添加指令

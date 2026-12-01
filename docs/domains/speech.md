@@ -33,11 +33,13 @@
 | `dispatch.go` | 薄入口：一条消息进来，命中指令就分发，没命中就走直答 |
 | `command.go` | 指令表：前缀树 + 整表原子替换 |
 | `judge.go` | 判定：这条消息冲谁来（`IsAddressed`）、要不要主动接话 |
-| `proactive.go` | 主动接话：裁判 + 每群串行 worker + 三重限流 |
+| `proactive.go` | 主动接话：批量裁判（focus 列表）+ 每群串行 worker + 三重限流 |
 | `judge_persona.go` | 判官视角的人格片：只取身份/性格/与群友的关系，拼在判官 system 最前面 |
-| `generate.go` | 生成：选窗 → 拼 user 消息 → 调模型，有工具就进多轮 |
+| `batch.go` | agent 批量编排：过滤已回复 → 批量裁判 → 批量生成 → 批量排版 → 批量交付 |
+| `generate.go` | 单条生成（面板/调试/无 RowID 兜底）：选窗 → 拼 user 消息 → 调模型 |
+| `generate_batch.go` | 批量生成：`replies` 列表、工具循环 + 结构化归属、缺 id 补轮 |
 | `mcp_loop.go` | 工具轮：执行调用、截断结果、回填、直到模型给出文本 |
-| `reply_format.go` | 排版：把长回复拆成最多 N 句 |
+| `reply_format.go` | 排版：把多条长回复分别拆成最多 N 句 |
 | `deliver.go` | 交付：句子 → 发送动作 → 台账 → 聊天渠道 |
 | `persona_render.go` | 人格：按群绑定，渲染成提示片段 |
 | `internal_cmd.go` | 内置指令：群内动态增删指令、切人格这类不花模型钱的命令 |
@@ -100,6 +102,36 @@ sequenceDiagram
   D->>D: 记 send_ledger
 ```
 
+## 一批消息的处理（agent 批量路径）
+
+`bot.handleAgent` 一次取到多条的完整链路：
+
+```mermaid
+sequenceDiagram
+  participant B as bot.handleAgent
+  participant R as speech.RunAgentBatch
+  participant P as proactive（裁判）
+  participant G as generate_batch
+  participant F as reply_format
+  participant D as deliver
+
+  B->>B: 逐条写缓存 / 冻结快照 / 跳过 record-only 与关闭会话
+  B->>R: []AgentUnit（RowID + 触发事件 + 快照）
+  R->>R: 本批最新关键字/人格 → 一份 system prompt
+  R->>R: 已回复过滤（窗口 ReplyToID + messages.reply_to 兜底）
+  R->>P: 一次裁判 → focus 列表（id / long_form / reason）
+  P-->>R: 被点名的漏选强制补回，未知 id 丢弃
+  R->>G: 一次生成 → replies 列表
+  G->>F: 一次排版 → 每个 id 一组短句（long_form 跳过）
+  R->>D: 按 id 逐条交付，各自引用/@ 自己的触发消息
+  D->>D: 整批发完才推进锚点
+```
+
+- `agent_max_batch`（默认 10）是单轮上限；一次没取干净时 Consumer 继续跑下一轮。
+- `agent_linger_ms`（默认 300）只用于首波攒批；队列已经够一批时不再等。
+- 已回复过滤同时看聊天窗口里 bot 消息的 `ReplyToID` 和 `messages.reply_to` 的库查询；窗口里看不到回复时后者兜底。
+- 生成有 MCP 工具时先跑工具循环拿草稿，再追加一次结构化归属调用，把草稿按候选 id 拆成 `replies`；工具轮与严格 JSON 不混用。
+
 ## system prompt 的拼装顺序
 
 三条链路（关键字命中 / 直答 / 主动接话）共用 `ComposeSystemPrompt`，段序固定：
@@ -111,9 +143,9 @@ sequenceDiagram
 | 3 | 身份行（昵称 / 稳定 ID） | `cfg.BotNickname` + `event.BotID()` |
 | 4 | 【聊天记录】字段约定 | 写死 |
 | 5 | 【要求】 | `reply_requirement`（主动接话换成 `proactive_requirement`） |
-| 6 | 【回复焦点】 | `focus_mention` / `focus_last` / `focus_context`，永远是最后一句 |
+| 6 | 【批量要求】+【批量输出】 | `batch_reply_requirement` + `batch_reply_output`，只由 agent 批量路径追加，排在最后 |
 
-人格放最前、焦点放最后：先立角色，再讲怎么干活，最后一句决定这次回应到哪。整段 system 每轮都不变（变的是 user 里的聊天记录），所以段内顺序不影响缓存命中范围——人格不会因为“聊天记录一变”就不命中。
+人格放最前、批量契约放最后：先立角色，再讲怎么干活，最后一句说明这一轮要按 id 逐条作答。整段 system 每轮都不变（变的是 user 里的聊天记录），所以段内顺序不影响缓存命中范围——人格不会因为“聊天记录一变”就不命中。
 
 ## 要不要回
 
@@ -127,7 +159,7 @@ sequenceDiagram
 
 再加一道超时：单次判定超过 `proactive_judge_timeout_sec` 一律按"不回"处理。`proactive_judge_images` 控制判定时能不能附图片（0 = 纯图片消息不判）。
 
-三重闸之外，`bot.handleAgent` 还做了一层：只有 `agent` 节点没有积压时才判，且一批只看最后一条。这是为了刷屏时不重复烧裁判的钱。
+三重闸之外，`bot.handleAgent` 先按批收集候选：同一批先过滤掉已经被机器人回复过的消息，再让裁判一次性判断本批所有候选；主动限流的冷却 / 间隔 / 连发上限按批级别检查。被点名的消息不经过裁判的“要不要回”，直接进入生成目标。
 
 ### 裁判也看人格，但只看气氛那一层
 
@@ -139,7 +171,7 @@ sequenceDiagram
 | `_role` | 职责 + 两层规则的优先关系 | 配置 |
 | `_mechanical` | 对象、安全、时序、能力：命中就不回 | 只由配置改，角色改不动 |
 | `_vibe` | 该不该凑热闹、值不值得接 | 角色决定尺度（雌小鬼乐意拆台，教师只回应问题） |
-| `_output` | focus / long_form 的口径与 JSON 形状 | 配置 |
+| `_output` | focus 列表 / long_form 的口径与 JSON 形状 | 配置 |
 
 人格片里**没有** `system_prompt`（人格级输出要求）、共享规则和 `emotion`：前两个会让判官以为自己要写回复并与机械层打架，`emotion` 对"该不该开口"没有稳定影响。也就是说，人格在这里不是"以什么身份说话"，而是"这个角色在乎什么、会把哪种话接下去"。
 

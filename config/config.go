@@ -72,7 +72,7 @@ type PipelineConf struct {
 	AssetLinger      time.Duration
 	AssetConcurrency int
 	AssetRetries     int
-	AgentBatch       int
+	AgentMaxBatch    int
 	AgentLinger      time.Duration
 	AgentConcurrency int
 	AgentRetries     int

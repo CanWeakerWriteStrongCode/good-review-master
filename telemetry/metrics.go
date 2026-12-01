@@ -150,6 +150,28 @@ var (
 		Help: "主动插话裁判结论，按 workspace/result(yes/no/error) 分组",
 	}, []string{"workspace", "result"})
 
+	// SpeechBatchSize 单轮交给裁判/生成的候选消息条数。
+	// 值集中在 1 说明攒批没生效；持续顶到 agent_max_batch 说明该调大批量或加并发。
+	SpeechBatchSize = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "speech_batch_size",
+		Help:    "单轮批量处理的消息条数，按 workspace 分组",
+		Buckets: []float64{1, 2, 3, 4, 5, 6, 8, 10, 16, 32},
+	}, []string{"workspace"})
+
+	// SpeechBatchGenerateDurationSeconds 一次批量生成（含工具循环与缺 id 补轮）的耗时。
+	SpeechBatchGenerateDurationSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "speech_batch_generate_duration_seconds",
+		Help:    "批量生成的耗时（秒），按 workspace 分组",
+		Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120},
+	}, []string{"workspace"})
+
+	// SpeechBatchFormatDurationSeconds 一次批量排版（把多条草稿拆成短句）的耗时。
+	SpeechBatchFormatDurationSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "speech_batch_format_duration_seconds",
+		Help:    "批量排版的耗时（秒），按 workspace 分组",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30},
+	}, []string{"workspace"})
+
 	// CacheMessages 各群当前缓存的消息条数。	//
 	// 这里的 group 标签基数**有界**：只会为白名单里的群产生时间线（allow_groups 是显式配置的短名单）。
 	// 但它是全仓库唯一一个按业务 ID 打标签的指标，加新指标时不要照抄这个做法——
@@ -319,6 +341,9 @@ func allCollectors() []prometheus.Collector {
 		LLMWindowModeTotal,
 		LLMCacheHitTotal,
 		ProactiveJudgeTotal,
+		SpeechBatchSize,
+		SpeechBatchGenerateDurationSeconds,
+		SpeechBatchFormatDurationSeconds,
 		CacheMessages,
 		WorkspaceResolveTotal,
 

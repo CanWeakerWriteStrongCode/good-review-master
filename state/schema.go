@@ -235,6 +235,7 @@ func migrate(db *gorm.DB, path string) error {
 		`CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(workspace_id, group_id, ts)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_mention_pending ON messages(workspace_id, group_id, mentions_resolved)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_ref ON messages(workspace_id, group_id, ref_idx)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(workspace_id, group_id, reply_to)`,
 		`CREATE INDEX IF NOT EXISTS idx_member_info_history ON member_info_history(workspace_id, group_id, user_id, changed_at)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_member_info_history_source
 			ON member_info_history(workspace_id, group_id, user_id, source_message_id)

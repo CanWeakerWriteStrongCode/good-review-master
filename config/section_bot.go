@@ -169,12 +169,12 @@ type botSection struct {
 	// ProactiveEnabled 主动插话总开关。默认 false。
 	ProactiveEnabled bool `yaml:"proactive_enabled"`
 	// 裁判看的窗口与生成一致：都用 runtime.llm_send_count 条，不再单独配置。
-	// ProactiveCooldownSec 机器人主动发言后，该群多少秒内不再判定。默认 90；显式 0 = 不冷却。
+	// ProactiveCooldownSec 机器人主动发言后，该群多少秒内不再判定。默认 0（不冷却）。
 	// 用指针区分"没写（用默认值）"与"显式写 0"。
 	ProactiveCooldownSec *int `yaml:"proactive_cooldown_sec"`
 	// ProactiveMaxStreak 同一话题最多连续主动发言次数。默认 5；显式 0 = 不主动发言。
 	ProactiveMaxStreak *int `yaml:"proactive_max_streak"`
-	// ProactiveJudgeIntervalSec 两次判定的最小间隔（秒）。默认 20；显式 0 = 不设最小间隔。
+	// ProactiveJudgeIntervalSec 两次判定的最小间隔（秒）。默认 0（不设最小间隔）。
 	// 从"上一次裁判开始"计时，含该轮裁判+生成的大模型耗时：单轮耗时 ≥ 间隔时，
 	// 下一轮会立刻放行；间隔内到达的消息直接丢弃（不排队延后）。
 	// 主动发言后的冷却（ProactiveCooldownSec）优先于它，冷却期内根本不判定。
@@ -200,9 +200,9 @@ func (s *botSection) SetDefaults() {
 			*target = &value
 		}
 	}
-	setDefault(&s.ProactiveCooldownSec, 90)
+	setDefault(&s.ProactiveCooldownSec, 0)
 	setDefault(&s.ProactiveMaxStreak, 5)
-	setDefault(&s.ProactiveJudgeIntervalSec, 20)
+	setDefault(&s.ProactiveJudgeIntervalSec, 0)
 	setDefault(&s.ProactiveJudgeTimeoutSec, 20)
 	setDefault(&s.ProactiveJudgeImages, 1)
 	// 没写就沿改造前的行为：打标签与 Agent 默认跑。

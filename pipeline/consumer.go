@@ -254,7 +254,10 @@ func (w *Consumer) takeBatch(ctx context.Context, key string, cfg ConsumerConfig
 	if err != nil || len(items) == 0 {
 		return nil
 	}
-	if cfg.Linger > 0 {
+	// 已经够一批时不再等 Linger：首条消息之前积压很多（上一轮处理期间进来的），
+	// 再等只是白拖延迟。只有队列不足一批时才用 Linger 攒第一波。
+	remaining := cfg.Batch - len(items)
+	if remaining > 0 && w.peeker.Len(key) < remaining && cfg.Linger > 0 {
 		timer := time.NewTimer(cfg.Linger)
 		select {
 		case <-ctx.Done():
@@ -262,7 +265,7 @@ func (w *Consumer) takeBatch(ctx context.Context, key string, cfg ConsumerConfig
 		case <-timer.C:
 		}
 	}
-	if remaining := cfg.Batch - len(items); remaining > 0 {
+	if remaining > 0 {
 		if more, err := w.peeker.TakeReady(key, remaining); err == nil {
 			items = append(items, more...)
 		}
