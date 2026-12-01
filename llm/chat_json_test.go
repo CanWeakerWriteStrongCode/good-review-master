@@ -262,3 +262,113 @@ func TestChatJSON与排版统一使用配置温度(t *testing.T) {
 		t.Fatalf("排版应沿用配置温度 0.6，实际 %v", temps[1])
 	}
 }
+
+// Test主回复指定思考档位 主回复（MutiChatWithTool）显式带 reasoning_effort=high；
+// 裁判、排版与内部指令生成不带，避免把档位误带到别的调用上。
+func Test主回复指定思考档位(t *testing.T) {
+	var mu sync.Mutex
+	var efforts []string // 每次请求的 reasoning_effort（"" 表示没带）
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		}
+		_ = json.Unmarshal(body, &req)
+		mu.Lock()
+		efforts = append(efforts, req.ReasoningEffort)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"x","object":"chat.completion","created":1,"model":"test",
+			"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],
+			"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewOpenAIAdapter("test-key", server.URL, "test-model", 0.6, 0.95)
+	schema := json.RawMessage(`{"type":"object","properties":{"reply":{"type":"boolean"}},"required":["reply"],"additionalProperties":false}`)
+	msgs := []Message{{Role: RoleUser, Content: "聊天"}}
+
+	if _, err := client.MutiChatWithTool(context.Background(), msgs,
+		[]Tool{{Name: "t", ParamsJSON: json.RawMessage(`{"type":"object"}`)}}); err != nil {
+		t.Fatalf("主回复调用失败：%v", err)
+	}
+	if _, err := client.ChatJSON(context.Background(), msgs, schema); err != nil {
+		t.Fatalf("裁判调用失败：%v", err)
+	}
+	if _, err := client.ChatStructured(context.Background(), msgs, schema); err != nil {
+		t.Fatalf("排版调用失败：%v", err)
+	}
+	if _, err := client.SingleChat(context.Background(), "日志", "提示词"); err != nil {
+		t.Fatalf("内部指令调用失败：%v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"high", "", "", ""}
+	if len(efforts) != len(want) {
+		t.Fatalf("请求序列 = %v，期望 %v", efforts, want)
+	}
+	for i := range want {
+		if efforts[i] != want[i] {
+			t.Fatalf("请求序列 = %v，期望 %v", efforts, want)
+		}
+	}
+}
+
+// Test主回复后端拒绝reasoning_effort时剥离 严格后端把未知字段当 400：
+// 剥离后重试同一请求，且剥离结果被记住（后续主回复不再带）。
+func Test主回复后端拒绝reasoning_effort时剥离(t *testing.T) {
+	var mu sync.Mutex
+	var efforts []string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		}
+		_ = json.Unmarshal(body, &req)
+
+		mu.Lock()
+		efforts = append(efforts, req.ReasoningEffort)
+		mu.Unlock()
+
+		if req.ReasoningEffort != "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unrecognized request argument supplied: reasoning_effort","type":"invalid_request_error"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"x","object":"chat.completion","created":1,"model":"test",
+			"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],
+			"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewOpenAIAdapter("test-key", server.URL, "test-model", 0.6, 0.95)
+	for i := 0; i < 2; i++ {
+		if _, err := client.MutiChatWithTool(context.Background(),
+			[]Message{{Role: RoleUser, Content: "聊天"}}, nil); err != nil {
+			t.Fatalf("第 %d 次调用失败：%v", i+1, err)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// 第一次带 high 被拒 → 剥离重试；第二次直接不带（已记住）
+	want := []string{"high", "", ""}
+	if len(efforts) != len(want) {
+		t.Fatalf("请求序列 = %v，期望 %v", efforts, want)
+	}
+	for i := range want {
+		if efforts[i] != want[i] {
+			t.Fatalf("请求序列 = %v，期望 %v", efforts, want)
+		}
+	}
+}

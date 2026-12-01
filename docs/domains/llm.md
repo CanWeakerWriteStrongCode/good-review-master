@@ -25,6 +25,16 @@
 - `Message.ImageDataURLs` 非空时才改发多模态内容；为空则保持纯文本，**字节与旧路径完全一致**——前缀缓存靠的就是这段字节不变。
 - `Tool.ParamsJSON` 是 `json.RawMessage`，直接透传成 OpenAI 的 `function.parameters`，避免被当成字符串二次转义。
 
+## 思考开关与档位
+
+| 路径 | 请求字段 | 原因 |
+| --- | --- | --- |
+| 主回复 `MutiChatWithTool` | `reasoning_effort=high` | 聊天内容要深想；本地 llama.cpp 模板只认 `enable_thinking` 开关，会接受但忽略这个字段（思考默认开） |
+| 裁判 `ChatJSON` / 排版 `ChatStructured` | `chat_template_kwargs.enable_thinking=false` | 判"回不回""拆短句"不需要推理；实测带思考 14s/842 tokens，关掉后 1.6s/63 tokens |
+| 内部指令 `SingleChat` | 不带 | 与改造前一致 |
+
+这两个字段都可能被严格后端当未知参数回 400：报错里点名该字段时，剥离后重试同一请求，并记住后续不再发送。
+
 ## 窗口：扩展还是重置
 
 无状态请求 + 前缀缓存。每次发送时把上次发送的窗口原样带上，再追加新消息，这样服务端能命中前缀；命中价通常只有未命中的几十分之一。

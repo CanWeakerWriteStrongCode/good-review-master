@@ -115,9 +115,18 @@ type OpenAIAdapter struct {
 	jsonMode atomic.Int32
 
 	// noThinkingOff 记录后端是否拒绝 chat_template_kwargs（false=带，true=已剥离）。
-	// 只有 ChatJSON（裁判）会带它：严格云端把未知字段当 400，剥离一次后不再发。
+	// 只有 ChatJSON / ChatStructured（裁判、排版）会带它：严格云端把未知字段当 400，剥离一次后不再发。
 	noThinkingOff atomic.Bool
+
+	// reasoningEffortOff 记录后端是否拒绝 reasoning_effort（false=带，true=已剥离）。
+	// 只有主回复路径会带：严格云端把未知字段当 400，剥离一次后不再发。
+	reasoningEffortOff atomic.Bool
 }
+
+// mainReplyReasoningEffort 主回复要求的思考档位。
+// 走 OpenAI 标准的 reasoning_effort 字段；本地 llama.cpp 模板只认 enable_thinking 开关，
+// 会接受但忽略这个字段（思考默认开启），换到支持档位的后端（vLLM/云端）才真正生效。
+const mainReplyReasoningEffort = "high"
 
 // noThinkingKwargs 关闭推理模型的思考阶段（Qwen3 系 chat template 认 enable_thinking）。
 // 裁判只判断"回/不回"，实测本机 llama.cpp 带思考 14s / 842 tokens，
@@ -145,22 +154,38 @@ func NewOpenAIAdapter(apiKey, apiBase, model string, temp, topP float64) Client 
 	}
 }
 
-// Review 单轮调用大模型（不带工具），等价于 Chat 的两条消息包装
+// Review 单轮调用大模型（不带工具），等价于 Chat 的两条消息包装。
+// 内部指令/规则生成不是主回复，不指定思考档位，保持与改造前一致的请求。
 func (adapter *OpenAIAdapter) SingleChat(ctx context.Context, chatLog, systemPrompt string) (string, error) {
 	logutil.Info("发送给大模型", "systemPrompt", systemPrompt, "chatLog", chatLog)
-	resp, err := adapter.MutiChatWithTool(ctx, []Message{
+	resp, err := adapter.chatCompletion(ctx, []Message{
 		{Role: RoleSystem, Content: systemPrompt},
 		{Role: RoleUser, Content: chatLog},
-	}, nil)
+	}, nil, nil, nil, "")
 	if err != nil {
 		return "", err
 	}
 	return resp.Content, nil
 }
 
-// MutiChatWithTool 多轮对话；tools 非空时下发原生 function calling 工具清单
+// MutiChatWithTool 多轮对话；tools 非空时下发原生 function calling 工具清单。
+// 这是主回复路径：显式要求 reasoning_effort=high；后端不认该字段时剥离重试并记住。
 func (adapter *OpenAIAdapter) MutiChatWithTool(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return adapter.chatCompletion(ctx, messages, tools, nil, nil)
+	effort := ""
+	if !adapter.reasoningEffortOff.Load() {
+		effort = mainReplyReasoningEffort
+	}
+	resp, err := adapter.chatCompletion(ctx, messages, tools, nil, nil, effort)
+	if err == nil {
+		return resp, nil
+	}
+	if effort != "" && reasoningEffortRejected(err) &&
+		adapter.reasoningEffortOff.CompareAndSwap(false, true) {
+		logutil.Warn("模型不支持 reasoning_effort，主回复将不再指定思考档位",
+			"model", adapter.model, "err", err)
+		return adapter.chatCompletion(ctx, messages, tools, nil, nil, "")
+	}
+	return nil, err
 }
 
 // ChatJSON 见 Client 接口。按 schema → json_object → 无 的档位逐级降级：
@@ -190,7 +215,7 @@ func (adapter *OpenAIAdapter) ChatJSON(ctx context.Context, messages []Message, 
 		if !adapter.noThinkingOff.Load() {
 			kwargs = noThinkingKwargs
 		}
-		resp, err := adapter.chatCompletion(ctx, messages, nil, format, kwargs)
+		resp, err := adapter.chatCompletion(ctx, messages, nil, format, kwargs, "")
 		if err == nil {
 			telemetry.LLMResponseFormatTotal.WithLabelValues(jsonModeNames[mode]).Inc()
 			return resp, nil
@@ -223,9 +248,11 @@ func (adapter *OpenAIAdapter) ChatStructured(ctx context.Context, messages []Mes
 
 // chatCompletion 是两条调用路径的公共实现：组装请求、打日志、计时、埋点、解析响应。
 // responseFormat 为 nil 时不带 response_format 字段；chatTemplateKwargs 为 nil 时
-// 不带 chat_template_kwargs 字段（主回复路径保持与改造前逐字节一致）。
+// 不带 chat_template_kwargs 字段；reasoningEffort 为空时不带 reasoning_effort 字段
+// （裁判与排版路径保持与改造前逐字节一致）。
 func (adapter *OpenAIAdapter) chatCompletion(ctx context.Context, messages []Message, tools []Tool,
-	responseFormat *openai.ChatCompletionResponseFormat, chatTemplateKwargs map[string]any) (*ChatResponse, error) {
+	responseFormat *openai.ChatCompletionResponseFormat, chatTemplateKwargs map[string]any,
+	reasoningEffort string) (*ChatResponse, error) {
 	formatName := "none"
 	if responseFormat != nil {
 		formatName = string(responseFormat.Type)
@@ -250,6 +277,7 @@ func (adapter *OpenAIAdapter) chatCompletion(ctx context.Context, messages []Mes
 		ToolChoice:         "auto",
 		ResponseFormat:     responseFormat,
 		ChatTemplateKwargs: chatTemplateKwargs,
+		ReasoningEffort:    reasoningEffort,
 	}
 	// Debug 级把「发给大模型的完整请求 JSON」整段打出来。
 	// 不做任何重排：键序就是 go-openai 结构体的顺序（model → messages → … → tools），
@@ -369,6 +397,15 @@ func chatTemplateKwargsRejected(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "chat_template_kwargs") || strings.Contains(msg, "enable_thinking")
+}
+
+// reasoningEffortRejected 判断错误是否像"后端不认识 reasoning_effort"。
+// 同样只认报错点名字段：其余 4xx 原样返回，不把鉴权/限流误当成能力缺失。
+func reasoningEffortRejected(err error) bool {
+	if !responseFormatRejected(err) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "reasoning_effort")
 }
 
 func formatRejectStatus(status int) bool {
