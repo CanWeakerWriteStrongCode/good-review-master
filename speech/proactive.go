@@ -457,7 +457,7 @@ func (r *Router) judgeCandidates(ctx context.Context, groupID, botID string, cfg
 	for _, img := range images {
 		dataURLs = append(dataURLs, llm.DataURL(img.MIMEType, img.Data))
 	}
-	userText := buildJudgeText(window, cfg.BotNickname, botID, len(dataURLs) > 0, candidates, imageOwners)
+	userText := buildJudgeText(r.chatLog(groupID, window), cfg.BotNickname, botID, len(dataURLs) > 0, candidates, imageOwners)
 	// 裁判提示词来自 prompt_system.yaml 的 internal.proactive_judge_*（缺失时用内置默认值）。
 	// 内容必须逐字节稳定才能持续命中 prompt 缓存；动态内容都在 user 消息里。
 	messages := []llm.Message{
@@ -580,10 +580,10 @@ func (r *Router) judgeImages(ctx context.Context, event onebot.Event, cfg *confi
 //
 // candidates 是本批要判定的消息：被点名的标【必须回复】，其余是可选主动接话。
 // 不再写「机器人上次发言」：机器人自己说过的话已经作为一行在聊天记录里。
-func buildJudgeText(window []conversation.Message, botName, botID string, hasImage bool, candidates []judgeCandidate, imageOwners []int64) string {
+func buildJudgeText(chatLog, botName, botID string, hasImage bool, candidates []judgeCandidate, imageOwners []int64) string {
 	var b strings.Builder
 	b.WriteString("【最近聊天】\n")
-	b.WriteString(conversation.BuildChatLog(window))
+	b.WriteString(chatLog)
 	if hasImage {
 		if len(imageOwners) > 0 {
 			b.WriteString("\n【图片归属】按顺序：")

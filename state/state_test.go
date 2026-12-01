@@ -490,6 +490,33 @@ func TestLookupMemberNames批量补名(t *testing.T) {
 	}
 }
 
+// TestLookupMemberShortIDs短ID 短号取 members.id：跨调用稳定、按群隔离、没收录的不返回。
+func TestLookupMemberShortIDs短ID(t *testing.T) {
+	_, scope := openTemp(t)
+	scope.SaveMember("g1", "u1", "甲", "")
+	scope.SaveMember("g1", "u2", "乙", "")
+	scope.SaveMember("g2", "u3", "丙", "")
+
+	first := scope.LookupMemberShortIDs("g1", []string{"u1", "u2", "nope"})
+	if len(first) != 2 {
+		t.Fatalf("应返回两个已收录成员的短 ID，实际 %v", first)
+	}
+	if !strings.HasPrefix(first["u1"], "u") || !strings.HasPrefix(first["u2"], "u") {
+		t.Fatalf("短 ID 应带 u 前缀，实际 %v", first)
+	}
+	if first["u1"] == first["u2"] {
+		t.Fatalf("不同成员短 ID 不应相同：%v", first)
+	}
+	// 同一成员再查一次，短号必须不变（跨窗口、跨请求稳定）。
+	again := scope.LookupMemberShortIDs("g1", []string{"u1"})
+	if again["u1"] != first["u1"] {
+		t.Fatalf("短 ID 应稳定，第一次 %q 第二次 %q", first["u1"], again["u1"])
+	}
+	if got := scope.LookupMemberShortIDs("g2", []string{"u1"}); len(got) != 0 {
+		t.Fatalf("成员短 ID 应按群隔离，实际 %v", got)
+	}
+}
+
 // assertAutoincrementID 断言表里有 id INTEGER PRIMARY KEY AUTOINCREMENT。
 func assertAutoincrementID(t *testing.T, st *Store, table string) {
 	t.Helper()

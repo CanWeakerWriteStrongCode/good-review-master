@@ -381,6 +381,8 @@ func (m *Manager) load(id, platform, accountKind, account string) (*Workspace, e
 		ws.Router.SetAnchorSink(st.SaveAnchor)
 		// 已经回复过的入站消息：窗口里看不到那条出站回复时按 messages.reply_to 兜底。
 		ws.Router.SetRepliedLookup(st.RepliedMessages)
+		// 聊天记录里的 openid 换成 members.id 短号：省 token，也免得 32 位长串分散模型注意力。
+		ws.Router.SetMemberShortIDs(st.LookupMemberShortIDs)
 		ws.Router.SetSendLedger(sendLedger{scope: st})
 	}
 

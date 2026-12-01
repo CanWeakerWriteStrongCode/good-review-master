@@ -28,5 +28,5 @@ func EstimateTokens(s string) int {
 // 增量计数意味着两套口径（估算用的与实际发的格式）要各自维护，
 // 改一次格式就可能悄悄漂移，而那正是这个函数要避免的事。
 func ChatLogTokens(msgs []Message) int {
-	return EstimateTokens(BuildChatLog(msgs))
+	return EstimateTokens(BuildChatLog(msgs, nil))
 }

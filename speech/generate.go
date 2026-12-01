@@ -92,7 +92,7 @@ func (r *Router) Generate(ctx context.Context, p replyParams) (*Reply, error) {
 		longForm = p.verdict.firstLongForm()
 	}
 
-	chatLog := conversation.BuildChatLog(window)
+	chatLog := r.chatLog(p.groupID, window)
 	// 只有调模型这一段吃主调用的超时；排版另算（见下），否则主调用跑得久时
 	// 排版只剩一点预算，而它失败会退回原文——相当于白白少排一次版。
 	genCtx, cancel := context.WithTimeout(ctx, cfg.LLMTimeout)

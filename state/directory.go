@@ -11,6 +11,7 @@ package state
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -403,6 +404,56 @@ func (s *Scope) LookupMemberNames(groupID string, userIDs []string) map[string]s
 		}
 		if err := rows.Err(); err != nil {
 			s.store.noteFailure("批量查询成员名", err)
+		}
+		_ = rows.Close()
+	}
+	return out
+}
+
+// LookupMemberShortIDs 按群批量查成员的本地短 ID（members.id 加 "u" 前缀）。
+//
+// 给大模型看的聊天记录用它替代 openid：同一成员的 members.id 跨窗口、跨重启不变，
+// 但只有两三位数，不会像 32 位 openid 那样占 token、分散模型注意力。
+// 表里没有的人（如机器人自己尚未收录）不返回，调用方按原值兜底。
+func (s *Scope) LookupMemberShortIDs(groupID string, userIDs []string) map[string]string {
+	if s == nil || s.store == nil || groupID == "" || len(userIDs) == 0 || s.store.closed.Load() {
+		return nil
+	}
+	out := make(map[string]string, len(userIDs))
+	const chunk = 400
+	for start := 0; start < len(userIDs); start += chunk {
+		end := min(start+chunk, len(userIDs))
+		args := make([]any, 0, end-start+2)
+		args = append(args, s.workspaceID, groupID)
+		holders := make([]string, 0, end-start)
+		for _, id := range userIDs[start:end] {
+			if id == "" {
+				continue
+			}
+			args = append(args, id)
+			holders = append(holders, "?")
+		}
+		if len(holders) == 0 {
+			continue
+		}
+		query := `SELECT user_id, id FROM members
+			WHERE workspace_id = ? AND group_id = ? AND user_id IN (` + strings.Join(holders, ",") + `)`
+		rows, err := s.store.db.Raw(query, args...).Rows()
+		if err != nil {
+			s.store.noteFailure("批量查询成员短 ID", err)
+			return out
+		}
+		for rows.Next() {
+			var userID string
+			var id int64
+			if err := rows.Scan(&userID, &id); err != nil {
+				s.store.noteFailure("批量查询成员短 ID", err)
+				break
+			}
+			out[userID] = "u" + strconv.FormatInt(id, 10)
+		}
+		if err := rows.Err(); err != nil {
+			s.store.noteFailure("批量查询成员短 ID", err)
 		}
 		_ = rows.Close()
 	}

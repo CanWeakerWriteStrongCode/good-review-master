@@ -297,7 +297,7 @@ func (gc *GroupMsgCache) Len() int {
 
 // chatLine 单条群聊消息在 JSON 行中的字段（发给大模型的表示）。
 // UserID 是发言者的稳定标识（QQ 官方机器人是 openid，aiocqhttp 是数字 QQ），
-// 昵称会变，它不会；为空时省略。
+// 昵称会变，它不会；为空时省略。调用方能拿到本地短 ID 时优先用它（见 BuildChatLog）。
 //
 // MessageID/ReplyID 用的是 state.db 的自增主键（Message.RowID），不是平台消息 ID：
 // 真实 ID 有上百个字符（QQ 官方 ROBOT1.0_…），模型既不输出也不寻址，白占 token；
@@ -309,20 +309,28 @@ type chatLine struct {
 	Nickname  string `json:"nickname"`
 	Message   string `json:"message"`
 	ReplyID   int64  `json:"reply_id,omitempty"`
+	// ReplyHint 只在"引用了消息、但被引消息不在本次窗口里"时出现：
+	// 不带这行，模型会把它当成一句孤立的新话题，容易误判前后关系。
+	ReplyHint string `json:"reply_hint,omitempty"`
 }
 
 // BuildChatLog 将消息列表组装为发给大模型的群聊上下文：每条消息一行 JSON 对象，如
 //
-//	{"message_id":1287,"user_id":"3319D767...","nickname":"张三","message":"今天好累"}
-//	{"message_id":1288,"user_id":"79EBED44...","nickname":"李四","message":"你也好","reply_id":1287}
+//	{"message_id":1287,"user_id":"u23","nickname":"张三","message":"今天好累"}
+//	{"message_id":1288,"user_id":"u41","nickname":"李四","message":"@张三(u23) 你也好","reply_id":1287}
 //
 // message_id 取 state.db 里 messages 的自增主键：同一条消息在任何窗口、任何一次请求里
 // 都是同一个号，窗口重置也不重新编号，模型跨轮引用不会指错。
 // 没有行号的消息（写库失败、测试注入）不输出 message_id，也不参与 reply_id 映射。
-// reply_id 指向被引用消息的 message_id，被引消息不在窗口里时不输出。
-// user_id 用字符串保留 openid / 数字 QQ 原值：昵称会变，稳定 ID 不会。
+// reply_id 指向被引用消息的 message_id，被引消息不在窗口里时不输出，
+// 改输出 reply_hint，说明它引用的是一条更早的、不在本次聊天记录里的消息。
+//
+// shortIDs 是 openid → 本地短 ID（members.id，形如 u23）的映射，可为 nil：
+// 有映射时 user_id 字段和正文里 @昵称(openid) 括号内的 ID 都换短号——openid 是
+// 32 位不透明串，白占 token 还容易让模型分心；没有映射的成员（如尚未收录的机器人自己）
+// 原样保留。短 ID 跨窗口、跨重启稳定，模型照样能靠它区分同名的人。
 // 用 json.Marshal 保证昵称/内容里的引号、换行等被正确转义。空内容消息跳过。
-func BuildChatLog(msgs []Message) string {
+func BuildChatLog(msgs []Message, shortIDs map[string]string) string {
 	// 先收集窗口内每条的号，reply_id 才能反查。
 	seq := make(map[string]int64, len(msgs))
 	for _, msg := range msgs {
@@ -334,21 +342,44 @@ func BuildChatLog(msgs []Message) string {
 		}
 	}
 
+	shortOf := func(userID string) string {
+		if short := shortIDs[userID]; short != "" {
+			return short
+		}
+		return userID
+	}
+	// 正文里的 @ 渲染是「@昵称(openid)」形态，括号里的 openid 也要换，
+	// 否则长串照样出现在模型上下文里。只替换括号内的精确匹配，不动普通文本。
+	rewriteMentions := func(content string) string {
+		for openid, short := range shortIDs {
+			if openid == "" || short == "" || openid == short {
+				continue
+			}
+			content = strings.ReplaceAll(content, "("+openid+")", "("+short+")")
+		}
+		return content
+	}
+
 	var buf strings.Builder
 	for _, msg := range msgs {
 		if msg.Content == "" {
 			continue
 		}
 		var replyID int64
+		var replyHint string
 		if msg.ReplyToID != "" {
 			replyID = seq[msg.ReplyToID]
+			if replyID == 0 {
+				replyHint = "引用了更早的一条消息（不在本次聊天记录里）"
+			}
 		}
 		line, err := json.Marshal(chatLine{
 			MessageID: msg.RowID,
-			UserID:    msg.UserID,
+			UserID:    shortOf(msg.UserID),
 			Nickname:  msg.Nickname,
-			Message:   msg.Content,
+			Message:   rewriteMentions(msg.Content),
 			ReplyID:   replyID,
+			ReplyHint: replyHint,
 		})
 		if err != nil {
 			continue

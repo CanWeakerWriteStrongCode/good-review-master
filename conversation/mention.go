@@ -15,6 +15,30 @@ import (
 // openid 是平台给的不透明串，长度和字符集都不固定，所以只约束到右括号为止。
 var MentionPlaceholder = regexp.MustCompile(`@用户\(([^()\s]+)\)`)
 
+// atIDPattern 匹配正文里所有「@昵称(ID)」形态（含已解析的真名和未解析的 @用户），
+// 只取括号里的 ID。昵称里可能带括号的情况按最后一个右括号前的非空段兜底。
+var atIDPattern = regexp.MustCompile(`@[^()\n]*\(([^()\s]+)\)`)
+
+// AtIDs 按出现顺序取正文里所有 @ 到的 ID（已解析与未解析合计，去重）。
+// 用于把聊天记录里的 openid 统一换成本地短 ID；判定「@ 过谁」仍用 MentionIDs。
+func AtIDs(content string) []string {
+	matches := atIDPattern.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, match := range matches {
+		id := match[1]
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
 // HasMentionPlaceholder 判断正文里还有没有没换掉的 @。
 func HasMentionPlaceholder(content string) bool {
 	return strings.Contains(content, "@用户(")

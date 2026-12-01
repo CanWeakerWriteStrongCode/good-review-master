@@ -81,6 +81,10 @@ type Router struct {
 	// 只用 user_id，不影响功能——昵称只是给人看的。
 	displayName func(groupID, userID string) string
 
+	// memberShortIDs 按群把 openid 批量换成本地短 ID（members.id）。nil 时聊天记录
+	// 原样用 openid：功能不受影响，只是多花 token。
+	memberShortIDs func(groupID string, userIDs []string) map[string]string
+
 	// saveMessage 把消息写进共享 state.db（工作空间的 State.SaveMessage），返回行号。
 	// 机器人自己的回复也走这里；nil 时只写内存缓存，重启后丢失。
 	saveMessage func(conversation.Message) int64
@@ -171,6 +175,40 @@ func (r *Router) SetSendLedger(ledger SendLedger) {
 
 // SetDisplayName 注入成员显示名查询（工作空间成员目录）。必须在分发前调用。
 func (r *Router) SetDisplayName(fn func(groupID, userID string) string) { r.displayName = fn }
+
+// SetMemberShortIDs 注入「openid → 本地短 ID」批量查询（工作空间 members 表）。
+// 必须在分发前调用；nil 时聊天记录保持 openid 原值。
+func (r *Router) SetMemberShortIDs(fn func(groupID string, userIDs []string) map[string]string) {
+	r.memberShortIDs = fn
+}
+
+// chatLog 组装发给大模型的聊天记录：user_id 字段和正文 @ 里的 openid 都换成
+// members.id 短号（如 u23）。没有映射的成员保持 openid 原值。
+// 只影响模型看到的文本；出站 @ 用的是触发消息的 openid，与此无关。
+func (r *Router) chatLog(groupID string, window []conversation.Message) string {
+	if r.memberShortIDs == nil || groupID == "" || len(window) == 0 {
+		return conversation.BuildChatLog(window, nil)
+	}
+	seen := make(map[string]struct{}, len(window)*2)
+	ids := make([]string, 0, len(window))
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, msg := range window {
+		add(msg.UserID)
+		for _, id := range conversation.AtIDs(msg.Content) {
+			add(id)
+		}
+	}
+	return conversation.BuildChatLog(window, r.memberShortIDs(groupID, ids))
+}
 
 // SetPersonaStore 注入人格持久化。必须在开始处理消息前调用。
 func (r *Router) SetPersonaStore(store PersonaStore) { r.personaStore = store }

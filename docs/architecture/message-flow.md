@@ -256,7 +256,7 @@ return WorkflowChat   // 现在只有一条工作流
 | `cutAtMessage` | `speech/generate.go` | 只保留触发消息之前的部分，@ 之后新到的消息不算进这次请求 |
 | `LLMAnchor` | `conversation/cache.go` | 上次发送窗口的首尾 + 时间；过了 `cache_ttl` 就当没有，免得按失效前缀算假账 |
 | `decideChatWindow` | `speech/chat_window.go` | 纯函数：扩展命中前缀 vs 重置窗口，按 `cache_hit_cost` / `cache_miss_cost` 比成本，带上 `max_context_tokens` 护栏 |
-| `BuildChatLog` / `BuildUserMsg` | `conversation/cache.go` / `speech/generate.go` | 窗口 → 聊天记录文本 → user 消息（含 image 候选块） |
+| `BuildChatLog` / `BuildUserMsg` | `conversation/cache.go` / `speech/generate.go` | 窗口 → 聊天记录文本 → user 消息（含 image 候选块）；`user_id` 与正文 `@昵称(openid)` 里的 openid 会换成 `members.id` 短号（如 `u23`），没收录的成员保持原值；`reply_id` 指向被引消息的行号，被引消息不在窗口时改输出 `reply_hint` |
 | `llm.Client` | `llm/llm.go` | `Chat` 请求：`[]llm.Message` + `[]llm.Tool`；限速、熔断、重试在 `llm/resilient.go` |
 | `mcpserver` / `mcpclient` | `mcpserver/`、`mcpclient/` | 工具清单与执行；`runReviewLLM` 看有没有工具决定单轮还是工具轮 |
 | `Reply` | `speech/deliver.go` | 生成产物：`Sentences`、`Event`、`ChatID`、`Mention`、`Anchor`。只装值，编码即走 |

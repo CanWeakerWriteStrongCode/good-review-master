@@ -71,7 +71,7 @@ func composeSystemPrompt(cfg *config.Config, botID, personaBlock, requirement st
 	body := fmt.Sprintf("【工具使用】当用户询问真实信息时，应调用对应MCP工具，禁止自行编造答案。"+
 		"%s【聊天记录】每行一条群消息，message_id 是这条消息的编号（同一条消息每次都一样，按它引用），user_id 是发言者的稳定ID，nickname 是昵称，message 是正文；"+
 		"@昵称(ID) 表示 @ 了该用户，昵称可能变化，以括号里的 ID 为准。"+
-		"reply_id 表示该消息引用了哪条 message_id。"+
+		"reply_id 表示该消息引用了哪条 message_id；出现 reply_hint 表示它引用的消息不在本次聊天记录里（是更早的消息）。"+
 		requirement,
 		identity)
 	// 看图说明不放在这里：它只该在有图的时候出现。

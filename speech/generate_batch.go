@@ -47,7 +47,7 @@ func (r *Router) generateBatch(ctx context.Context, groupID string, cfg *config.
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	chatLog := conversation.BuildChatLog(window)
+	chatLog := r.chatLog(groupID, window)
 	userMsg := BuildUserMsg(chatLog, keywordPrompt) + r.batchCandidatesBlock(targets) + imageOwnersBlock(imageOwners)
 
 	genStart := time.Now()

@@ -57,7 +57,7 @@ func TestBuildChatLog保留字符串UserID(t *testing.T) {
 			Content:   "插一句",
 			ReplyToID: "ROBOT1.0_不在窗口里的消息",
 		},
-	})
+	}, nil)
 
 	// 平台 ID 太长，发给大模型的是 state.db 自增主键。
 	if strings.Contains(log, "ROBOT1.0_") {
@@ -74,6 +74,13 @@ func TestBuildChatLog保留字符串UserID(t *testing.T) {
 	if strings.Count(log, `"reply_id"`) != 1 {
 		t.Fatalf("引用目标不在窗口时应省略 reply_id：%s", log)
 	}
+	// 被引消息不在窗口：至少要告诉模型"这是接的更早一条"，不能只剩孤立一句。
+	if !strings.Contains(log, `"reply_hint":"引用了更早的一条消息（不在本次聊天记录里）"`) {
+		t.Fatalf("被引消息不在窗口时应带 reply_hint：%s", log)
+	}
+	if strings.Count(log, `"reply_hint"`) != 1 {
+		t.Fatalf("只有引用落空的那条该带 reply_hint：%s", log)
+	}
 	if !strings.Contains(log, `"user_id":"79EBED44D996F294D8548AA8B0767D4C"`) {
 		t.Fatalf("openid 应原样保留在 user_id 中：%s", log)
 	}
@@ -89,8 +96,8 @@ func TestBuildChatLog行号跨窗口不变(t *testing.T) {
 		{RowID: 502, MessageID: "m2", UserID: "u2", Nickname: "李四", Content: "第二句"},
 		{RowID: 503, MessageID: "m3", UserID: "u1", Nickname: "张三", Content: "第三句"},
 	}
-	full := BuildChatLog(msgs)
-	reset := BuildChatLog(msgs[1:]) // 重置窗口：起点前移，消息集合变了
+	full := BuildChatLog(msgs, nil)
+	reset := BuildChatLog(msgs[1:], nil) // 重置窗口：起点前移，消息集合变了
 
 	for _, want := range []string{`"message_id":502`, `"message_id":503`} {
 		if !strings.Contains(full, want) || !strings.Contains(reset, want) {
@@ -109,7 +116,7 @@ func TestBuildChatLog无行号的消息不带message_id(t *testing.T) {
 		{MessageID: "m2", Content: "没行号"},
 		{MessageID: "m3", Content: "引用了没行号的那条", ReplyToID: "m2"},
 		{MessageID: "m4", Content: ""},
-	})
+	}, nil)
 	if got := strings.Count(log, `"message_id"`); got != 1 {
 		t.Fatalf("只有有行号的那条该带 message_id，实际 %d 条：%s", got, log)
 	}
@@ -216,5 +223,36 @@ func TestSetNickname补空名(t *testing.T) {
 	}
 	if all[2].Nickname != "" {
 		t.Fatalf("空名字不应写入，实际 %q", all[2].Nickname)
+	}
+}
+
+// 有短 ID 映射时，user_id 字段和正文 @ 里的 openid 都换成短号；没收录的人保持原值。
+func TestBuildChatLog用短ID替换openid(t *testing.T) {
+	msgs := []Message{
+		{
+			RowID: 1, MessageID: "m1",
+			UserID:   "79EBED44D996F294D8548AA8B0767D4C",
+			Nickname: "张三",
+			Content:  "@用户(3319D76763F54481B6E5C25D68A787FA) 你也来",
+		},
+		{RowID: 2, MessageID: "m2", UserID: "UNKNOWN0000000000000000000000001", Nickname: "路人", Content: "围观"},
+	}
+	short := map[string]string{
+		"79EBED44D996F294D8548AA8B0767D4C": "u23",
+		"3319D76763F54481B6E5C25D68A787FA": "u41",
+	}
+	log := BuildChatLog(msgs, short)
+	if !strings.Contains(log, `"user_id":"u23"`) {
+		t.Fatalf("user_id 应换成短号：%s", log)
+	}
+	if !strings.Contains(log, `@用户(u41)`) {
+		t.Fatalf("正文 @ 里的 openid 也应换成短号：%s", log)
+	}
+	if strings.Contains(log, "79EBED44D996F294D8548AA8B0767D4C") ||
+		strings.Contains(log, "3319D76763F54481B6E5C25D68A787FA") {
+		t.Fatalf("已映射的长 openid 不应再出现在聊天记录里：%s", log)
+	}
+	if !strings.Contains(log, `"user_id":"UNKNOWN0000000000000000000000001"`) {
+		t.Fatalf("没有映射的人应保持原值：%s", log)
 	}
 }
