@@ -15,6 +15,11 @@ type llmSection struct {
 	APIBase   string `yaml:"api_base"`
 	ModelName string `yaml:"model_name"`
 
+	// ReasoningEffort 主回复的 thinking 档位，原样写进请求的 reasoning_effort 字段。
+	// 取值由具体模型模板决定（OpenAI 系常见 low/medium/high，本地 Qwen 系 27B 是
+	// xhigh/medium/low）；显式留空 = 不发该字段。裁判/排版不走这个字段。
+	ReasoningEffort *string `yaml:"reasoning_effort"`
+
 	CacheHitCost  float64 `yaml:"cache_hit_cost"`
 	CacheMissCost float64 `yaml:"cache_miss_cost"`
 
@@ -57,7 +62,14 @@ type llmSection struct {
 const (
 	defaultCacheHitCost     = 0.033
 	defaultCacheMissCost    = 1.0
-	defaultMaxContextTokens = 50000
+	defaultMaxContextTokens = 12000
+	// 12000 按本地 llama-server `-np 4` 起、总上下文 32000 被 4 个槽平分
+	// （每槽 8192 真实 token）估算，并留 1.6 倍高估余量；云端大上下文模型可调高。
+
+	// defaultReasoningEffort 主回复的缺省 thinking 档位。
+	// 取 medium：high/xhigh 的思考 token 开销明显更大，日常群聊收益有限；
+	// 需要更深思考时在 config.yaml 把 llm.reasoning_effort 调高即可。
+	defaultReasoningEffort = "medium"
 
 	// defaultBreakerFailures / defaultBreakerCooldownSec 熔断缺省：
 	// 连续 5 次失败就打开，冷却 30 秒后进入半开试探。
@@ -102,6 +114,13 @@ func (s *llmSection) SetDefaults() {
 	}
 	s.APIBase = strings.TrimSpace(s.APIBase)
 	s.ModelName = strings.TrimSpace(s.ModelName)
+	if s.ReasoningEffort == nil {
+		v := defaultReasoningEffort
+		s.ReasoningEffort = &v
+	} else {
+		v := strings.TrimSpace(*s.ReasoningEffort)
+		s.ReasoningEffort = &v
+	}
 	if s.CacheHitCost <= 0 {
 		s.CacheHitCost = defaultCacheHitCost
 	}

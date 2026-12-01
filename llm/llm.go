@@ -110,6 +110,11 @@ type OpenAIAdapter struct {
 	temp   float32
 	topP   float32
 
+	// reasoningEffort 主回复要带的 thinking 档位；空字符串表示不发该字段。
+	// 取值由模型模板决定（OpenAI 系常见 low/medium/high，Qwen 系 27B 是 xhigh/medium/low），
+	// 来自 config.yaml 的 llm.reasoning_effort，不在代码里写死。
+	reasoningEffort string
+
 	// jsonMode 记录 ChatJSON 可用的 response_format 档位（0=schema 1=object 2=none）。
 	// 后端对不支持的字段会回 400，降级一次后就不必每条消息都重试同一档。
 	jsonMode atomic.Int32
@@ -122,11 +127,6 @@ type OpenAIAdapter struct {
 	// 只有主回复路径会带：严格云端把未知字段当 400，剥离一次后不再发。
 	reasoningEffortOff atomic.Bool
 }
-
-// mainReplyReasoningEffort 主回复要求的思考档位。
-// 走 OpenAI 标准的 reasoning_effort 字段；本地 llama.cpp 模板只认 enable_thinking 开关，
-// 会接受但忽略这个字段（思考默认开启），换到支持档位的后端（vLLM/云端）才真正生效。
-const mainReplyReasoningEffort = "high"
 
 // noThinkingKwargs 关闭推理模型的思考阶段（Qwen3 系 chat template 认 enable_thinking）。
 // 裁判只判断"回/不回"，实测本机 llama.cpp 带思考 14s / 842 tokens，
@@ -142,15 +142,17 @@ const (
 
 var jsonModeNames = [...]string{"json_schema", "json_object", "none"}
 
-// NewOpenAIAdapter 创建OpenAI兼容的大模型客户端
-func NewOpenAIAdapter(apiKey, apiBase, model string, temp, topP float64) Client {
+// NewOpenAIAdapter 创建OpenAI兼容的大模型客户端。
+// reasoningEffort 是主回复要带的 thinking 档位（空字符串表示不带该字段）。
+func NewOpenAIAdapter(apiKey, apiBase, model string, temp, topP float64, reasoningEffort string) Client {
 	cfg := openai.DefaultConfig(apiKey)
 	cfg.BaseURL = strings.TrimSuffix(apiBase, "/")
 	return &OpenAIAdapter{
-		client: openai.NewClientWithConfig(cfg),
-		model:  model,
-		temp:   float32(temp),
-		topP:   float32(topP),
+		client:          openai.NewClientWithConfig(cfg),
+		model:           model,
+		temp:            float32(temp),
+		topP:            float32(topP),
+		reasoningEffort: reasoningEffort,
 	}
 }
 
@@ -169,11 +171,11 @@ func (adapter *OpenAIAdapter) SingleChat(ctx context.Context, chatLog, systemPro
 }
 
 // MutiChatWithTool 多轮对话；tools 非空时下发原生 function calling 工具清单。
-// 这是主回复路径：显式要求 reasoning_effort=high；后端不认该字段时剥离重试并记住。
+// 这是主回复路径：按配置带 reasoning_effort；后端不认该字段/取值时剥离重试并记住。
 func (adapter *OpenAIAdapter) MutiChatWithTool(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
 	effort := ""
 	if !adapter.reasoningEffortOff.Load() {
-		effort = mainReplyReasoningEffort
+		effort = adapter.reasoningEffort
 	}
 	resp, err := adapter.chatCompletion(ctx, messages, tools, nil, nil, effort)
 	if err == nil {
@@ -399,13 +401,29 @@ func chatTemplateKwargsRejected(err error) bool {
 	return strings.Contains(msg, "chat_template_kwargs") || strings.Contains(msg, "enable_thinking")
 }
 
-// reasoningEffortRejected 判断错误是否像"后端不认识 reasoning_effort"。
-// 同样只认报错点名字段：其余 4xx 原样返回，不把鉴权/限流误当成能力缺失。
+// reasoningEffortRejected 判断错误是否像"后端不认识 reasoning_effort 这个字段或取值"。
+//
+// 先要求报错点名该字段，免得把鉴权/限流误当成能力缺失；再认两类状态码：
+//   - 400/404/422/501：严格后端把未知参数当请求错误；
+//   - 500：llama.cpp 的 Jinja 模板遇到不认识的档位会 raise_exception，服务端回 500。
 func reasoningEffortRejected(err error) bool {
-	if !responseFormatRejected(err) {
+	msg := strings.ToLower(err.Error())
+	// 模板报错可能写成 "Unexpected reasoning effort high"（空格），两种写法都认。
+	if !strings.Contains(msg, "reasoning_effort") && !strings.Contains(msg, "reasoning effort") {
 		return false
 	}
-	return strings.Contains(strings.ToLower(err.Error()), "reasoning_effort")
+	if responseFormatRejected(err) {
+		return true
+	}
+	var apiErr *openai.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.HTTPStatusCode == http.StatusInternalServerError
+	}
+	var reqErr *openai.RequestError
+	if errors.As(err, &reqErr) {
+		return reqErr.HTTPStatusCode == http.StatusInternalServerError
+	}
+	return false
 }
 
 func formatRejectStatus(status int) bool {

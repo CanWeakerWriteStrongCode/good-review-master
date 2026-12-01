@@ -143,6 +143,7 @@ type LLMConf struct {
 	APIKey           string
 	APIBase          string
 	ModelName        string
+	ReasoningEffort  string   // 主回复的 thinking 档位（reasoning_effort）；空=不发该字段
 	CacheHitCost     float64  // 缓存命中单价（相对值）
 	CacheMissCost    float64  // 缓存未命中单价（相对值）
 	MaxContextTokens int      // 单次发送大模型的上下文 token 上限（护栏，超限强制重置）

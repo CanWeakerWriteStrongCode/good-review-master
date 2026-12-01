@@ -129,17 +129,18 @@ Drop the exe in an empty directory and run it. On first launch, if `config.yaml`
 | `bot.proactive_cooldown_sec` | Per-group cooldown after a proactive reply (0 = no cooldown) | `0` |
 | `bot.proactive_max_streak` | Max consecutive proactive replies on one topic (0 = never) | `5` |
 | `bot.proactive_judge_interval_sec` | Minimum interval between judge runs, measured from the previous start (0 = none) | `0` |
-| `bot.proactive_judge_timeout_sec` | Judge timeout (timeout = no reply; 0 = use `runtime.llm_timeout_sec`) | `20` |
-| `bot.proactive_judge_images` | Max images attached per judge (0 = image messages skipped) | `1` |
+| `bot.proactive_judge_timeout_sec` | Judge timeout (timeout = no reply; 0 = use `runtime.llm_timeout_sec`) | `60` |
+| `bot.proactive_judge_images` | Max images attached per judge (0 = image messages skipped) | `3` |
 | `llm.provider` | Always `openai` (OpenAI-compatible) | `openai` |
 | `llm.api_key` | LLM API key (lives in `secret.yaml`) | `sk-xxx` |
 | `llm.api_base` | LLM API base URL | `https://api.deepseek.com` |
 | `llm.model_name` | Model name | `deepseek-v4-flash` |
+| `llm.reasoning_effort` | Thinking level for the main reply (sent as `reasoning_effort`; values depend on the model template; empty = omit) | `medium` |
 | `llm.temperature` | Sampling temperature (1.0=creative, 0.5=focused) | `1.2` |
 | `llm.top_p` | Nucleus sampling (lower = more focused) | `0.95` |
 | `llm.cache_hit_cost` | Cache hit cost (relative) | `0.033` |
 | `llm.cache_miss_cost` | Cache miss cost (relative) | `1.0` |
-| `llm.max_context_tokens` | Max context tokens per LLM request (force reset if exceeded) | `50000` |
+| `llm.max_context_tokens` | Max context tokens per LLM request (force reset if exceeded) | `12000` |
 | `llm.image_max` | Max images actually viewed per reply (0 = disabled) | `3` |
 | `llm.reply_max_sentences` | Max sentences per final reply (one extra formatting call after drafting; 0 = disabled) | `3` |
 | `llm.reply_rewrite_min_runes` | Drafts shorter than this many characters skip formatting (0 = no minimum) | `150` |
@@ -155,7 +156,7 @@ Drop the exe in an empty directory and run it. On first launch, if `config.yaml`
 | `runtime.max_msg_rune` | Max characters per message | `1000` |
 | `runtime.reply_send_interval_ms` | Sentence send interval: >0 sends up to 5 messages one by one; 0 = single message | `800` |
 | `runtime.im_listen_addr` | Ingress address for AstrBot-pushed events | `127.0.0.1:18090` |
-| `runtime.web_port` | Web panel port (<=0 to disable) | `8080` |
+| `runtime.web_port` | Web panel port (<=0 to disable) | `17090` |
 | `runtime.web_username` | Web panel login username | `admin` |
 | `runtime.web_password` | Web panel login password (required; lives in `secret.yaml`) | `"123456"` |
 | `pipeline.*` | Per-node pipeline batching/linger/concurrency/retries/capacity/idle/drain; see `config/config_example.yaml` | defaults |

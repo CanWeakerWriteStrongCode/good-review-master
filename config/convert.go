@@ -68,6 +68,7 @@ func assemble(sections *sections) *Config {
 			APIKey:               apiKey,
 			APIBase:              sections.LLM.APIBase,
 			ModelName:            sections.LLM.ModelName,
+			ReasoningEffort:      *sections.LLM.ReasoningEffort,
 			CacheHitCost:         sections.LLM.CacheHitCost,
 			CacheMissCost:        sections.LLM.CacheMissCost,
 			MaxContextTokens:     sections.LLM.MaxContextTokens,

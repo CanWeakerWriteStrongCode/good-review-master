@@ -129,17 +129,18 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `bot.proactive_cooldown_sec`| 主动发言后该群冷却秒数（期间不再判定；0=不冷却）        | `0`                        |
 | `bot.proactive_max_streak`  | 同一话题最多连续主动发言次数（0=不主动发言）              | `5`                        |
 | `bot.proactive_judge_interval_sec` | 两次判定的最小间隔（秒，0=不设；从上次判定开始计时）            | `0`                        |
-| `bot.proactive_judge_timeout_sec`  | 单次判定超时（秒，超时=不回复；0=沿用 `runtime.llm_timeout_sec`）          | `20`                       |
-| `bot.proactive_judge_images` | 每次判定最多附几张图（0=图片消息不判定）       | `1`                        |
+| `bot.proactive_judge_timeout_sec`  | 单次判定超时（秒，超时=不回复；0=沿用 `runtime.llm_timeout_sec`）          | `60`                       |
+| `bot.proactive_judge_images` | 每次判定最多附几张图（0=图片消息不判定）       | `3`                        |
 | `llm.provider`              | 固定填 `openai`（兼容所有 OpenAI 格式）    | `openai`                   |
 | `llm.api_key`               | 大模型 API Key（写在 `secret.yaml`）    | `sk-xxx`                   |
 | `llm.api_base`              | 大模型接口地址                         | `https://api.deepseek.com` |
 | `llm.model_name`            | 模型名称                            | `deepseek-v4-flash`        |
+| `llm.reasoning_effort`      | 主回复 thinking 档位（原样发 `reasoning_effort`；取值随模型模板，空=不发） | `medium`                   |
 | `llm.temperature`           | 锐评风格：1.0=发散 0.5=集中              | `1.2`                      |
 | `llm.top_p`                 | 核采样参数：越小输出越集中                   | `0.95`                     |
 | `llm.cache_hit_cost`        | 缓存命中单价（相对值）                     | `0.033`                    |
 | `llm.cache_miss_cost`       | 缓存未命中单价（相对值）                    | `1.0`                      |
-| `llm.max_context_tokens`    | 单次发送大模型的上下文 token 上限（超限强制重置）    | `50000`                    |
+| `llm.max_context_tokens`    | 单次发送大模型的上下文 token 上限（超限强制重置）    | `12000`                    |
 | `llm.image_max`             | 单次回复最多实际查看的图片张数（0=关闭看图）        | `3`                        |
 | `llm.reply_max_sentences`   | 最终回复的句数上限（出稿后再排版一次，最多几句；0=关闭排版） | `3`                        |
 | `llm.reply_rewrite_min_runes` | 原稿不足这么多字就不排版（直接发原文）；0=不设下限 | `150`                     |
@@ -155,7 +156,7 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `runtime.max_msg_rune`      | 单条消息最大字符数                       | `1000`                      |
 | `runtime.reply_send_interval_ms` | 分句发送间隔：>0 拆成最多 5 条逐条发；0=合成一条 | `800`                      |
 | `runtime.im_listen_addr`    | AstrBot 推送事件的监听地址               | `127.0.0.1:18090`           |
-| `runtime.web_port`          | Web 管理面板端口（<=0 禁用）              | `8080`                     |
+| `runtime.web_port`          | Web 管理面板端口（<=0 禁用）              | `17090`                    |
 | `runtime.web_username`      | Web 面板登录用户名                     | `admin`                    |
 | `runtime.web_password`      | Web 面板登录密码（必填；写在 `secret.yaml`） | `"123456"`                 |
 | `pipeline.*`                | 各节点的批量/凑批/并发/重试/容量/空闲回收/排空；详见 `config/config_example.yaml` | 默认即可 |

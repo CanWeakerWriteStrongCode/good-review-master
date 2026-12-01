@@ -135,7 +135,8 @@ func main() {
 	}
 
 	client := llm.NewOpenAIAdapter(cfg.LLMConfig.APIKey, cfg.LLMConfig.APIBase,
-		cfg.LLMConfig.ModelName, cfg.LLMConfig.Temperature, cfg.LLMConfig.TopP)
+		cfg.LLMConfig.ModelName, cfg.LLMConfig.Temperature, cfg.LLMConfig.TopP,
+		cfg.LLMConfig.ReasoningEffort)
 
 	previous := loadBaseline(*baselinePath)
 	next := baseline{}

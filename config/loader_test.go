@@ -504,7 +504,7 @@ func TestProactive默认值(t *testing.T) {
 	}
 	if cfg.ProactiveCooldown != 0 ||
 		cfg.ProactiveMaxStreak != 5 || cfg.ProactiveJudgeEvery != 0 ||
-		cfg.ProactiveJudgeTimeout != 20*time.Second || cfg.ProactiveJudgeImages != 1 {
+		cfg.ProactiveJudgeTimeout != 60*time.Second || cfg.ProactiveJudgeImages != 3 {
 		t.Fatalf("主动插话默认值不对：cooldown=%v streak=%d every=%v timeout=%v images=%d",
 			cfg.ProactiveCooldown, cfg.ProactiveMaxStreak,
 			cfg.ProactiveJudgeEvery, cfg.ProactiveJudgeTimeout, cfg.ProactiveJudgeImages)
@@ -853,5 +853,34 @@ llm:
 	neg := strings.Replace(minimal, "  max_msg_rune: 500\n", "  max_msg_rune: 500\n  reply_send_interval_ms: -1\n", 1)
 	if _, err := loadWith(t, neg, ""); err == nil {
 		t.Fatal("负数应被拒绝")
+	}
+}
+
+// TestReasoningEffort 主回复档位来自配置：不写=缺省 medium，写了原样生效，显式空串保留（不发该字段）。
+func TestReasoningEffort(t *testing.T) {
+	insert := func(extra string) string {
+		return strings.Replace(baseConfig,
+			"  model_name: \"test-model\"\n",
+			"  model_name: \"test-model\"\n"+extra, 1)
+	}
+	cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"缺省", baseConfig, defaultReasoningEffort},
+		{"显式值", insert("  reasoning_effort: \"xhigh\"\n"), "xhigh"},
+		{"显式空串", insert("  reasoning_effort: \"\"\n"), ""},
+	}
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
+			cfg, err := loadWith(t, one.yaml, "")
+			if err != nil {
+				t.Fatalf("加载失败：%v", err)
+			}
+			if cfg.LLMConfig.ReasoningEffort != one.want {
+				t.Fatalf("ReasoningEffort = %q，期望 %q", cfg.LLMConfig.ReasoningEffort, one.want)
+			}
+		})
 	}
 }

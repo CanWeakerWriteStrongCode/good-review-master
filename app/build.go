@@ -132,6 +132,7 @@ func buildLLMClient(opts Options, cfg *config.Config) (llm.Client, *testutil.Fak
 			cfg.LLMConfig.ModelName,
 			cfg.LLMConfig.Temperature,
 			cfg.LLMConfig.TopP,
+			cfg.LLMConfig.ReasoningEffort,
 		)
 		// 出站保护（限速 + 熔断）包在适配器外面，而不是塞进适配器内部：
 		// 它管的是"要不要发这一趟"，与"怎么发"是两件事，分开后各自可测。

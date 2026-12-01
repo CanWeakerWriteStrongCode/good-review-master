@@ -179,9 +179,9 @@ type botSection struct {
 	// 下一轮会立刻放行；间隔内到达的消息直接丢弃（不排队延后）。
 	// 主动发言后的冷却（ProactiveCooldownSec）优先于它，冷却期内根本不判定。
 	ProactiveJudgeIntervalSec *int `yaml:"proactive_judge_interval_sec"`
-	// ProactiveJudgeTimeoutSec 单次判定调用超时（秒）。默认 20；显式 0 = 沿用 runtime.llm_timeout_sec。
+	// ProactiveJudgeTimeoutSec 单次判定调用超时（秒）。默认 60；显式 0 = 沿用 runtime.llm_timeout_sec。
 	ProactiveJudgeTimeoutSec *int `yaml:"proactive_judge_timeout_sec"`
-	// ProactiveJudgeImages 每次判定最多附几张图（纯图片消息）。默认 1；0 = 图片消息不判定。
+	// ProactiveJudgeImages 每次判定最多附几张图（纯图片消息）。默认 3；0 = 图片消息不判定。
 	ProactiveJudgeImages *int `yaml:"proactive_judge_images"`
 }
 
@@ -203,8 +203,8 @@ func (s *botSection) SetDefaults() {
 	setDefault(&s.ProactiveCooldownSec, 0)
 	setDefault(&s.ProactiveMaxStreak, 5)
 	setDefault(&s.ProactiveJudgeIntervalSec, 0)
-	setDefault(&s.ProactiveJudgeTimeoutSec, 20)
-	setDefault(&s.ProactiveJudgeImages, 1)
+	setDefault(&s.ProactiveJudgeTimeoutSec, 60)
+	setDefault(&s.ProactiveJudgeImages, 3)
 	// 没写就沿改造前的行为：打标签与 Agent 默认跑。
 	if s.AgentDefaultEnabled == nil {
 		value := true

@@ -29,11 +29,11 @@
 
 | 路径 | 请求字段 | 原因 |
 | --- | --- | --- |
-| 主回复 `MutiChatWithTool` | `reasoning_effort=high` | 聊天内容要深想；本地 llama.cpp 模板只认 `enable_thinking` 开关，会接受但忽略这个字段（思考默认开） |
+| 主回复 `MutiChatWithTool` | `reasoning_effort=<llm.reasoning_effort>` | 聊天内容要深想；取值由模型模板决定（OpenAI 系常见 low/medium/high，本地 27B 模板是 xhigh/medium/low），配成空字符串 = 不发该字段 |
 | 裁判 `ChatJSON` / 排版 `ChatStructured` | `chat_template_kwargs.enable_thinking=false` | 判"回不回""拆短句"不需要推理；实测带思考 14s/842 tokens，关掉后 1.6s/63 tokens |
 | 内部指令 `SingleChat` | 不带 | 与改造前一致 |
 
-这两个字段都可能被严格后端当未知参数回 400：报错里点名该字段时，剥离后重试同一请求，并记住后续不再发送。
+这些字段都可能被后端拒绝：报错点名该字段（`reasoning_effort` / `reasoning effort`）时，剥离后重试同一请求，并记住后续不再发送。参数错误按 400/404/422/501 判定；llama.cpp 的 Jinja 模板遇到不认识的档位会抛异常回 500，也按同一条路径降级。
 
 ## 窗口：扩展还是重置
 
