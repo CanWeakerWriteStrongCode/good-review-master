@@ -26,7 +26,7 @@ type llmSection struct {
 
 	// ReplyMaxSentences 最终回复的句数上限：模型产出后再调一次"排版"请求，
 	// 强制拆成不超过这么多句短句。0 = 关闭排版（直接发原始回复）。
-	// 用指针区分"没写"（用缺省 5）与"显式写 0（关闭）"。
+	// 用指针区分"没写"（用缺省 2）与"显式写 0（关闭）"。
 	ReplyMaxSentences *int `yaml:"reply_max_sentences"`
 
 	// ReplyRewriteMinRunes 原稿短于这个字数就不排版（直接发原文），省一次模型调用。
@@ -70,8 +70,8 @@ const (
 	defaultBreakerCooldownSec = 30
 
 	// defaultReplyMaxSentences 最终回复的句数上限缺省值：
-	// 模型出稿后再排一次版，最多 5 句短句（同时不超过 QQ 被动回复的 5 条上限）。0 = 关闭。
-	defaultReplyMaxSentences = 5
+	// 模型出稿后再排一次版，最多 2 句短句（同时不超过 QQ 被动回复的 5 条上限）。0 = 关闭。
+	defaultReplyMaxSentences = 2
 
 	// defaultReplyRewriteMinRunes 短于这个字数就不排版：短回复本来就没多少可拆的，
 	// 多一次模型调用只会拖慢发送。0 = 不设下限。

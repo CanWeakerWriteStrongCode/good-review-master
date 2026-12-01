@@ -141,7 +141,7 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `llm.cache_miss_cost`       | 缓存未命中单价（相对值）                    | `1.0`                      |
 | `llm.max_context_tokens`    | 单次发送大模型的上下文 token 上限（超限强制重置）    | `50000`                    |
 | `llm.image_max`             | 单次回复最多实际查看的图片张数（0=关闭看图）        | `3`                        |
-| `llm.reply_max_sentences`   | 最终回复的句数上限（出稿后再排版一次，最多几句；0=关闭排版） | `5`                        |
+| `llm.reply_max_sentences`   | 最终回复的句数上限（出稿后再排版一次，最多几句；0=关闭排版） | `2`                        |
 | `llm.reply_rewrite_min_runes` | 原稿不足这么多字就不排版（直接发原文）；0=不设下限 | `60`                      |
 | `llm.image_note_max_side`   | 入库描述用的降采样长边（像素）；0=关闭入库描述 | `640`                      |
 | `llm.image_note_max_pixels` | 入库描述图的总像素上限；0=不限制 | `400000`                   |
@@ -215,7 +215,7 @@ rules:
 1. `internal.reply_requirement`：@ 回复时 system prompt 里的【要求】句
 2. `internal.batch_reply_requirement`：批量回复时追加在【要求】后的批量契约；要求按【需要回复的消息】里的 id 逐条作答，不合并、不遗漏
 3. `internal.proactive_requirement`：主动接话时替代【要求】句的版本
-4. `internal.proactive_judge`：没有被 @ 时，判断“本批候选里哪些消息值得主动回复”的裁判提示词；输出 `focus` 对象列表（`id / long_form / reason`），空数组表示整批都不回，被点名的候选必须出现在列表里
+4. `internal.proactive_judge`：没有被 @ 时，判断“本批候选里哪些消息值得主动回复”的裁判提示词；对每条候选逐条输出 `judgements`（`id / reply / long_form / reason`，`reply` 默认 false），代码只取 `reply=true` 的进入生成，被点名的候选强制补回
 5. `internal.add_persona`：`#添加人格` 生成 prompt + persona 时发给大模型的系统提示词
 6. `internal.reply_rewrite`：模型出稿后，把多条草稿发回来逐条改写成最多 N 句短句（N 见 `llm.reply_max_sentences`）的排版提示词；请求里会附上机器人身份、生成回复时用的群聊记录和每条草稿，并要求保持原回复的语气
 7. `internal.image_describe`：图片入库时生成与聊天语境无关的内容摘要（类型 / 主题 / 信息量 / 是否有文字），写入全局图库 `image_notes`，供候选列表判断是否值得看原图

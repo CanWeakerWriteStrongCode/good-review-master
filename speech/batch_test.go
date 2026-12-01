@@ -317,7 +317,7 @@ func TestRunAgentBatch一次裁判一次生成多次交付(t *testing.T) {
 		[2]string{"m3", "第三条"},
 	)
 	seedMessages(instance, cfg, msgs...)
-	fake.SetJSONReply(`{"focus":[{"id":101,"long_form":false,"reason":"a"},{"id":102,"long_form":false,"reason":"b"},{"id":103,"long_form":true,"reason":"c"}]}`)
+	fake.SetJSONReply(`{"judgements":[{"id":101,"reply":true,"long_form":false,"reason":"a"},{"id":102,"reply":true,"long_form":false,"reason":"b"},{"id":103,"reply":true,"long_form":true,"reason":"c"}]}`)
 	fake.SetStructuredReply(`{"replies":[{"id":101,"content":"回复一"},{"id":102,"content":"回复二"},{"id":103,"content":"回复三"}]}`)
 
 	instance.RunAgentBatch(context.Background(), "g1", batchUnits(msgs))
@@ -431,7 +431,7 @@ func TestRunAgentBatch主动目标受连续发言预算限制(t *testing.T) {
 		instance.proactive.recordReply("g1", time.Now())
 	}
 	seedMessages(instance, cfg, msgs...)
-	fake.SetJSONReply(`{"focus":[{"id":101,"long_form":false,"reason":"a"},{"id":102,"long_form":false,"reason":"b"},{"id":103,"long_form":false,"reason":"c"}]}`)
+	fake.SetJSONReply(`{"judgements":[{"id":101,"reply":true,"long_form":false,"reason":"a"},{"id":102,"reply":true,"long_form":false,"reason":"b"},{"id":103,"reply":true,"long_form":false,"reason":"c"}]}`)
 	fake.SetStructuredReply(`{"replies":[{"id":103,"content":"只接最新"}]}`)
 
 	instance.RunAgentBatch(context.Background(), "g1", batchUnits(msgs, false, false, false))
@@ -467,7 +467,7 @@ func TestBatchGeneration跳过排版的目标(t *testing.T) {
 		[2]string{"m2", "随便聊两句"},
 	)
 	seedMessages(instance, cfg, msgs...)
-	fake.SetJSONReply(`{"focus":[{"id":101,"long_form":true,"reason":"知识型"},{"id":102,"long_form":false,"reason":"闲聊"}]}`)
+	fake.SetJSONReply(`{"judgements":[{"id":101,"reply":true,"long_form":true,"reason":"知识型"},{"id":102,"reply":true,"long_form":false,"reason":"闲聊"}]}`)
 	fake.SetStructuredScript(
 		`{"replies":[{"id":101,"content":"长篇原始答案"},{"id":102,"content":"普通答案"}]}`,
 		`{"replies":[{"id":102,"sentences":["短一","短二"]}]}`,
@@ -528,7 +528,7 @@ func TestRunAgentBatch图片标明归属并复用给生成(t *testing.T) {
 	seedMessages(instance, cfg, msgs...)
 	units := batchUnits(msgs)
 	units[0].Event = proactiveEvent("u1", "m1", "[图片]", onebot.ImageSegment(imgPath))
-	fake.SetJSONReply(`{"focus":[{"id":101,"long_form":false,"reason":"有图"},{"id":102,"long_form":false,"reason":"有图"}]}`)
+	fake.SetJSONReply(`{"judgements":[{"id":101,"reply":true,"long_form":false,"reason":"有图"},{"id":102,"reply":true,"long_form":false,"reason":"有图"}]}`)
 	fake.SetStructuredReply(`{"replies":[{"id":101,"content":"图一"},{"id":102,"content":"图二"}]}`)
 
 	instance.RunAgentBatch(context.Background(), "g1", units)

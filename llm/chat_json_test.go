@@ -216,3 +216,49 @@ func TestChatJSON非格式错误不降级(t *testing.T) {
 		t.Fatalf("非格式错误只应请求一次，实际 %d 次", requests)
 	}
 }
+
+// 裁判必须稳定：ChatJSON 固定 temperature=0；排版/其它结构化调用沿用配置温度。
+func TestChatJSON裁判温度固定为零(t *testing.T) {
+	var mu sync.Mutex
+	var temps []float64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Temperature float64 `json:"temperature"`
+		}
+		_ = json.Unmarshal(body, &req)
+		mu.Lock()
+		temps = append(temps, req.Temperature)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"x","object":"chat.completion","created":1,"model":"test",
+			"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{}"}}],
+			"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewOpenAIAdapter("test-key", server.URL, "test-model", 0.6, 0.95)
+	schema := json.RawMessage(`{"type":"object","properties":{"judgements":{"type":"array"}},"required":["judgements"],"additionalProperties":false}`)
+	msgs := []Message{{Role: RoleUser, Content: "判断要不要回"}}
+	if _, err := client.ChatJSON(context.Background(), msgs, schema); err != nil {
+		t.Fatalf("裁判调用失败：%v", err)
+	}
+	if _, err := client.ChatStructured(context.Background(), msgs, schema); err != nil {
+		t.Fatalf("排版调用失败：%v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(temps) != 2 {
+		t.Fatalf("请求次数 = %d，期望 2", len(temps))
+	}
+	if temps[0] != 0 {
+		t.Fatalf("裁判温度应为 0，实际 %v", temps[0])
+	}
+	if temps[1] != 0.6 {
+		t.Fatalf("排版应沿用配置温度 0.6，实际 %v", temps[1])
+	}
+}

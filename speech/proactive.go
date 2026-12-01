@@ -35,30 +35,41 @@ import (
 // proactiveSilenceReset 群静默超过这个时长视为新话题，连续发言计数清零。
 const proactiveSilenceReset = 5 * time.Minute
 
-// proactiveVerdictSchema 裁判输出的 JSON Schema：focus 是要回复的消息列表。
+// proactiveVerdictSchema 裁判输出的 JSON Schema：对每条候选逐条判决。
+// 必须是逐条 reply 布尔，而不是"挑选要回的列表"：列表形状会把小模型往"多选"带，
+// 丢失旧契约里 reply=false 的强信号（实测 4B 裁判在同一条消息上会从"不回"翻成"回"）。
 // strict 模式的硬要求：所有属性都进 required、additionalProperties 必须是 false。
 var proactiveVerdictSchema = json.RawMessage(`{
   "type": "object",
   "properties": {
-    "focus": {
+    "judgements": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
-          "id":        {"type": "integer", "description": "聊天记录里要回复的 message_id"},
-          "reason":    {"type": "string",  "description": "不超过 20 字的理由"},
-          "long_form": {"type": "boolean", "description": "是否需要查资料或正式知识型长篇解答"}
+          "id":        {"type": "integer", "description": "候选消息的 message_id，原样复制"},
+          "reply":     {"type": "boolean", "description": "这条消息是否需要机器人回复；默认 false"},
+          "long_form": {"type": "boolean", "description": "reply=true 时，是否需要查资料或正式知识型长篇解答"},
+          "reason":    {"type": "string",  "description": "不超过 20 字的理由"}
         },
-        "required": ["id", "reason", "long_form"],
+        "required": ["id", "reply", "long_form", "reason"],
         "additionalProperties": false
       }
     }
   },
-  "required": ["focus"],
+  "required": ["judgements"],
   "additionalProperties": false
 }`)
 
-// judgeVerdict 裁判结论：focus 里每条 = 一条要回复的消息。
+// JudgementItem 裁判对单条候选的判决。
+type JudgementItem struct {
+	ID       int64  `json:"id"`
+	Reply    bool   `json:"reply"`
+	LongForm bool   `json:"long_form"`
+	Reason   string `json:"reason"`
+}
+
+// judgeVerdict 裁判结论：focus 里每条 = 一条要回复的消息（由 reply=true 的判决筛出）。
 // 空列表表示本批都不回。旧的整体上下文/最后一条消息语义已去掉。
 type judgeVerdict struct {
 	Focus []FocusItem `json:"focus"`
@@ -596,15 +607,17 @@ func buildJudgeText(window []conversation.Message, botName, botID string, hasIma
 		}
 		fmt.Fprintf(&b, "- message_id=%d（%s）\n", cand.ID, mark)
 	}
-	b.WriteString("只输出 focus 数组；标记【必须回复】的候选必须出现在 focus 里。")
+	// 收尾句实测会显著影响判断：强调"必须回复/只输出候选"会把小模型推向 reply=true；
+	// 明确"聊天记录只作语境、拿不准就 false"才是稳定的默认不回口径。
+	b.WriteString("对上面每条候选逐条给出 reply（默认 false）；判断对象只有列出的候选，" +
+		"聊天记录只作语境；拿不准就 false。")
 	return b.String()
 }
 
-// parseJudgeVerdict 解析裁判输出。宽松剥围栏 + 取 JSON 区间，但要求 focus 字段存在：
-// 模型胡说、被中转忽略 schema 时都走"解析失败 → 不回"。
-//
-// 旧格式（{"reply":true,"long_form":...,"focus":"最后一条消息","reason":...}）只作
-// 容错降级：能映射成一条 id=0 的 focus 就映射（单条链路能用上），映射不了仍按失败处理。
+// parseJudgeVerdict 解析裁判输出。宽松剥围栏 + 取 JSON 区间：
+// 现行契约是 judgements 逐条判决，只把 reply=true 的筛成 focus。
+// 兼容上一版 focus 列表（列表里都视为要回）与更早的单结论（reply 布尔）。
+// 全都不匹配时按失败处理（调用方按"只回被点名"兜底）。
 func parseJudgeVerdict(raw string) (judgeVerdict, error) {
 	text := stripJSONFences(raw)
 	start := strings.Index(text, "{")
@@ -614,10 +627,27 @@ func parseJudgeVerdict(raw string) (judgeVerdict, error) {
 	}
 	body := []byte(text[start : end+1])
 
-	var verdict judgeVerdict
-	if err := json.Unmarshal(body, &verdict); err == nil && verdict.Focus != nil {
-		return verdict, nil
+	var judgementPayload struct {
+		Judgements *[]JudgementItem `json:"judgements"`
 	}
+	if err := json.Unmarshal(body, &judgementPayload); err == nil && judgementPayload.Judgements != nil {
+		focus := make([]FocusItem, 0, len(*judgementPayload.Judgements))
+		for _, item := range *judgementPayload.Judgements {
+			if !item.Reply {
+				continue
+			}
+			focus = append(focus, FocusItem{ID: item.ID, Reason: item.Reason, LongForm: item.LongForm})
+		}
+		return judgeVerdict{Focus: focus}, nil
+	}
+
+	var focusPayload struct {
+		Focus *[]FocusItem `json:"focus"`
+	}
+	if err := json.Unmarshal(body, &focusPayload); err == nil && focusPayload.Focus != nil {
+		return judgeVerdict{Focus: *focusPayload.Focus}, nil
+	}
+
 	if legacy, ok := legacyJudgeVerdict(body); ok {
 		return legacy, nil
 	}
@@ -625,7 +655,7 @@ func parseJudgeVerdict(raw string) (judgeVerdict, error) {
 	if err := json.Unmarshal(body, &syntax); err != nil {
 		return judgeVerdict{}, fmt.Errorf("裁判输出解析失败：%w（原文 %s）", err, truncateJudgeLog(raw))
 	}
-	return judgeVerdict{}, fmt.Errorf("裁判输出缺少 focus 字段：%s", truncateJudgeLog(raw))
+	return judgeVerdict{}, fmt.Errorf("裁判输出缺少 judgements 字段：%s", truncateJudgeLog(raw))
 }
 
 // legacyJudgeVerdict 把旧的单结论字段降级成一条 id=0 的 focus。

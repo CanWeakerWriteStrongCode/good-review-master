@@ -28,12 +28,13 @@ func TestParseJudgeVerdict(t *testing.T) {
 		wantIDs []int64
 		wantErr bool
 	}{
-		{name: "干净JSON", raw: `{"focus": [{"id": 1287, "long_form": false, "reason": "值得接话"}]}`, wantIDs: []int64{1287}},
-		{name: "空列表", raw: `{"focus": []}`},
-		{name: "代码围栏", raw: "```json\n{\"focus\": []}\n```"},
-		{name: "前后有散文", raw: `我觉得应该回：{"focus": [{"id": 1288, "long_form": true, "reason": "有人提问"}]} 完毕`, wantIDs: []int64{1288}},
-		{name: "缺focus字段", raw: `{"reason": "没有结论"}`, wantErr: true},
-		{name: "focus不是数组", raw: `{"focus": "最后一条消息"}`, wantErr: true},
+		{name: "逐条判决只取reply为true", raw: `{"judgements": [{"id": 1287, "reply": true, "long_form": false, "reason": "值得接话"}, {"id": 1288, "reply": false, "long_form": false, "reason": "已有人回答"}]}`, wantIDs: []int64{1287}},
+		{name: "全都不回", raw: `{"judgements": []}`},
+		{name: "代码围栏", raw: "```json\n{\"judgements\": []}\n```"},
+		{name: "前后有散文", raw: `我觉得应该回：{"judgements": [{"id": 1288, "reply": true, "long_form": true, "reason": "有人提问"}]} 完毕`, wantIDs: []int64{1288}},
+		{name: "上一版focus列表兼容", raw: `{"focus": [{"id": 1289, "long_form": false, "reason": "旧契约"}]}`, wantIDs: []int64{1289}},
+		{name: "缺judgements字段", raw: `{"reason": "没有结论"}`, wantErr: true},
+		{name: "judgements不是数组", raw: `{"judgements": "最后一条消息"}`, wantErr: true},
 		{name: "旧格式降级为单条", raw: `{"reply": true, "long_form": true, "focus": "最后一条消息", "reason": "值得回"}`, wantIDs: []int64{0}},
 		{name: "旧格式不回", raw: `{"reply": false, "long_form": false, "focus": "整体上下文", "reason": "不回"}`},
 		{name: "非JSON", raw: "不回", wantErr: true},
@@ -60,6 +61,19 @@ func TestParseJudgeVerdict(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 裁判 schema 必须是逐条判决：列表形状（focus）会让小模型偏"多选"。
+func TestJudgeSchema逐条判决(t *testing.T) {
+	schema := string(proactiveVerdictSchema)
+	for _, want := range []string{"judgements", `"reply"`, `"long_form"`} {
+		if !strings.Contains(schema, want) {
+			t.Fatalf("裁判 schema 缺少 %s：%s", want, schema)
+		}
+	}
+	if strings.Contains(schema, `"focus"`) {
+		t.Fatalf("裁判 schema 不应再向模型要 focus 列表：%s", schema)
 	}
 }
 

@@ -69,15 +69,15 @@ const defaultProactiveJudgeVibe = `【氛围层·机械层没命中时才看】
 7. 群友话里有"求回应"的潜台词：分享趣事、自嘲、吐槽、抛梗，明显希望大家捧个场——这种常常值得回一句，别让对方冷场。
 内敛、正式的角色通常只认前几条；外放、爱逗人的角色，第 6、7 条也成立。按"这个角色会不会这么做"判断，不要为了热闹硬接。`
 
-// defaultProactiveJudgeOutput 是判官的输出契约：focus 列表、long_form 口径与 JSON 形状。
+// defaultProactiveJudgeOutput 是判官的输出契约：逐条判决（judgements），reply 默认 false。
 // 放最后一段，让"只输出 JSON"是模型读到的最后一句。
 const defaultProactiveJudgeOutput = `【输出】只输出 JSON，不要代码块、不要解释。
-focus 是数组，每条 = 一条值得回复的候选消息：
-- id：候选消息的 message_id，原样复制；
-- long_form：这条是否需要查资料 / 正式知识型长篇解答。true：需要查证事实、新闻、数据、规则，或在解释概念、教程、对比等必须完整展开的问题；false：日常闲聊、接梗、简短问答；
-- reason：不超过 20 字的理由。
-候选里标记【必须回复】的消息一定要放进 focus；其余按规则决定。整批都不值得回时输出 {"focus": []}。
-格式：{"focus": [{"id": 123, "long_form": false, "reason": "有群友提问"}]}`
+对【需要判断的消息】里的每一条候选逐条判断，每条都必须输出一个对象，id 原样复制：
+- reply：默认且通常应为 false。只有当这条候选明确在找机器人（叫昵称、直接追问；@昵称(ID) 以括号里的 ID 判断，@ 的是别人不算找机器人），或氛围层有非常明确的具体理由时才为 true；
+  这条只是陈述/分享/公告、前面已经有人回答过类似内容、或你拿不准，一律 false；
+- long_form：reply=true 时，这条是否需要查资料 / 正式知识型长篇解答。true：需要查证事实、新闻、数据、规则，或在解释概念、教程、对比等必须完整展开的问题；false：日常闲聊、接梗、简短问答；
+- reason：不超过 20 字的理由，必须写具体依据，不能把陈述句说成提问。
+格式：{"judgements": [{"id": 123, "reply": false, "long_form": false, "reason": "已有人回答"}]}`
 
 // defaultJudgePersonaIntro 是判官人格片的外壳：只在群设了人格时出现，拼在四段规则之前。
 // 必须写明"只决定氛围层"，否则人格会把机械层一起带走。

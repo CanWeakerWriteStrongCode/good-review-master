@@ -33,7 +33,7 @@
 | `dispatch.go` | 薄入口：一条消息进来，命中指令就分发，没命中就走直答 |
 | `command.go` | 指令表：前缀树 + 整表原子替换 |
 | `judge.go` | 判定：这条消息冲谁来（`IsAddressed`）、要不要主动接话 |
-| `proactive.go` | 主动接话：批量裁判（focus 列表）+ 每群串行 worker + 三重限流 |
+| `proactive.go` | 主动接话：批量裁判（逐条 `judgements`）+ 每群串行 worker + 三重限流 |
 | `judge_persona.go` | 判官视角的人格片：只取身份/性格/与群友的关系，拼在判官 system 最前面 |
 | `batch.go` | agent 批量编排：过滤已回复 → 批量裁判 → 批量生成 → 批量排版 → 批量交付 |
 | `generate.go` | 单条生成（面板/调试/无 RowID 兜底）：选窗 → 拼 user 消息 → 调模型 |
@@ -119,7 +119,7 @@ sequenceDiagram
   B->>R: []AgentUnit（RowID + 触发事件 + 快照）
   R->>R: 本批最新关键字/人格 → 一份 system prompt
   R->>R: 已回复过滤（窗口 ReplyToID + messages.reply_to 兜底）
-  R->>P: 一次裁判 → focus 列表（id / long_form / reason）
+  R->>P: 一次裁判 → 逐条判决（id / reply / long_form / reason）
   P-->>R: 被点名的漏选强制补回，未知 id 丢弃
   R->>G: 一次生成 → replies 列表
   G->>F: 一次排版 → 每个 id 一组短句（long_form 跳过）
@@ -171,7 +171,7 @@ sequenceDiagram
 | `_role` | 职责 + 两层规则的优先关系 | 配置 |
 | `_mechanical` | 对象、安全、时序、能力：命中就不回 | 只由配置改，角色改不动 |
 | `_vibe` | 该不该凑热闹、值不值得接 | 角色决定尺度（雌小鬼乐意拆台，教师只回应问题） |
-| `_output` | focus 列表 / long_form 的口径与 JSON 形状 | 配置 |
+| `_output` | 逐条 `judgements`（`reply` 默认 false）/ long_form 口径与 JSON 形状 | 配置 |
 
 人格片里**没有** `system_prompt`（人格级输出要求）、共享规则和 `emotion`：前两个会让判官以为自己要写回复并与机械层打架，`emotion` 对"该不该开口"没有稳定影响。也就是说，人格在这里不是"以什么身份说话"，而是"这个角色在乎什么、会把哪种话接下去"。
 
@@ -191,7 +191,7 @@ sequenceDiagram
 ## 排版与发送
 
 - 回复足够长才排版：`reply_rewrite_min_runes`（默认 60）以下直接发原文，省一次模型调用。
-- 排版上限 `reply_max_sentences`（默认 5）。
+- 排版上限 `reply_max_sentences`（默认 2）。
 - 分句发送：`reply_send_interval_ms > 0` 才拆，QQ 官方对同一条触发消息的被动回复最多 5 次，超过 5 句的余下部分合并进第 5 条；配 0 就合成一条发。
 
 ## 失败怎么办

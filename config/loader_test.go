@@ -714,7 +714,7 @@ llm:
 	}
 }
 
-// TestReplyMaxSentences 最终回复的句数上限：缺省 5；显式 0 = 关闭排版；负数非法。
+// TestReplyMaxSentences 最终回复的句数上限：缺省 2；显式 0 = 关闭排版；负数非法。
 func TestReplyMaxSentences(t *testing.T) {
 	const minimal = `runtime:
   llm_timeout_sec: 20
@@ -726,8 +726,8 @@ llm:
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
 	}
-	if got := cfg.LLMConfig.ReplyMaxSentences; got != 5 {
-		t.Fatalf("缺省句数上限 = %d，期望 5", got)
+	if got := cfg.LLMConfig.ReplyMaxSentences; got != 2 {
+		t.Fatalf("缺省句数上限 = %d，期望 2", got)
 	}
 
 	cfg, err = loadWith(t, minimal+"  reply_max_sentences: 0\n", "")

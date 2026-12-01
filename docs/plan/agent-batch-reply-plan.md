@@ -137,7 +137,12 @@ type SentenceItem struct {
 
 ---
 
-## 4. 裁判：focus 改为对象列表
+## 4. 裁判：逐条判决（`judgements`）
+
+> 实施修正（2026-12-01）：原方案的 `focus` 仅列表形状会让小模型偏“多选回”。
+> 用本机 4B 裁判做同条件对照：旧 `reply` 布尔对“已有人回答”判不回 3/3，
+> `focus` 列表判回 3/3；改成逐条 `reply` 布尔后恢复不回 3/3。因此正式契约为 `judgements`，
+> `focus` 列表仅保留解析兼容。
 
 ### 4.1 新 schema
 
@@ -145,33 +150,34 @@ type SentenceItem struct {
 {
   "type": "object",
   "properties": {
-    "focus": {
+    "judgements": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "id":        {"type": "integer"},
-          "reason":    {"type": "string"},
-          "long_form": {"type": "boolean"}
+          "reply":     {"type": "boolean"},
+          "long_form": {"type": "boolean"},
+          "reason":    {"type": "string"}
         },
-        "required": ["id", "reason", "long_form"],
+        "required": ["id", "reply", "long_form", "reason"],
         "additionalProperties": false
       }
     }
   },
-  "required": ["focus"],
+  "required": ["judgements"],
   "additionalProperties": false
 }
 ```
 
 ### 4.2 语义
 
-- `focus` 里每个对象 = 一条要回复的消息。
-- 空数组 = 本批都不回复。
+- 每条候选输出一个 `judgement` 对象；`reply=true` 才进入生成，默认 false。
+- `judgements` 为空数组 = 本批都不回复。
 - `id` 必须原样复制聊天记录里的 `message_id`（`RowID`）。
-- 外部不再有 `reply / long_form / reason`，理由和长篇标记都放到每个对象里。
-- **旧的整体上下文 / 最后一条消息语义取消**：`focus` 只表示“要回复哪些消息”；即使只有一条，也用长度为 1 的列表，不再有单条专用口径。
-- 被 @ / 私聊的候选必须出现在 `focus` 中；裁判漏掉时解析后强制补上（`long_form=false`）。
+- 内部统一把 `reply=true` 的判决筛成 focus 列表，交付链路数据形状不变。
+- **旧的整体上下文 / 最后一条消息语义取消**：判决只表示“这条要不要回”。
+- 被 @ / 私聊的候选必须 `reply=true`；裁判漏掉或判 false 时解析后强制补上（`long_form=false`）。
 - 非 @ 消息继续受主动接话限流约束：
   - 进入裁判前按 `proactive_max_streak` 留出预算；
   - 裁判返回的主动目标超过预算时截断；
@@ -180,8 +186,8 @@ type SentenceItem struct {
   - 非 @ 全部按不回；
   - 被 @ 的强制进入 focus，照常生成；生成失败再走兜底话术。
 - 解析保持宽松：
-  - 正式契约只要求新格式；
-  - 模型返回旧字段时仅作为容错降级（映射成单条 focus），不作为设计路径；
+  - 正式契约只要求 `judgements`；
+  - 上一版 `focus` 列表（视为要回）与更早的单结论 `reply` 布尔仅作容错降级；
   - 未知 id、重复 id 过滤并记日志。
 
 ### 4.3 图片
@@ -573,7 +579,8 @@ type BatchReply struct {
 
 2. **focus 语义**
    - 旧的整体上下文 / 最后一条消息语义彻底去掉。
-   - 裁判、生成、排版全部使用列表格式；即使只有一条消息，也输出长度为 1 的列表。
+   - 裁判输出逐条 `judgements`（`reply` 默认 false），内部筛出 focus 列表；生成、排版使用 `replies` 列表格式，即使只有一条也输出长度为 1 的列表。
+   - 2026-12-01 修正：裁判侧不再让模型直接输出 focus 列表（会诱发小模型多回），见第 4 节实施修正。
 
 3. **关键字/人格消息**
    - 不再按每条消息的历史关键字人格分组。
