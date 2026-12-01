@@ -95,8 +95,6 @@ type Client interface {
 	// 返回的 ToolCalls 非空表示模型要求调工具而非已给出最终答案
 	MutiChatWithTool(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error)
 	// ChatJSON 单轮、无工具、约束输出为 JSON。
-	// 固定 temperature=0：调用方目前只有裁判，判定要稳定可复现，
-	// 高温会让同一窗口在"回/不回"之间随机翻面（实测 4B 裁判 0.6 时约三分之一会翻）。
 	// 优先用 response_format=json_schema(strict)，后端不支持时自动降级
 	// json_object → 不传 response_format（纯提示词约束），档位会被记住。
 	ChatJSON(ctx context.Context, messages []Message, schema json.RawMessage) (*ChatResponse, error)
@@ -162,19 +160,13 @@ func (adapter *OpenAIAdapter) SingleChat(ctx context.Context, chatLog, systemPro
 
 // MutiChatWithTool 多轮对话；tools 非空时下发原生 function calling 工具清单
 func (adapter *OpenAIAdapter) MutiChatWithTool(ctx context.Context, messages []Message, tools []Tool) (*ChatResponse, error) {
-	return adapter.chatCompletion(ctx, messages, tools, nil, nil, adapter.temp)
+	return adapter.chatCompletion(ctx, messages, tools, nil, nil)
 }
 
-// ChatJSON 见 Client 接口：裁判专用，固定 temperature=0 保持判定稳定。
-func (adapter *OpenAIAdapter) ChatJSON(ctx context.Context, messages []Message, schema json.RawMessage) (*ChatResponse, error) {
-	return adapter.structured(ctx, messages, schema, 0)
-}
-
-// structured 是 ChatJSON / ChatStructured 的公共实现：温度由调用方给，
-// 裁判传 0，排版/其它结构化调用沿用配置温度。按 schema → json_object → 无 的档位逐级降级：
+// ChatJSON 见 Client 接口。按 schema → json_object → 无 的档位逐级降级：
 // 只有"看起来是 response_format 被拒"的 4xx 才降级，其它错误原样返回，
 // 避免把超时/鉴权问题误当成能力缺失。
-func (adapter *OpenAIAdapter) structured(ctx context.Context, messages []Message, schema json.RawMessage, temperature float32) (*ChatResponse, error) {
+func (adapter *OpenAIAdapter) ChatJSON(ctx context.Context, messages []Message, schema json.RawMessage) (*ChatResponse, error) {
 	for {
 		mode := adapter.jsonMode.Load()
 		var format *openai.ChatCompletionResponseFormat
@@ -198,7 +190,7 @@ func (adapter *OpenAIAdapter) structured(ctx context.Context, messages []Message
 		if !adapter.noThinkingOff.Load() {
 			kwargs = noThinkingKwargs
 		}
-		resp, err := adapter.chatCompletion(ctx, messages, nil, format, kwargs, temperature)
+		resp, err := adapter.chatCompletion(ctx, messages, nil, format, kwargs)
 		if err == nil {
 			telemetry.LLMResponseFormatTotal.WithLabelValues(jsonModeNames[mode]).Inc()
 			return resp, nil
@@ -224,17 +216,16 @@ func (adapter *OpenAIAdapter) structured(ctx context.Context, messages []Message
 }
 
 // ChatStructured 见 Client 接口：与 ChatJSON 共用同一套降级实现（同样关闭思考），
-// 但沿用配置温度（生成/排版需要正常的表达多样性），单独成方法也是为了把
-// "回复排版"和"裁判"在调用方与测试替身里区分开。
+// 单独成方法只为把"回复排版"和"裁判"在调用方与测试替身里区分开。
 func (adapter *OpenAIAdapter) ChatStructured(ctx context.Context, messages []Message, schema json.RawMessage) (*ChatResponse, error) {
-	return adapter.structured(ctx, messages, schema, adapter.temp)
+	return adapter.ChatJSON(ctx, messages, schema)
 }
 
 // chatCompletion 是两条调用路径的公共实现：组装请求、打日志、计时、埋点、解析响应。
 // responseFormat 为 nil 时不带 response_format 字段；chatTemplateKwargs 为 nil 时
 // 不带 chat_template_kwargs 字段（主回复路径保持与改造前逐字节一致）。
 func (adapter *OpenAIAdapter) chatCompletion(ctx context.Context, messages []Message, tools []Tool,
-	responseFormat *openai.ChatCompletionResponseFormat, chatTemplateKwargs map[string]any, temperature float32) (*ChatResponse, error) {
+	responseFormat *openai.ChatCompletionResponseFormat, chatTemplateKwargs map[string]any) (*ChatResponse, error) {
 	formatName := "none"
 	if responseFormat != nil {
 		formatName = string(responseFormat.Type)
@@ -253,7 +244,7 @@ func (adapter *OpenAIAdapter) chatCompletion(ctx context.Context, messages []Mes
 	req := openai.ChatCompletionRequest{
 		Model:              adapter.model,
 		Messages:           toOpenAIMessages(messages),
-		Temperature:        temperature,
+		Temperature:        adapter.temp,
 		TopP:               adapter.topP,
 		Tools:              toOpenAITools(tools),
 		ToolChoice:         "auto",

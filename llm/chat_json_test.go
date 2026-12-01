@@ -217,8 +217,8 @@ func TestChatJSON非格式错误不降级(t *testing.T) {
 	}
 }
 
-// 裁判必须稳定：ChatJSON 固定 temperature=0；排版/其它结构化调用沿用配置温度。
-func TestChatJSON裁判温度固定为零(t *testing.T) {
+// ChatJSON / ChatStructured 统一使用配置温度，不单独给某一类调用固定温度。
+func TestChatJSON与排版统一使用配置温度(t *testing.T) {
 	var mu sync.Mutex
 	var temps []float64
 
@@ -255,8 +255,8 @@ func TestChatJSON裁判温度固定为零(t *testing.T) {
 	if len(temps) != 2 {
 		t.Fatalf("请求次数 = %d，期望 2", len(temps))
 	}
-	if temps[0] != 0 {
-		t.Fatalf("裁判温度应为 0，实际 %v", temps[0])
+	if temps[0] != 0.6 {
+		t.Fatalf("裁判应沿用配置温度 0.6，实际 %v", temps[0])
 	}
 	if temps[1] != 0.6 {
 		t.Fatalf("排版应沿用配置温度 0.6，实际 %v", temps[1])
