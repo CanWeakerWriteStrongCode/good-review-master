@@ -67,6 +67,10 @@ type Manager struct {
 	lifetime context.Context // 会话生命周期：只由 Close 结束（见 New 的说明）
 	cancel   context.CancelFunc
 
+	// playwrightDir 托管 Playwright 模块目录：PreparePlaywright 在 Start 之前写入，
+	// 之后 buildTransport 只读，因此不需要额外加锁。
+	playwrightDir string
+
 	mu      sync.Mutex // 只保护快照重建的串行化（读侧走 snap，无锁）
 	servers []*serverConn
 	snap    atomic.Pointer[snapshot]
@@ -410,12 +414,33 @@ func (m *Manager) CallToolImage(ctx context.Context, exposedName, argsJSON strin
 	return text, imgs, nil
 }
 
+// normalizeToolArgs 对已知会因本机能力缺失而硬失败的工具入参做纠偏。
+// open-websearch 的 fetchWebContent 在 renderMode=browser 时直接走 Playwright 且无回落，
+// 本机没装 Playwright 必然报错；auto 档 HTTP 优先、浏览器仅作兜底且失败会保留 HTTP 结果，
+// 对服务端渲染的页面（公众号文章等）能力等价。模型常自行选 browser，这里统一降级。
+func normalizeToolArgs(params *mcp.CallToolParams) {
+	if params.Name != "fetchWebContent" {
+		return
+	}
+	args, ok := params.Arguments.(map[string]any)
+	if !ok {
+		return
+	}
+	mode, _ := args["renderMode"].(string)
+	if !strings.EqualFold(mode, "browser") {
+		return
+	}
+	args["renderMode"] = "auto"
+	logutil.Debug("MCP 工具入参纠偏：browser 渲染降级为 auto", "tool", params.Name)
+}
+
 // callRawTool 经该服务的熔断器发起一次 tools/call。
 //
 // 工具这条路尤其需要熔断：坏掉的服务仍会留在工具清单里（会话没断，只是调用报错），
 // 模型看到它就会反复调，每次都要等满 tool_timeout（默认 30 秒），而一次对话可能有好几轮。
 // 熔断打开后直接失败，模型能更快改口用别的方式作答。
 func (s *serverConn) callRawTool(ctx context.Context, session *mcp.ClientSession, params *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+	normalizeToolArgs(params)
 	if s.breaker == nil {
 		return session.CallTool(ctx, params)
 	}

@@ -28,7 +28,7 @@ func (s *serverConn) buildTransport() (mcp.Transport, error) {
 	switch s.cfg.Transport {
 	case "stdio":
 		cmd := exec.CommandContext(s.mgr.lifetime, s.cfg.Command, s.cfg.Args...)
-		cmd.Env = append(os.Environ(), envPairs(s.cfg.Env)...)
+		cmd.Env = s.stdioEnv()
 		// stdout 是 JSON-RPC 通道，绝不能占用；stderr 是子进程日志，转进本项目日志
 		if pipe, err := cmd.StderrPipe(); err == nil {
 			go scanStderr(s.cfg.Name, pipe)
@@ -49,6 +49,23 @@ func (s *serverConn) buildTransport() (mcp.Transport, error) {
 		}, nil
 	}
 	return nil, fmt.Errorf("不支持的 transport: %q", s.cfg.Transport)
+}
+
+// stdioEnv 构造子进程环境：当前进程环境 + 配置 env。
+// open-websearch 额外拿到托管的 Playwright 模块路径；用户显式配置（配置或父进程环境）
+// 优先，绝不覆盖。
+func (s *serverConn) stdioEnv() []string {
+	env := s.cfg.Env
+	if s.mgr.playwrightDir != "" && serverNeedsPlaywright(s.cfg) &&
+		env["PLAYWRIGHT_MODULE_PATH"] == "" && os.Getenv("PLAYWRIGHT_MODULE_PATH") == "" {
+		merged := make(map[string]string, len(env)+1)
+		for k, v := range env {
+			merged[k] = v
+		}
+		merged["PLAYWRIGHT_MODULE_PATH"] = s.mgr.playwrightDir
+		env = merged
+	}
+	return append(os.Environ(), envPairs(env)...)
 }
 
 // envPairs 把 map 展开成 KEY=VALUE 列表。按 key 排序，保证同一份配置每次拉起子进程的环境一致。

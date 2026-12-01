@@ -95,6 +95,10 @@ func New(opts Options) (*App, error) {
 	}
 	application.shutdownTrace = shutdownTrace
 
+	// Playwright 客户端（open-websearch browser 档依赖）：缺失时用系统 npm 自动安装。
+	// 必须在 Start 之前完成，子进程才能拿到模块路径；已装好时只做毫秒级检查。
+	application.MCP.PreparePlaywright(lifecycleCtx)
+
 	// MCP 工具服务：构造已经在图里完成，这里触发"连上去 + 拉工具清单"。
 	// 不阻塞启动：连不上的服务由重连循环按 retry_interval_sec 接管。
 	// 顺序上排在启动摘要之前，是为了让日志读起来仍是"组件先自报家门，再打总结"。

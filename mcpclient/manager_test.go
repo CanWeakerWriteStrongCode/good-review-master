@@ -365,6 +365,33 @@ func TestManager_端到端拉清单并调用(t *testing.T) {
 	})
 }
 
+// fetchWebContent 的 browser 档硬依赖 Playwright（本机未装必失败），应统一降级为 auto；
+// 其它工具、其它档位保持原样，不能被误改。
+func TestNormalizeToolArgs_fetchWebContent渲染纠偏(t *testing.T) {
+	cases := []struct {
+		name string
+		in   *mcp.CallToolParams
+		want string
+	}{
+		{"browser 降级为 auto", &mcp.CallToolParams{Name: "fetchWebContent", Arguments: map[string]any{"renderMode": "browser"}}, "auto"},
+		{"大小写不敏感", &mcp.CallToolParams{Name: "fetchWebContent", Arguments: map[string]any{"renderMode": "Browser"}}, "auto"},
+		{"request 保持原样", &mcp.CallToolParams{Name: "fetchWebContent", Arguments: map[string]any{"renderMode": "request"}}, "request"},
+		{"未传 renderMode 不补", &mcp.CallToolParams{Name: "fetchWebContent", Arguments: map[string]any{"url": "https://example.com"}}, ""},
+		{"其它工具不改", &mcp.CallToolParams{Name: "otherTool", Arguments: map[string]any{"renderMode": "browser"}}, "browser"},
+		{"入参为 nil 不 panic", &mcp.CallToolParams{Name: "fetchWebContent"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			normalizeToolArgs(tc.in)
+			args, _ := tc.in.Arguments.(map[string]any)
+			got, _ := args["renderMode"].(string)
+			if got != tc.want {
+				t.Fatalf("renderMode 期望 %q，得到 %q", tc.want, got)
+			}
+		})
+	}
+}
+
 // echoIn stdio 夹具工具的入参（schema 由 SDK 自动推导）
 type echoIn struct {
 	Text string `json:"text"`
