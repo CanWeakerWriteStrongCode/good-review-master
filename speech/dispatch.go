@@ -21,13 +21,14 @@ import (
 // ctx 由调用方传入（轮询循环的应用 ctx，或 debug trigger 的 HTTP 请求 ctx），
 // 一路传到处理器里的大模型与 MCP 调用——这条链是链路追踪的主干。
 func (r *Router) RouteMessage(ctx context.Context, content string, event onebot.Event, groupID string) {
-	r.routeMessage(ctx, content, event, groupID, nil, false)
+	r.routeMessage(ctx, content, event, groupID, nil, false, botIdentity{})
 }
 
 // RouteMessageNow 是 agent 的同步入口：在当前 goroutine 里完成选窗/生成/发送，
 // 并只使用调用方冻结的窗口。内部指令仍走原 handler（少数内部指令自带异步）。
-func (r *Router) RouteMessageNow(ctx context.Context, content string, event onebot.Event, groupID string, snapshot []conversation.Message) {
-	r.routeMessage(ctx, content, event, groupID, snapshot, true)
+// id 是 sync 入库时带下来的机器人身份；老调用方传零值，内部退回现查。
+func (r *Router) RouteMessageNow(ctx context.Context, content string, event onebot.Event, groupID string, snapshot []conversation.Message, id botIdentity) {
+	r.routeMessage(ctx, content, event, groupID, snapshot, true, id)
 }
 
 // ReplyAddressedNow 是"指令已经执行完，这句话仍然要被回"的入口：
@@ -36,16 +37,17 @@ func (r *Router) RouteMessageNow(ctx context.Context, content string, event oneb
 // 只有门控指令（#启动）会走到这里：它必须在被回复之前执行完（下游两个域要看开关），
 // 而 RouteMessageNow 一命中内部指令就 return，会把这句话吞掉——于是它会执行两次、
 // 且一句不回。所以由调用方（agent 域）看到 Synced.CommandRan 后改走这里。
-func (r *Router) ReplyAddressedNow(ctx context.Context, content string, event onebot.Event, groupID string, snapshot []conversation.Message) {
+func (r *Router) ReplyAddressedNow(ctx context.Context, content string, event onebot.Event, groupID string, snapshot []conversation.Message, id botIdentity) {
 	cfg := r.appCfg()
+	id = r.identityFor(groupID, event, cfg, id)
 	// 与 routeMessage 同一个剥前缀函数：这里不匹配关键字，但正文仍要去掉 @昵称。
 	text := stripCQPrefix(content, cfg)
-	systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
+	systemPrompt := composeSystemPromptFor(cfg, id.Name, id.ShortID, r.groupPersonaBlock(groupID),
 		r.promptCfg.ReplyRequirement())
-	r.replyDefaultNow(ctx, text, event, groupID, systemPrompt, snapshot)
+	r.replyDefaultNow(ctx, text, event, groupID, systemPrompt, snapshot, id)
 }
 
-func (r *Router) routeMessage(ctx context.Context, content string, event onebot.Event, groupID string, snapshot []conversation.Message, sync bool) {
+func (r *Router) routeMessage(ctx context.Context, content string, event onebot.Event, groupID string, snapshot []conversation.Message, sync bool, id botIdentity) {
 	// 路由本身也记一个 span：它是"一条群消息"与"一次大模型调用"之间的那一跳，
 	// 少了它，链路图上就看不出是哪条消息触发的、命中了哪个关键字。
 	ctx, span := telemetry.StartSpan(ctx, "speech.route",
@@ -57,6 +59,7 @@ func (r *Router) routeMessage(ctx context.Context, content string, event onebot.
 	// 它们必须自洽。若每处都调 r.appCfg()，热更新正好插在中间就会拼出
 	// "新模型名 + 旧昵称"这种混合提示词。
 	cfg := r.appCfg()
+	id = r.identityFor(groupID, event, cfg, id)
 
 	text := stripCQPrefix(content, cfg)
 	// 剥掉 @/昵称前缀后没正文（例如只 @ 机器人、一个字没打）：
@@ -76,12 +79,12 @@ func (r *Router) routeMessage(ctx context.Context, content string, event onebot.
 	if route == nil {
 		// 未命中：走普通问答。人格块与焦点提示在这里一次拼好：
 		// 人格在最前（先立角色），焦点在最后（决定这次回应到哪）。
-		systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
+		systemPrompt := composeSystemPromptFor(cfg, id.Name, id.ShortID, r.groupPersonaBlock(groupID),
 			r.promptCfg.ReplyRequirement())
 		if sync {
-			r.replyDefaultNow(ctx, text, event, groupID, systemPrompt, snapshot)
+			r.replyDefaultNow(ctx, text, event, groupID, systemPrompt, snapshot, id)
 		} else {
-			r.replyDefault(ctx, text, event, groupID, systemPrompt)
+			r.replyDefault(ctx, text, event, groupID, systemPrompt, id)
 		}
 		return
 	}
@@ -102,21 +105,21 @@ func (r *Router) routeMessage(ctx context.Context, content string, event onebot.
 	if route.Persona != nil {
 		persona = RenderPersona(*route.Persona, route.SharedRules)
 	}
-	systemPrompt := ComposeSystemPrompt(cfg, event.BotID(), persona, r.promptCfg.ReplyRequirement())
+	systemPrompt := composeSystemPromptFor(cfg, id.Name, id.ShortID, persona, r.promptCfg.ReplyRequirement())
 	span.SetAttributes(attribute.String("speech.keyword", route.Keyword),
 		attribute.String("speech.category", route.Category))
 	if sync && route.Category == "chat_review" {
 		logutil.InfoCtx(ctx, "触发锐评", "group", groupID, "user", r.nameOf(groupID, event.UserID), "user_id", event.UserID)
 		reply, err := r.Generate(ctx, replyParams{
 			event: event, groupID: groupID, systemPrompt: systemPrompt,
-			keywordPrompt: route.Prompt, mention: true, snapshot: snapshot,
+			keywordPrompt: route.Prompt, mention: true, snapshot: snapshot, id: id,
 		})
 		if err == nil {
 			r.deliverChat(ctx, reply)
 		}
 		return
 	}
-	route.Handler(ctx, event, groupID, systemPrompt, route.Prompt, r.nameOf(groupID, event.UserID), extra)
+	route.Handler(ctx, event, groupID, systemPrompt, route.Prompt, r.nameOf(groupID, event.UserID), extra, id)
 }
 
 // replyDefault @bot 但未匹配任何指令：直接发给大模型。
@@ -124,16 +127,16 @@ func (r *Router) routeMessage(ctx context.Context, content string, event onebot.
 // systemPrompt 由调用方用 ComposeSystemPrompt 拼好（人格块在最前，焦点提示在最后），
 // 这里不再往里加任何东西：人格段是 prompt 的事，不是分发的事。
 // 复用 chatReview 的缓存窗口/回复/锚点逻辑。
-func (r *Router) replyDefault(ctx context.Context, text string, event onebot.Event, groupID string, systemPrompt string) {
-	r.chatReview(ctx, event, groupID, systemPrompt, "", r.nameOf(groupID, event.UserID), text)
+func (r *Router) replyDefault(ctx context.Context, text string, event onebot.Event, groupID string, systemPrompt string, id botIdentity) {
+	r.chatReview(ctx, event, groupID, systemPrompt, "", r.nameOf(groupID, event.UserID), text, id)
 }
 
 // replyDefaultNow 是 replyDefault 的同步版本，供 agent 使用。
-func (r *Router) replyDefaultNow(ctx context.Context, text string, event onebot.Event, groupID, systemPrompt string, snapshot []conversation.Message) {
+func (r *Router) replyDefaultNow(ctx context.Context, text string, event onebot.Event, groupID, systemPrompt string, snapshot []conversation.Message, id botIdentity) {
 	logutil.InfoCtx(ctx, "触发锐评", "group", groupID, "user", r.nameOf(groupID, event.UserID), "user_id", event.UserID)
 	reply, err := r.Generate(ctx, replyParams{
 		event: event, groupID: groupID, systemPrompt: systemPrompt,
-		mention: true, snapshot: snapshot,
+		mention: true, snapshot: snapshot, id: id,
 	})
 	if err == nil {
 		r.deliverChat(ctx, reply)

@@ -68,19 +68,62 @@ func envPairs(env map[string]string) []string {
 	return pairs
 }
 
-// scanStderr 逐行把 MCP 子进程的 stderr 转成本项目的 Debug 日志。
-// 直接透传到 os.Stderr 会污染控制台，丢掉又不好排查，故收进日志文件。
+// stderrBlockMax 单个 stderr 块的上限：正常转储几十 KB，超过这个量说明子进程在刷屏，
+// 截断后继续读，避免把整块内容无限堆在内存里。
+const stderrBlockMax = 256 * 1024
+
+// scanStderr 把 MCP 子进程的 stderr 收进本项目 Debug 日志。
+//
+// 子进程常常把整个错误对象（Node 的 util.inspect 输出）打到 stderr：
+// 一次请求失败就能展开成上百行 Symbol(...)/_header/... 的转储。
+// 逐行落日志会让一次失败变成上百条日志；这里把“顶格行 + 后续缩进续行”合并成一块，
+// 一次性打成一条（内容不丢），既保留完整现场又不再逐行刷屏。
 func scanStderr(serverName string, r io.ReadCloser) {
 	defer r.Close()
+	readStderrBlocks(r, func(block string) {
+		logutil.Debug("MCP 子进程日志", "server", serverName, "line", block)
+	})
+}
+
+// readStderrBlocks 按“日志块”读取 stderr：顶格行开启新块，缩进行并入当前块；
+// 下一个顶格行到来或流结束时，把上一块整块交给 emit。
+//
+// util.inspect 的续行（对象字段、Symbol(...)、栈帧）都带缩进；
+// 真正的日志/错误摘要顶格，所以这个边界足够稳。
+func readStderrBlocks(r io.Reader, emit func(block string)) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var block strings.Builder
+	flush := func() {
+		if block.Len() == 0 {
+			return
+		}
+		emit(block.String())
+		block.Reset()
+	}
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		raw := strings.TrimRight(scanner.Text(), "\r")
+		if strings.TrimSpace(raw) == "" {
 			continue
 		}
-		logutil.Debug("MCP 子进程日志", "server", serverName, "line", line)
+		if !stderrContinuation(raw) {
+			flush()
+		}
+		if block.Len() > 0 {
+			block.WriteByte('\n')
+		}
+		block.WriteString(raw)
+		if block.Len() >= stderrBlockMax {
+			block.WriteString("\n…（转储过长，已截断）")
+			flush()
+		}
 	}
+	flush()
+}
+
+// stderrContinuation 判断这一行是不是多行对象转储的续行（带缩进）。
+func stderrContinuation(raw string) bool {
+	return strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t")
 }
 
 // authHTTPClient 构造带可选 Bearer Token 的 HTTP 客户端。

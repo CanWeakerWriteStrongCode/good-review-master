@@ -49,6 +49,8 @@ type replyParams struct {
 	window []conversation.Message
 	// verdict 主动链路已经拿到的裁判结论；直答链路传 nil，由 Generate 自己补一次轻量判定。
 	verdict *judgeVerdict
+	// id 机器人自身身份（昵称 + 短号）：agent 链路随 Synced 带下来；为零值时现查。
+	id botIdentity
 }
 
 // Generate 生成一条回复：定窗口 → 判 long_form → 调模型 → 排版。不发送任何东西。
@@ -57,6 +59,7 @@ func (r *Router) Generate(ctx context.Context, p replyParams) (*Reply, error) {
 	if cfg == nil {
 		cfg = r.appCfg()
 	}
+	id := r.identityFor(p.groupID, p.event, cfg, p.id)
 
 	window := p.window
 	if window == nil {
@@ -87,7 +90,7 @@ func (r *Router) Generate(ctx context.Context, p replyParams) (*Reply, error) {
 	if p.mention {
 		// 直答链路（@/私聊）在这里补一次轻量判定，只取 long_form：
 		// 知识型长篇不再强制排版；reply 结论忽略（被点名必须回）。
-		longForm = r.judgeLongForm(ctx, p.event, p.groupID, cfg, window)
+		longForm = r.judgeLongForm(ctx, p.event, p.groupID, id, cfg, window)
 	} else if p.verdict != nil {
 		longForm = p.verdict.firstLongForm()
 	}
@@ -127,7 +130,7 @@ func (r *Router) Generate(ctx context.Context, p replyParams) (*Reply, error) {
 		logutil.Info("知识型长篇回复，跳过排版", "group", p.groupID)
 		sentences = []string{draft}
 	} else {
-		sentences = r.rewriteReply(ctx, cfg, draft, chatLog, cfg.BotNickname, p.event.BotID())
+		sentences = r.rewriteReply(ctx, cfg, draft, chatLog, id.Name, id.ShortID)
 	}
 
 	return &Reply{
@@ -135,7 +138,6 @@ func (r *Router) Generate(ctx context.Context, p replyParams) (*Reply, error) {
 		LongForm:  longForm,
 		Event:     p.event,
 		ChatID:    p.groupID,
-		Mention:   p.mention,
 		// 锚点记的是"这次发出去的窗口从哪条到哪条"，只有整次发送完成才推进。
 		Anchor: &conversation.LLMAnchor{
 			Start:    window[0].MessageID,
@@ -184,7 +186,6 @@ func fallbackReply(p replyParams, err error) *Reply {
 		Sentences: []string{text},
 		Event:     p.event,
 		ChatID:    p.groupID,
-		Mention:   true,
 	}
 }
 
@@ -192,7 +193,7 @@ func fallbackReply(p replyParams, err error) *Reply {
 //
 // parent 是分发链路的 ctx：用 GoCtx 而不是 Go，任务才能同时继承
 // 调用方的 trace span 与 Group 的关闭信号（详见 async.Group.GoCtx）。
-func (r *Router) chatReview(parent context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) chatReview(parent context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, id botIdentity) {
 	logutil.InfoCtx(parent, "触发锐评", "group", groupID, "user", r.nameOf(groupID, event.UserID), "user_id", event.UserID)
 	// 一次锐评是一个完整的业务动作，全程用同一份配置：
 	// 缓冲上限、超时、看图开关、成本参数若来自不同次读取，算出来的窗口就没有意义了
@@ -200,6 +201,7 @@ func (r *Router) chatReview(parent context.Context, event onebot.Event, groupID 
 		r.replyWithWindow(ctx, replyParams{
 			event: event, groupID: groupID,
 			systemPrompt: systemPrompt, keywordPrompt: keywordPrompt, mention: true,
+			id: id,
 		})
 		return nil
 	})

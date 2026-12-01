@@ -94,6 +94,78 @@ func (s *Scope) LoadSendRecord(actionID string) (SendRecord, bool, error) {
 	return record, true, nil
 }
 
+// LoadSendRecords 批量读取发送台账：action_id → 记录。
+// 不存在的动作不出现在结果里；查询失败时返回错误，调用方按"全都没发过"处理。
+func (s *Scope) LoadSendRecords(actionIDs []string) (map[string]SendRecord, error) {
+	out := make(map[string]SendRecord, len(actionIDs))
+	if s == nil || s.store == nil || len(actionIDs) == 0 || s.store.closed.Load() {
+		return out, nil
+	}
+	const chunk = 400
+	for start := 0; start < len(actionIDs); start += chunk {
+		end := min(start+chunk, len(actionIDs))
+		ids := make([]string, 0, end-start)
+		for _, id := range actionIDs[start:end] {
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		var records []SendRecord
+		err := s.store.db.Where("workspace_id = ? AND action_id IN ?", s.workspaceID, ids).
+			Find(&records).Error
+		if err != nil {
+			s.store.noteFailure("批量读取发送台账", err)
+			return out, err
+		}
+		for _, record := range records {
+			out[record.ActionID] = record
+		}
+	}
+	return out, nil
+}
+
+// MarkSends 批量写入/更新发送台账：一个事务里跑完，减少提交次数。
+func (s *Scope) MarkSends(records []SendRecord) {
+	if s == nil || s.store == nil || len(records) == 0 || s.store.closed.Load() {
+		return
+	}
+	now := time.Now().Unix()
+	err := s.store.db.Transaction(func(tx *gorm.DB) error {
+		for _, record := range records {
+			if record.ActionID == "" {
+				continue
+			}
+			record.WorkspaceID = s.workspaceID
+			record.UpdatedAt = now
+			res := tx.Model(&SendRecord{}).
+				Where("workspace_id = ? AND action_id = ?", s.workspaceID, record.ActionID).
+				Updates(map[string]any{
+					"message_id": record.MessageID, "text": record.Text,
+					"sent": record.Sent, "send_ok": record.SendOK, "updated_at": record.UpdatedAt,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				res = tx.Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "action_id"}},
+					UpdateAll: true,
+				}).Create(&record)
+				if res.Error != nil {
+					return res.Error
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.store.noteFailure("批量保存发送台账", err)
+	}
+}
+
 // MarkSend 写入/更新发送台账。
 func (s *Scope) MarkSend(record SendRecord) {
 	if s == nil || s.store == nil || record.ActionID == "" || s.store.closed.Load() {

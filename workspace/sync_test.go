@@ -86,6 +86,42 @@ func TestPrepareBatch批量补名并同步入库(t *testing.T) {
 	if err != nil || len(msgs) != 3 {
 		t.Fatalf("LoadRecent = %+v, %v", msgs, err)
 	}
+
+	// 机器人身份入库时解析一次，随 Synced 带给下游：
+	// 事件带 self 时用它；普通群消息的哨兵用库里学到的 openid 兜底；
+	// 两者都换成与聊天记录同一套 members 短号。
+	ws.LearnIdentity("self-openid")
+	for _, id := range []string{"bot-openid", "self-openid"} {
+		if _, err := scope.SaveMemberInfo(state.MemberInfo{
+			GroupID: "g1", UserID: id, Name: "小助理", DisplayName: "小助理", Source: "member_info",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantBot := scope.LookupMemberShortIDs("g1", []string{"bot-openid"})["bot-openid"]
+	wantSelf := scope.LookupMemberShortIDs("g1", []string{"self-openid"})["self-openid"]
+	if wantBot == "" || wantSelf == "" {
+		t.Fatal("测试前置失败：机器人自己的 members 短号没建出来")
+	}
+
+	sentinel := syncEvent("m5", "u1", "哨兵消息")
+	sentinel.Self.UserID = onebot.SentinelSelfID
+	again := ws.PrepareBatch(context.Background(), []conversation.Inbound{
+		{WorkspaceID: ws.ID, Event: syncEvent("m4", "u1", "带 self")},
+		{WorkspaceID: ws.ID, Event: sentinel},
+	})
+	if len(again) != 2 {
+		t.Fatalf("应产出 2 条，实际 %d", len(again))
+	}
+	if again[0].BotName != ws.Name() || again[1].BotName != ws.Name() {
+		t.Fatalf("BotName 应带上当前昵称：%q / %q，期望 %q", again[0].BotName, again[1].BotName, ws.Name())
+	}
+	if again[0].BotShortID != wantBot {
+		t.Fatalf("带 self 的 BotShortID = %q，期望 %q", again[0].BotShortID, wantBot)
+	}
+	if again[1].BotShortID != wantSelf {
+		t.Fatalf("哨兵事件的 BotShortID = %q，期望库里的 %q", again[1].BotShortID, wantSelf)
+	}
 }
 
 func TestPrepareBatch过滤重复与白名单外群(t *testing.T) {

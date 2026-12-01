@@ -101,6 +101,49 @@ func (w *Workspace) PrepareBatch(ctx context.Context, events []conversation.Inbo
 		resolved[chatID] = w.ResolveNames(chatID, ids)
 	}
 
+	// 引用索引也按会话批量反查：QQ 群只给 REFIDX，一条条查会跟消息数成正比。
+	refSets := make(map[string][]string, len(entries))
+	for _, entry := range entries {
+		if idx := entry.event.QuotedRefIdx(); idx != "" {
+			refSets[entry.chatID] = append(refSets[entry.chatID], idx)
+		}
+	}
+	resolvedRefs := make(map[string]map[string]string, len(refSets))
+	if w.State != nil {
+		for chatID, refs := range refSets {
+			resolvedRefs[chatID] = w.State.ResolveMessageIDs(chatID, refs)
+		}
+	}
+
+	// 机器人自身身份在入库时解析，随 Synced 带下去：下游裁判/生成/排版直接读，
+	// 不再每处查 workspace_profile 和 members 表。
+	// 事件里拿不到 self（普通群消息的哨兵）时用库里学到的 openid 兜底；
+	// 再换成与聊天记录同一套短号，映射不到时保持原值（聊天记录对同一用户也是原值）。
+	botName := w.Name()
+	// 缓存由启动恢复 / LearnIdentity 维护，这里只读内存；没有哨兵事件时根本不会用到。
+	storedSelfID := w.SelfUserID()
+	// 同一个 (chatID, openid) 只查一次 members：一批里通常只有一个 self。
+	botShortCache := make(map[string]string, len(entries))
+	botShortID := func(chatID, eventSelfID string) string {
+		id := eventSelfID
+		if id == "" {
+			id = storedSelfID
+		}
+		if id == "" || w.State == nil {
+			return id
+		}
+		key := chatID + "\x00" + id
+		if short, ok := botShortCache[key]; ok {
+			return short
+		}
+		short := id
+		if mapped := w.State.LookupMemberShortIDs(chatID, []string{id})[id]; mapped != "" {
+			short = mapped
+		}
+		botShortCache[key] = short
+		return short
+	}
+
 	for _, entry := range entries {
 		event := entry.event
 		nameOf := func(userID string) string {
@@ -115,7 +158,7 @@ func (w *Workspace) PrepareBatch(ctx context.Context, events []conversation.Inbo
 		}
 		replyTo := event.QuotedMessageID()
 		if replyTo == "" {
-			replyTo = w.State.ResolveMessageID(entry.chatID, event.QuotedRefIdx())
+			replyTo = resolvedRefs[entry.chatID][event.QuotedRefIdx()]
 		}
 		msg := conversation.Message{
 			MessageID: event.MessageID,
@@ -139,6 +182,8 @@ func (w *Workspace) PrepareBatch(ctx context.Context, events []conversation.Inbo
 			Private:     entry.private,
 			Event:       event,
 			Message:     msg,
+			BotName:     botName,
+			BotShortID:  botShortID(entry.chatID, event.BotID()),
 		})
 	}
 	// 本批落库时可能刚好有人问到名字（成员信息是异步回来的），那几条已经写成了

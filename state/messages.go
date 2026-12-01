@@ -6,6 +6,7 @@ package state
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"good-review-master/conversation"
 
@@ -356,6 +357,56 @@ func (s *Scope) ResolveMessageID(groupID, refIdx string) string {
 		return ""
 	}
 	return id
+}
+
+// ResolveMessageIDs 批量反查引用索引：ref_idx → 本群里对应的 message_id。
+// 同一索引只保留最新一条（按 ts 倒序，先到的覆盖）。查不到的索引不出现在结果里。
+func (s *Scope) ResolveMessageIDs(groupID string, refIdxs []string) map[string]string {
+	out := make(map[string]string, len(refIdxs))
+	if s == nil || s.store == nil || groupID == "" || len(refIdxs) == 0 || s.store.closed.Load() {
+		return out
+	}
+	const chunk = 400
+	for start := 0; start < len(refIdxs); start += chunk {
+		end := min(start+chunk, len(refIdxs))
+		args := make([]any, 0, end-start+2)
+		args = append(args, s.workspaceID, groupID)
+		holders := make([]string, 0, end-start)
+		for _, ref := range refIdxs[start:end] {
+			if ref == "" {
+				continue
+			}
+			args = append(args, ref)
+			holders = append(holders, "?")
+		}
+		if len(holders) == 0 {
+			continue
+		}
+		query := `SELECT ref_idx, message_id FROM messages
+			WHERE workspace_id = ? AND group_id = ? AND ref_idx <> ''
+			AND ref_idx IN (` + strings.Join(holders, ",") + `)
+			ORDER BY ts DESC`
+		rows, err := s.store.db.Raw(query, args...).Rows()
+		if err != nil {
+			s.store.noteFailure("批量反查引用消息", err)
+			return out
+		}
+		for rows.Next() {
+			var ref, id string
+			if err := rows.Scan(&ref, &id); err != nil {
+				s.store.noteFailure("批量反查引用消息", err)
+				break
+			}
+			if _, seen := out[ref]; !seen {
+				out[ref] = id
+			}
+		}
+		if err := rows.Err(); err != nil {
+			s.store.noteFailure("批量反查引用消息", err)
+		}
+		_ = rows.Close()
+	}
+	return out
 }
 
 // RepliedMessages 返回这些入站消息里已经被机器人回复过的集合。

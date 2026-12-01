@@ -72,7 +72,7 @@ func (r *Router) registerInternalCommands() {
 	r.register(Command{Keyword: internalKeywordHelp, Help: helpHelp, Category: "internal", Handler: r.handleListCommands})
 }
 
-func (r *Router) handleAddCommand(ctx context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleAddCommand(ctx context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	content := event.PlainText()
 	matches := addCmdRe.FindStringSubmatch(content)
 	if len(matches) != 4 {
@@ -123,7 +123,7 @@ func (r *Router) handleAddCommand(ctx context.Context, event onebot.Event, group
 	r.reply(event, groupID, "✅ 人格已添加: "+keyword)
 }
 
-func (r *Router) handleDeleteCommand(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleDeleteCommand(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	content := event.PlainText()
 	matches := delCmdRe.FindStringSubmatch(content)
 	if len(matches) != 2 {
@@ -146,7 +146,7 @@ func (r *Router) handleDeleteCommand(_ context.Context, event onebot.Event, grou
 	r.reply(event, groupID, "✅ 人格已删除: "+keyword)
 }
 
-func (r *Router) handleAddRule(ctx context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleAddRule(ctx context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	content := event.PlainText()
 	matches := addRuleRe.FindStringSubmatch(content)
 	if len(matches) != 3 {
@@ -181,7 +181,7 @@ func (r *Router) handleAddRule(ctx context.Context, event onebot.Event, groupID 
 	r.reply(event, groupID, "✅ 规则已添加: "+category)
 }
 
-func (r *Router) handleDeleteRule(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleDeleteRule(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	content := event.PlainText()
 	matches := delRuleRe.FindStringSubmatch(content)
 	if len(matches) != 2 {
@@ -203,7 +203,7 @@ func (r *Router) handleDeleteRule(_ context.Context, event onebot.Event, groupID
 	r.reply(event, groupID, "✅ 规则已删除: "+category)
 }
 
-func (r *Router) handleListCommands(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleListCommands(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	var buf strings.Builder
 	buf.WriteString("【指令帮助】\n\n")
 	buf.WriteString("使用方式：@机器人 + 关键词\n\n")
@@ -243,7 +243,7 @@ func (r *Router) availableCategories() string {
 // 内存里存的是自包含的值拷贝，state.db 里只存源关键字（启动时经 RestorePersonas 重绑）。
 // 仅对未命中关键字的纯 @ 聊天生效，命中关键字的指令仍用自带人格。
 // 切换成功后这条消息继续往下走（ContinueAfterRun），由 agent 用新人格回它。
-func (r *Router) handleSwitchPersona(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleSwitchPersona(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	name := strings.TrimSpace(extra)
 
 	// 不带参数：给出用法并列出可选人格
@@ -289,7 +289,7 @@ func (r *Router) handleSwitchPersona(_ context.Context, event onebot.Event, grou
 }
 
 // handleCancelPersona #取消人格：清空本群当前人格，纯 @ 聊天恢复无人格。
-func (r *Router) handleCancelPersona(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+func (r *Router) handleCancelPersona(_ context.Context, event onebot.Event, groupID string, systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	if _, ok := r.getGroupPersona(groupID); !ok {
 		r.reply(event, groupID, "ℹ️ 本群未设置人格")
 		return

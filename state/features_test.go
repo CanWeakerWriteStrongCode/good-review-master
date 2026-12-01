@@ -375,6 +375,28 @@ func Test发送台账与全局设置(t *testing.T) {
 	if err != nil || !ok || !record.Sent || record.SendOK {
 		t.Fatalf("台账 = %+v, %v, %v", record, ok, err)
 	}
+
+	// 批量版：批量读只返回存在的动作；批量写在同一个事务里更新已有、插入新增。
+	scope.MarkSends([]SendRecord{
+		{ActionID: "a1", MessageID: "m1", Text: "已更新", Sent: true, SendOK: true},
+		{ActionID: "a2", MessageID: "m2", Text: "二", Sent: false},
+	})
+	batch, err := scope.LoadSendRecords([]string{"a1", "a2", "missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != 2 {
+		t.Fatalf("批量读应返回 2 条，实际 %+v", batch)
+	}
+	if got := batch["a1"]; got.Text != "已更新" || !got.SendOK {
+		t.Fatalf("a1 应被更新：%+v", got)
+	}
+	if got := batch["a2"]; got.Sent {
+		t.Fatalf("a2 应是未发送：%+v", got)
+	}
+	if _, ok := batch["missing"]; ok {
+		t.Fatal("不存在的动作不应出现在批量结果里")
+	}
 	if err := st.SaveSetting("pipeline", map[string]any{"sync_batch": 7}); err != nil {
 		t.Fatal(err)
 	}

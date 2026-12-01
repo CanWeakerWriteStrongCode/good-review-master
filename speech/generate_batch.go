@@ -42,12 +42,12 @@ func batchRepliesSchema() json.RawMessage {
 }
 
 // generateBatch 生成并排版整批回复。窗口由调用方选好，裁判与生成看同一份；
-// images/imageOwners 是裁判阶段已经下载好的附图，这里复用同一份像素。
-func (r *Router) generateBatch(ctx context.Context, groupID string, cfg *config.Config, systemPrompt, keywordPrompt string, window []conversation.Message, images []llm.Image, imageOwners []int64, targets []genTarget) (*BatchReply, error) {
+// chatLog 也由调用方算好（短号映射同一批只查一次），images/imageOwners 是裁判阶段
+// 已经下载好的附图，这里复用同一份像素。
+func (r *Router) generateBatch(ctx context.Context, groupID string, cfg *config.Config, systemPrompt, keywordPrompt, chatLog string, window []conversation.Message, images []llm.Image, imageOwners []int64, targets []genTarget) (*BatchReply, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
-	chatLog := r.chatLog(groupID, window)
 	userMsg := BuildUserMsg(chatLog, keywordPrompt) + r.batchCandidatesBlock(targets) + imageOwnersBlock(imageOwners)
 
 	genStart := time.Now()
@@ -101,10 +101,11 @@ func (r *Router) generateBatch(ctx context.Context, groupID string, cfg *config.
 		return nil, nil
 	}
 
-	botID := ""
-	if len(targets) > 0 {
-		botID = targets[0].Unit.Event.BotID()
+	units := make([]AgentUnit, 0, len(targets))
+	for _, target := range targets {
+		units = append(units, target.Unit)
 	}
+	id := r.batchIdentity(groupID, units, cfg)
 	longForm := make(map[int64]bool, len(targets))
 	for _, target := range targets {
 		longForm[target.Unit.RowID] = target.LongForm
@@ -122,8 +123,8 @@ func (r *Router) generateBatch(ctx context.Context, groupID string, cfg *config.
 	}
 	formatStart := time.Now()
 	if len(formatItems) > 0 {
-		for id, sentences := range r.rewriteReplies(ctx, cfg, formatItems, chatLog, cfg.BotNickname, botID) {
-			formatted[id] = sentences
+		for itemID, sentences := range r.rewriteReplies(ctx, cfg, formatItems, chatLog, id.Name, id.ShortID) {
+			formatted[itemID] = sentences
 		}
 	}
 	telemetry.SpeechBatchFormatDurationSeconds.WithLabelValues(r.workspace).Observe(time.Since(formatStart).Seconds())
@@ -142,7 +143,6 @@ func (r *Router) generateBatch(ctx context.Context, groupID string, cfg *config.
 			Event:     unit.Event,
 			Sentences: parts,
 			LongForm:  longForm[draft.ID],
-			Mention:   unit.Addressed || unit.CommandRan,
 			Proactive: !unit.Addressed && !unit.CommandRan,
 		})
 	}

@@ -153,11 +153,16 @@ func TestReply引用触发消息(t *testing.T) {
 	}
 	router.reply(event, "g1", "收到")
 
-	if len(segments) != 3 {
-		t.Fatalf("应有 reply+mention+text 三段，实际 %+v", segments)
+	if len(segments) != 2 {
+		t.Fatalf("应有 reply+text 两段（不 @ 人），实际 %+v", segments)
 	}
 	if segments[0]["type"] != "reply" {
 		t.Fatalf("第一段应是 reply：%+v", segments[0])
+	}
+	for _, seg := range segments {
+		if seg["type"] == "mention" {
+			t.Fatalf("回复不应 @ 人：%+v", segments)
+		}
 	}
 	data, _ := segments[0]["data"].(map[string]any)
 	if data["message_id"] != "ROBOT_NEW" {

@@ -285,6 +285,23 @@ func Test引用索引反查(t *testing.T) {
 	if got := scope.ResolveMessageID("other", "REFIDX_Q"); got != "" {
 		t.Fatalf("别的群不能命中，got %q", got)
 	}
+
+	// 批量版：一次查回多个索引，未知索引不出现，跨群不串。
+	scope.SaveMessage(conversation.Message{
+		MessageID: "ROBOT1.0_DEF", GroupID: "g1", UserID: "u1",
+		Content: "另一条", RefIdx: "REFIDX_R", Time: 2,
+	})
+	waitQueue(t, st)
+	got := scope.ResolveMessageIDs("g1", []string{"REFIDX_Q", "REFIDX_R", "REFIDX_UNKNOWN"})
+	if got["REFIDX_Q"] != "ROBOT1.0_ABC" || got["REFIDX_R"] != "ROBOT1.0_DEF" {
+		t.Fatalf("批量反查 = %+v", got)
+	}
+	if _, ok := got["REFIDX_UNKNOWN"]; ok {
+		t.Fatalf("未知索引不应出现：%+v", got)
+	}
+	if other := scope.ResolveMessageIDs("other", []string{"REFIDX_Q"}); len(other) != 0 {
+		t.Fatalf("别的群不能命中：%+v", other)
+	}
 }
 
 // TestSaveMessage返回自增行号 行号就是发给大模型的 message_id：

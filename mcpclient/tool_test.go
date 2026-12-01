@@ -219,3 +219,52 @@ func TestSortTools(t *testing.T) {
 		t.Fatalf("排序结果不对: %v", got)
 	}
 }
+
+// TestStderrContinuation 多行对象转储的续行都带缩进；真正的日志顶格。
+// scanStderr 据此把 Symbol(...)/_header 之类的几百行折叠掉。
+func TestStderrContinuation(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"顶格错误摘要", "DuckDuckGo HTML search failed: AxiosError: timeout", false},
+		{"顶格日志", "🔍 Default search engine: bing", false},
+		{"空格缩进的字段", "  host: 'www.sohu.com',", true},
+		{"更多缩进的 Symbol", "    Symbol(kCapture): false,", true},
+		{"Tab 缩进", "\t_at: ClientRequest", true},
+		{"空串", "", false},
+	}
+	for _, c := range cases {
+		if got := stderrContinuation(c.in); got != c.want {
+			t.Fatalf("%s：stderrContinuation(%q) = %v，期望 %v", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// TestReadStderrBlocks按转储分块 一次失败的多行对象转储合并成一块；
+// 下一条顶格日志开启新块。内容不丢，只是少了很多条日志。
+func TestReadStderrBlocks按转储分块(t *testing.T) {
+	input := strings.Join([]string{
+		"DuckDuckGo HTML search failed: AxiosError: timeout",
+		"  request: ClientRequest {",
+		"    Symbol(kCapture): false,",
+		"  }",
+		"🔍 Default search engine: bing",
+		"  extra: 1",
+		"",
+	}, "\n")
+	var blocks []string
+	readStderrBlocks(strings.NewReader(input), func(block string) {
+		blocks = append(blocks, block)
+	})
+	if len(blocks) != 2 {
+		t.Fatalf("应分成 2 块，实际 %d：%q", len(blocks), blocks)
+	}
+	if !strings.Contains(blocks[0], "AxiosError") || !strings.Contains(blocks[0], "Symbol(kCapture)") {
+		t.Fatalf("第一块应保留完整转储：%q", blocks[0])
+	}
+	if blocks[1] != "🔍 Default search engine: bing\n  extra: 1" {
+		t.Fatalf("第二块 = %q", blocks[1])
+	}
+}

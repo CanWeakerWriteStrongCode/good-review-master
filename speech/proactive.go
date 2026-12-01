@@ -83,6 +83,7 @@ type proactiveCandidate struct {
 	event    onebot.Event
 	content  string
 	snapshot []conversation.Message // 提交时的冻结窗口；nil = 判定时现读缓存
+	id       botIdentity            // 机器人身份；零值表示调用方没带，判定/生成时现查
 }
 
 // proactiveGroup 一个机器人在一个群里的主动插话状态。
@@ -272,22 +273,23 @@ func coolingDown(g *proactiveGroup, cfg *config.Config, now time.Time) bool {
 //
 // 必须在消息已写入缓存之后调用（缓存里才有完整窗口）。
 func (r *Router) TryProactive(ctx context.Context, event onebot.Event, groupID, content string) {
-	r.tryProactive(ctx, event, groupID, content, nil, false)
+	r.tryProactive(ctx, event, groupID, content, nil, false, botIdentity{})
 }
 
 // TryProactiveNow 是 agent 的同步入口：提交后在当前 goroutine 里处理完 latest-wins
 // 队列再返回，保证同一会话的 Agent 任务严格串行（全局并发由节点池控制）。
-func (r *Router) TryProactiveNow(ctx context.Context, event onebot.Event, groupID, content string, snapshot []conversation.Message) {
-	r.tryProactive(ctx, event, groupID, content, snapshot, true)
+// id 是 sync 入库时带下来的机器人身份；老调用方传零值，内部退回现查。
+func (r *Router) TryProactiveNow(ctx context.Context, event onebot.Event, groupID, content string, snapshot []conversation.Message, id botIdentity) {
+	r.tryProactive(ctx, event, groupID, content, snapshot, true, id)
 }
 
-func (r *Router) tryProactive(ctx context.Context, event onebot.Event, groupID, content string, snapshot []conversation.Message, sync bool) {
+func (r *Router) tryProactive(ctx context.Context, event onebot.Event, groupID, content string, snapshot []conversation.Message, sync bool, id botIdentity) {
 	// 点名（@ 本账号）必须回答，绝不经过裁判：裁判默认沉默，问它等于可能不回。
 	// handler 已在入口把 @ 分给 RouteMessage，这里再兜一层，任何调用方都不能
 	// 把点名消息送进"要不要回"的判定。
 	if event.MentionsBot() || event.AdapterAtMe() {
 		if sync {
-			r.RouteMessageNow(ctx, content, event, groupID, snapshot)
+			r.RouteMessageNow(ctx, content, event, groupID, snapshot, id)
 		} else {
 			r.RouteMessage(ctx, content, event, groupID)
 		}
@@ -313,7 +315,7 @@ func (r *Router) tryProactive(ctx context.Context, event onebot.Event, groupID, 
 		return
 	}
 
-	cand := &proactiveCandidate{event: event, content: content, snapshot: snapshot}
+	cand := &proactiveCandidate{event: event, content: content, snapshot: snapshot, id: id}
 	if !r.proactive.enqueue(groupID, cand, cfg, time.Now()) {
 		return
 	}
@@ -360,15 +362,16 @@ func (r *Router) runProactive(ctx context.Context, groupID string) {
 func (r *Router) handleProactive(ctx context.Context, cand *proactiveCandidate, groupID string, cfg *config.Config) {
 	// 图片只下载一次：裁判看它决定要不要回，生成时也直接复用这份像素。
 	images := r.judgeImages(ctx, cand.event, cfg)
+	id := r.identityFor(groupID, cand.event, cfg, cand.id)
 
 	// 选窗放在裁判之前，算出来的这一份同时交给裁判和生成。
-	window := r.proactiveWindow(cand, groupID, cfg)
+	window := r.proactiveWindow(cand, groupID, cfg, id)
 	if len(window) == 0 {
 		logutil.Warn("没有可判定的聊天记录，本条不处理", "group", groupID)
 		return
 	}
 
-	verdict, err := r.judgeProactive(ctx, groupID, cand.event.BotID(), cand.content, cfg, images, window, false)
+	verdict, err := r.judgeProactive(ctx, groupID, id, cand.content, cfg, images, window, false)
 	if err != nil {
 		telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeError).Inc()
 		logutil.Warn("主动判定失败，本条不回复", "group", groupID, "err", err)
@@ -383,11 +386,11 @@ func (r *Router) handleProactive(ctx context.Context, cand *proactiveCandidate, 
 	telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeYes).Inc()
 	logutil.Info("主动判定：回复", "group", groupID, "long_form", item.LongForm, "reason", item.Reason)
 
-	systemPrompt := r.proactiveSystemPrompt(cfg, cand.event, groupID)
+	systemPrompt := r.proactiveSystemPrompt(cfg, cand.event, groupID, id)
 	sent := r.replyWithWindow(ctx, replyParams{
 		event: cand.event, groupID: groupID, cfg: cfg,
 		systemPrompt: systemPrompt, keywordPrompt: "",
-		mention: false, images: images, window: window, verdict: &verdict,
+		mention: false, images: images, window: window, verdict: &verdict, id: id,
 	})
 	if sent {
 		r.proactive.recordReply(groupID, time.Now())
@@ -396,7 +399,7 @@ func (r *Router) handleProactive(ctx context.Context, cand *proactiveCandidate, 
 
 // proactiveWindow 在裁判之前就把这次要用的窗口定下来。
 // 裁判与随后的生成看同一段记录，避免两边各算各的。
-func (r *Router) proactiveWindow(cand *proactiveCandidate, groupID string, cfg *config.Config) []conversation.Message {
+func (r *Router) proactiveWindow(cand *proactiveCandidate, groupID string, cfg *config.Config, id botIdentity) []conversation.Message {
 	msgs := cand.snapshot
 	if msgs == nil {
 		msgs = r.cacheStore().GetGroupCache(groupID, cfg.MaxCacheMsg).GetAll()
@@ -407,14 +410,14 @@ func (r *Router) proactiveWindow(cand *proactiveCandidate, groupID string, cfg *
 	if len(msgs) == 0 {
 		return nil
 	}
-	return r.selectChatWindow(msgs, groupID, r.proactiveSystemPrompt(cfg, cand.event, groupID), cfg)
+	return r.selectChatWindow(msgs, groupID, r.proactiveSystemPrompt(cfg, cand.event, groupID, id), cfg)
 }
 
 // proactiveSystemPrompt 主动插话的 system prompt：在普通问答基础上换成
 // "主动参与"的要求（原始提示词里那句"根据最后@你的群友"在这里不成立）。
 // 人格块与直答一样由 ComposeProactiveSystemPrompt 放在最前。
-func (r *Router) proactiveSystemPrompt(cfg *config.Config, event onebot.Event, groupID string) string {
-	return ComposeProactiveSystemPrompt(cfg, event.BotID(), r.groupPersonaBlock(groupID),
+func (r *Router) proactiveSystemPrompt(cfg *config.Config, event onebot.Event, groupID string, id botIdentity) string {
+	return composeSystemPromptFor(cfg, id.Name, id.ShortID, r.groupPersonaBlock(groupID),
 		r.promptCfg.ProactiveRequirement())
 }
 
@@ -433,19 +436,19 @@ func (r *Router) judgeSystemPrompt(groupID string) string {
 // judgeProactive 单条入口：把一条消息包装成候选列表后走批量裁判。
 // 任何失败都由调用方按"不回"处理。mention=true 表示这条本身 @ 了机器人（或私聊），
 // 必须进 focus，只借裁判拿 long_form。
-func (r *Router) judgeProactive(ctx context.Context, groupID, botID, content string, cfg *config.Config, images []llm.Image, window []conversation.Message, mention bool) (judgeVerdict, error) {
+func (r *Router) judgeProactive(ctx context.Context, groupID string, id botIdentity, content string, cfg *config.Config, images []llm.Image, window []conversation.Message, mention bool) (judgeVerdict, error) {
 	// 纯图片消息但一张都没读到：裁判看不到内容，只能按"不回"处理（直答链路不受此限）
 	if !mention && isPlaceholderOnly(content) && len(images) == 0 {
 		return judgeNo("纯图片消息未能读取到图片"), nil
 	}
-	return r.judgeCandidates(ctx, groupID, botID, cfg,
+	return r.judgeCandidates(ctx, groupID, id, "", cfg,
 		[]judgeCandidate{{ID: 0, Addressed: mention}}, images, nil, window)
 }
 
 // judgeCandidates 批量裁判：一次问清"本批候选里哪些值得回"。
 // 返回的 focus 已做归属校验：未知 id 丢弃、被点名的候选被漏掉时强制补入。
 // imageOwners 与 images 按顺序一一对应，用来在 user 消息里标明每张图属于哪条消息。
-func (r *Router) judgeCandidates(ctx context.Context, groupID, botID string, cfg *config.Config, candidates []judgeCandidate, images []llm.Image, imageOwners []int64, window []conversation.Message) (judgeVerdict, error) {
+func (r *Router) judgeCandidates(ctx context.Context, groupID string, id botIdentity, chatLog string, cfg *config.Config, candidates []judgeCandidate, images []llm.Image, imageOwners []int64, window []conversation.Message) (judgeVerdict, error) {
 	if len(window) == 0 {
 		return judgeVerdict{}, fmt.Errorf("没有可判定的聊天记录")
 	}
@@ -457,7 +460,10 @@ func (r *Router) judgeCandidates(ctx context.Context, groupID, botID string, cfg
 	for _, img := range images {
 		dataURLs = append(dataURLs, llm.DataURL(img.MIMEType, img.Data))
 	}
-	userText := buildJudgeText(r.chatLog(groupID, window), cfg.BotNickname, botID, len(dataURLs) > 0, candidates, imageOwners)
+	if chatLog == "" {
+		chatLog = r.chatLog(groupID, window)
+	}
+	userText := buildJudgeText(chatLog, id.Name, id.ShortID, len(dataURLs) > 0, candidates, imageOwners)
 	// 裁判提示词来自 prompt_system.yaml 的 internal.proactive_judge_*（缺失时用内置默认值）。
 	// 内容必须逐字节稳定才能持续命中 prompt 缓存；动态内容都在 user 消息里。
 	messages := []llm.Message{
@@ -531,12 +537,13 @@ func (v judgeVerdict) firstLongForm() bool {
 // window 是调用方选好的生成窗口：这次判定和随后的正式生成看同一段记录，不重复选窗。
 // 返回 longForm=true 表示这条是查资料/知识型长篇解答，生成后跳过排版（不强制 ≤N 句）。
 // 任何失败都返回 false（照常排版）：排版只是格式，不该因为它挡住回复。
-func (r *Router) judgeLongForm(ctx context.Context, event onebot.Event, groupID string, cfg *config.Config, window []conversation.Message) bool {
+func (r *Router) judgeLongForm(ctx context.Context, event onebot.Event, groupID string, id botIdentity, cfg *config.Config, window []conversation.Message) bool {
 	// 排版已关闭时 long_form 没有消费方，省掉这次调用。
 	if cfg.LLMConfig.ReplyMaxSentences <= 0 {
 		return false
 	}
-	verdict, err := r.judgeProactive(ctx, groupID, event.BotID(), "", cfg, nil, window, true)
+	id = r.identityFor(groupID, event, cfg, id)
+	verdict, err := r.judgeProactive(ctx, groupID, id, "", cfg, nil, window, true)
 	if err != nil {
 		logutil.Warn("直答 long_form 判定失败，按普通回复排版", "group", groupID, "err", err)
 		return false
@@ -575,8 +582,9 @@ func (r *Router) judgeImages(ctx context.Context, event onebot.Event, cfg *confi
 
 // buildJudgeText 组装裁判的 user 消息。动态内容全部在这里，system prompt 保持稳定。
 //
-// botID 是本群可用于 @ 比较的机器人 ID：聊天记录里的「@昵称(ID)」靠它才能分辨
-// 这条消息 @ 的是机器人自己还是别的成员（同群常常还有别的机器人）。拿不到时省略。
+// botID 是机器人在本群聊天记录里的短号（uN），与正文「@昵称(ID)」同一套命名空间；
+// 靠它才能分辨这条消息 @ 的是机器人自己还是别的成员（同群常常还有别的机器人）。
+// 拿不到时省略，身份行会写明按昵称识别。
 //
 // candidates 是本批要判定的消息：被点名的标【必须回复】，其余是可选主动接话。
 // 不再写「机器人上次发言」：机器人自己说过的话已经作为一行在聊天记录里。

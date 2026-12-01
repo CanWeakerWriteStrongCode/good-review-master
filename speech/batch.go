@@ -29,6 +29,11 @@ type AgentUnit struct {
 	Addressed  bool   // 被 @ / 私聊 / 叫昵称；必须回复
 	CommandRan bool   // #启动 等门控指令已执行，禁止再按关键字匹配
 	Snapshot   []conversation.Message
+
+	// BotName / BotShortID 机器人自身身份，由 sync 入库时解析后随 Synced 带进来。
+	// 裁判/生成/排版直接用，不再查库；为空时退回 Router 的现查逻辑（调试/老路径）。
+	BotName    string
+	BotShortID string
 }
 
 // FocusItem 是裁判输出的一条“要回复的消息”。
@@ -55,7 +60,6 @@ type BatchReplyPart struct {
 	Event     onebot.Event
 	Sentences []string
 	LongForm  bool
-	Mention   bool
 	Proactive bool
 }
 
@@ -108,7 +112,8 @@ func (r *Router) RunAgentBatch(ctx context.Context, groupID string, units []Agen
 	}
 	telemetry.SpeechBatchSize.WithLabelValues(r.workspace).Observe(float64(len(batchable)))
 
-	systemPrompt, keywordPrompt := r.batchPrompt(groupID, batchable)
+	botID := r.batchIdentity(groupID, batchable, cfg)
+	systemPrompt, keywordPrompt := r.batchPrompt(groupID, batchable, botID)
 	base := batchable[0].Snapshot
 	for _, unit := range batchable[1:] {
 		if len(unit.Snapshot) > len(base) {
@@ -125,6 +130,8 @@ func (r *Router) RunAgentBatch(ctx context.Context, groupID string, units []Agen
 	if len(window) == 0 {
 		return
 	}
+	// 裁判和生成看同一份窗口，短号映射也只算一次。
+	chatLogText := r.chatLog(groupID, window)
 
 	replied := r.repliedTargets(window, batchable, groupID)
 
@@ -179,11 +186,7 @@ func (r *Router) RunAgentBatch(ctx context.Context, groupID string, units []Agen
 		imageList[i] = img.Image
 		imageOwners[i] = img.ID
 	}
-	botID := ""
-	if len(batchable) > 0 {
-		botID = batchable[len(batchable)-1].Event.BotID()
-	}
-	verdict, err := r.judgeCandidates(ctx, groupID, botID, cfg, candidates, imageList, imageOwners, window)
+	verdict, err := r.judgeCandidates(ctx, groupID, botID, chatLogText, cfg, candidates, imageList, imageOwners, window)
 	if err != nil {
 		telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeError).Inc()
 		logutil.Warn("批量裁判失败，只回复被点名的消息", "group", groupID, "err", err)
@@ -235,7 +238,7 @@ func (r *Router) RunAgentBatch(ctx context.Context, groupID string, units []Agen
 
 	telemetry.ProactiveJudgeTotal.WithLabelValues(r.workspace, telemetry.ProactiveJudgeYes).Add(float64(len(targets)))
 
-	batch, err := r.generateBatch(ctx, groupID, cfg, systemPrompt, keywordPrompt, window, imageList, imageOwners, targets)
+	batch, err := r.generateBatch(ctx, groupID, cfg, systemPrompt, keywordPrompt, chatLogText, window, imageList, imageOwners, targets)
 	if err != nil {
 		logutil.Warn("批量生成失败", "group", groupID, "err", err)
 		batch = r.fallbackBatch(groupID, window, targets)
@@ -251,18 +254,48 @@ func (r *Router) RunAgentBatch(ctx context.Context, groupID string, units []Agen
 // runSingleUnit 老路径兜底：没有 row id、或需要走关键字 handler 的单条消息。
 func (r *Router) runSingleUnit(ctx context.Context, groupID string, unit AgentUnit) {
 	if unit.CommandRan {
-		r.ReplyAddressedNow(ctx, unit.Content, unit.Event, groupID, unit.Snapshot)
+		r.ReplyAddressedNow(ctx, unit.Content, unit.Event, groupID, unit.Snapshot, unit.botIdentity())
 		return
 	}
 	if unit.Addressed {
-		r.RouteMessageNow(ctx, unit.Content, unit.Event, groupID, unit.Snapshot)
+		r.RouteMessageNow(ctx, unit.Content, unit.Event, groupID, unit.Snapshot, unit.botIdentity())
 		return
 	}
-	r.TryProactiveNow(ctx, unit.Event, groupID, unit.Content, unit.Snapshot)
+	r.TryProactiveNow(ctx, unit.Event, groupID, unit.Content, unit.Snapshot, unit.botIdentity())
+}
+
+// botIdentity 返回随载荷带下来的身份；字段为空时让下游按零值处理（现查兜底）。
+func (u AgentUnit) botIdentity() botIdentity {
+	return botIdentity{Name: u.BotName, ShortID: u.BotShortID}
+}
+
+// batchIdentity 取本批机器人的身份：优先用 sync 入库时带下来的昵称/短号；
+// 老路径（调试触发、无 row id 的单条）没带时才退回现查。
+func (r *Router) batchIdentity(groupID string, units []AgentUnit, cfg *config.Config) botIdentity {
+	id := botIdentity{Name: cfg.BotNickname}
+	if len(units) == 0 {
+		return id
+	}
+	for i := len(units) - 1; i >= 0; i-- {
+		if units[i].BotName != "" {
+			id.Name = units[i].BotName
+			break
+		}
+	}
+	for i := len(units) - 1; i >= 0; i-- {
+		if units[i].BotShortID != "" {
+			id.ShortID = units[i].BotShortID
+			break
+		}
+	}
+	if id.ShortID == "" {
+		id.ShortID = r.botShortID(groupID, units[len(units)-1].Event.BotID())
+	}
+	return id
 }
 
 // batchPrompt 取本批最新一条命中的关键字/当前人格，整批共用一份 system prompt。
-func (r *Router) batchPrompt(groupID string, units []AgentUnit) (string, string) {
+func (r *Router) batchPrompt(groupID string, units []AgentUnit, id botIdentity) (string, string) {
 	cfg := r.appCfg()
 	var lastRoute *Command
 	for _, unit := range units {
@@ -287,11 +320,7 @@ func (r *Router) batchPrompt(groupID string, units []AgentUnit) (string, string)
 	if persona == "" {
 		persona = r.groupPersonaBlock(groupID)
 	}
-	botID := ""
-	if len(units) > 0 {
-		botID = units[len(units)-1].Event.BotID()
-	}
-	systemPrompt := ComposeSystemPrompt(cfg, botID, persona, r.promptCfg.ReplyRequirement()) +
+	systemPrompt := composeSystemPromptFor(cfg, id.Name, id.ShortID, persona, r.promptCfg.ReplyRequirement()) +
 		"\n" + r.promptCfg.BatchReplyRequirement() +
 		"\n" + r.promptCfg.BatchReplyOutput()
 	return systemPrompt, keywordPrompt
@@ -398,7 +427,6 @@ func (r *Router) fallbackBatch(groupID string, window []conversation.Message, ta
 		}
 		batch.Parts = append(batch.Parts, BatchReplyPart{
 			Event: target.Unit.Event, Sentences: []string{"大师今天罢工了，稍后再试~"},
-			Mention: true,
 		})
 	}
 	if len(batch.Parts) == 0 {

@@ -38,7 +38,7 @@ const (
 // 顺序不能反：人格加载失败（名字写错、关键字已被删）时开关仍然要开——
 // 用户的意思是"让这个群恢复运行"，人格只是顺带的修饰。
 func (r *Router) handleAgentStart(_ context.Context, event onebot.Event, groupID string,
-	systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+	systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	r.SetAgentEnabled(groupID, true)
 
 	name := personaNameFromExtra(extra)
@@ -136,7 +136,7 @@ func trimArtIndent(art string) string {
 //
 // 不清人格是有意的：下次 #启动 不写人格名，就等于"接着用上次那个人格"。
 func (r *Router) handleAgentStop(_ context.Context, event onebot.Event, groupID string,
-	systemPrompt string, keywordPrompt string, mentionerNick string, extra string) {
+	systemPrompt string, keywordPrompt string, mentionerNick string, extra string, _ botIdentity) {
 	r.SetAgentEnabled(groupID, false)
 	r.reply(event, groupID,
 		"✅ 已关闭：本群暂停打标签与自动回复，发 "+keywordAgentStart+" 可重新开启。")

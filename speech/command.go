@@ -19,7 +19,7 @@ import (
 // 处理器里发起的所有出站调用（大模型、MCP）都该挂在它下面——
 // 既能让一次"消息 → 路由 → 大模型 → 工具"成为一条完整链路，
 // 也能让 Ctrl+C 取消掉正在跑的那次调用。
-type HandlerFunc func(context.Context, onebot.Event, string, string, string, string, string)
+type HandlerFunc func(context.Context, onebot.Event, string, string, string, string, string, botIdentity)
 
 // Command 指令定义
 type Command struct {

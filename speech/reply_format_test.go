@@ -400,7 +400,7 @@ func TestSplitReplyMessages(t *testing.T) {
 	}
 }
 
-// TestSendReply分条发送 interval>0 时按句拆成多条：第一条引用+@，后续纯文本。
+// TestSendReply分条发送 interval>0 时按句拆成多条：第一条只引用、不 @ 人，后续纯文本。
 func TestSendReply分条发送(t *testing.T) {
 	var mu sync.Mutex
 	var texts []string
@@ -451,7 +451,7 @@ func TestSendReply分条发送(t *testing.T) {
 		Type: "message", DetailType: "group", GroupID: "g1", UserID: "u1", MessageID: "m1",
 		Self: onebot.Self{Platform: "qq", UserID: "bot-openid"},
 	}
-	instance.sendReply(context.Background(), event, "g1", true, []string{"一", "二", "三", "四", "五", "六"}, cfg)
+	instance.sendReply(context.Background(), event, "g1", []string{"一", "二", "三", "四", "五", "六"}, cfg)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -464,8 +464,11 @@ func TestSendReply分条发送(t *testing.T) {
 			t.Fatalf("第 %d 条 = %q，期望 %q", i+1, texts[i], want[i])
 		}
 	}
-	if !firstHasReply || !firstHasMention {
-		t.Fatalf("第一条应引用并 @ 触发者：reply=%v mention=%v", firstHasReply, firstHasMention)
+	if !firstHasReply {
+		t.Fatal("第一条应引用触发消息")
+	}
+	if firstHasMention {
+		t.Fatal("回复不应 @ 触发者：只引用、不 @ 人")
 	}
 	if laterHasReply {
 		t.Fatal("后续消息不应再引用")
@@ -505,7 +508,7 @@ func TestSendReply不拆分(t *testing.T) {
 		appCfg:   staticSnapshot(cfg),
 	}
 	event := onebot.Event{Type: "message", DetailType: "group", GroupID: "g1", UserID: "u1", MessageID: "m1"}
-	instance.sendReply(context.Background(), event, "g1", true, []string{"一", "二", "三"}, cfg)
+	instance.sendReply(context.Background(), event, "g1", []string{"一", "二", "三"}, cfg)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -539,10 +542,10 @@ func TestSendReply台账幂等(t *testing.T) {
 		Type: "message", DetailType: "group", GroupID: "g1", UserID: "u1", MessageID: "m1",
 		Self: onebot.Self{Platform: "qq", UserID: "bot-openid"},
 	}
-	if err := instance.sendReply(context.Background(), event, "g1", true, []string{"一", "二"}, cfg); err != nil {
+	if err := instance.sendReply(context.Background(), event, "g1", []string{"一", "二"}, cfg); err != nil {
 		t.Fatalf("首次发送：%v", err)
 	}
-	if err := instance.sendReply(context.Background(), event, "g1", true, []string{"一", "二"}, cfg); err != nil {
+	if err := instance.sendReply(context.Background(), event, "g1", []string{"一", "二"}, cfg); err != nil {
 		t.Fatalf("重试：%v", err)
 	}
 	mu.Lock()

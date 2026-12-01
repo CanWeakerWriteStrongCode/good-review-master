@@ -39,3 +39,51 @@ func TestChatLog收集短ID映射(t *testing.T) {
 		t.Fatalf("没有映射函数时应保持原值：%s", log)
 	}
 }
+
+// TestBotShortID 机器人身份行必须与聊天记录共用短号：事件带 self 时直接映射；
+// 普通群消息（哨兵）用库里学到的 self openid 兜底；成员表没有映射时退回原值。
+func TestBotShortID(t *testing.T) {
+	r := &Router{}
+	r.SetMemberShortIDs(func(groupID string, userIDs []string) map[string]string {
+		return map[string]string{"self-openid": "u6"}
+	})
+	r.SetSelfUserID(func() string { return "self-openid" })
+
+	if got := r.botShortID("g1", "self-openid"); got != "u6" {
+		t.Fatalf("事件带 self 时应换成短号，实际 %q", got)
+	}
+	if got := r.botShortID("g1", ""); got != "u6" {
+		t.Fatalf("哨兵事件应回落到库里学到的 self openid 再换短号，实际 %q", got)
+	}
+	if got := r.botShortID("", ""); got != "self-openid" {
+		t.Fatalf("没有群（私聊）时不能查成员表，应保持原值，实际 %q", got)
+	}
+
+	bare := &Router{}
+	if got := bare.botShortID("g1", "raw-openid"); got != "raw-openid" {
+		t.Fatalf("没有映射函数时应保持原值，实际 %q", got)
+	}
+	if got := bare.botShortID("g1", ""); got != "" {
+		t.Fatalf("既没有事件 self 也没有库值时应为空，实际 %q", got)
+	}
+
+	unmapped := &Router{}
+	unmapped.SetMemberShortIDs(func(groupID string, userIDs []string) map[string]string { return nil })
+	unmapped.SetSelfUserID(func() string { return "self-openid" })
+	if got := unmapped.botShortID("g1", ""); got != "self-openid" {
+		t.Fatalf("成员表没有映射时应退回原值（聊天记录对同一用户也保持原值），实际 %q", got)
+	}
+}
+
+// TestIdentityLine短号与昵称兜底 身份行给短号；只有昵称时明确提示按昵称识别。
+func TestIdentityLine短号与昵称兜底(t *testing.T) {
+	if got, want := identityLine("小助理", "u6"), "【机器人】昵称：小助理，ID：u6"; got != want {
+		t.Fatalf("identityLine = %q，期望 %q", got, want)
+	}
+	if got := identityLine("小助理", ""); !strings.Contains(got, "昵称：小助理") || !strings.Contains(got, "按昵称识别") {
+		t.Fatalf("没有 ID 时应提示按昵称识别，实际 %q", got)
+	}
+	if got := identityLine("", ""); got != "" {
+		t.Fatalf("昵称和 ID 都没有时应返回空串，实际 %q", got)
+	}
+}

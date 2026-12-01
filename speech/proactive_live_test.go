@@ -191,7 +191,7 @@ func TestLiveProactive(t *testing.T) {
 
 			client := &liveClient{Client: llm.NewOpenAIAdapter(
 				cfg.LLMConfig.APIKey, cfg.LLMConfig.APIBase, cfg.LLMConfig.ModelName,
-				cfg.LLMConfig.Temperature, cfg.LLMConfig.TopP)}
+				cfg.LLMConfig.Temperature, cfg.LLMConfig.TopP, cfg.LLMConfig.ReasoningEffort)}
 			r := NewRouter(staticSnapshot(cfg), promptCfg, client,
 				onebot.NewClient(srv.URL, nil, "").For("live"), nil, context.Background())
 			r.SetStore(store)

@@ -45,4 +45,11 @@ type Synced struct {
 	// agent 看到非空就不再走 RouteMessageNow（那会二次执行并吞掉这句话），
 	// 而是直接按当前人格直答。空字符串 = 没有指令执行过，走正常分发。
 	CommandRan string `json:"command_ran,omitempty"`
+
+	// BotName / BotShortID 是机器人自身在本会话的身份，在 sync 入库时解析一次。
+	// 下游（裁判/生成/排版）直接读这两个字段，不再每处去查 workspace_profile
+	// 和 members 表。BotShortID 与聊天记录里的 @昵称(uN) 是同一套短号。
+	// 解析不出来时为空，下游按昵称兜底。
+	BotName    string `json:"bot_name,omitempty"`
+	BotShortID string `json:"bot_short_id,omitempty"`
 }

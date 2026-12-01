@@ -54,12 +54,10 @@ type Reply struct {
 	// LongForm 是否是知识型长篇（生成时跳过了排版）。
 	LongForm bool
 
-	// Event 触发这次回复的入站事件，交付时用它决定引用谁、@ 谁。
+	// Event 触发这次回复的入站事件，交付时用它决定引用哪条。
 	Event onebot.Event
 	// ChatID 发到哪个会话。
 	ChatID string
-	// Mention 第一条是否 @ 提问者。主动接话为 false：不该把人架出来回答。
-	Mention bool
 
 	// Anchor 这次发出去的窗口首尾。nil 表示不推进锚点——
 	// 兜底话术没有对应的窗口，推进了会让下一轮以为那段前缀已经发过。
@@ -93,7 +91,7 @@ func (r *Router) deliverChat(ctx context.Context, reply *Reply) error {
 	if reply == nil || len(reply.Sentences) == 0 {
 		return nil
 	}
-	if err := r.sendReply(ctx, reply.Event, reply.ChatID, reply.Mention, reply.Sentences, r.appCfg()); err != nil {
+	if err := r.sendReply(ctx, reply.Event, reply.ChatID, reply.Sentences, r.appCfg()); err != nil {
 		return err
 	}
 	r.proactive.noteDirect(reply.ChatID, time.Now())
@@ -124,7 +122,7 @@ func (r *Router) DeliverBatch(ctx context.Context, groupID string, batch *BatchR
 		if len(part.Sentences) == 0 {
 			continue
 		}
-		if err := r.sendReply(ctx, part.Event, groupID, part.Mention, part.Sentences, cfg); err != nil {
+		if err := r.sendReply(ctx, part.Event, groupID, part.Sentences, cfg); err != nil {
 			logutil.Warn("批量交付中的一条发送失败", "group", groupID,
 				"message", part.Event.MessageID, "err", err)
 			if firstErr == nil {
@@ -167,7 +165,7 @@ const RecordOnlyReply = "我是备用号，不负责回答"
 
 // SayFixed 直接发一句固定文本，不经过大模型。
 //
-// 用于「只记录不回复」的账号被点名时表明身份：群聊带上引用和 @ 提问者，
+// 用于「只记录不回复」的账号被点名时表明身份：群聊只引用触发消息，不 @ 人；
 // 私聊直接回到会话。不走发送台账——这类提示重复一次无害，少了反而像掉线。
 func (r *Router) SayFixed(event onebot.Event, chatID, text string) error {
 	if text == "" {
@@ -177,7 +175,7 @@ func (r *Router) SayFixed(event onebot.Event, chatID, text string) error {
 	if event.IsPrivate() {
 		err = r.obClient.SendPrivateReplyE(event.UserID, text)
 	} else {
-		err = r.obClient.SendGroupReplyE(chatID, event.MessageID, event.UserID, text)
+		err = r.obClient.SendGroupReplyE(chatID, event.MessageID, "", text)
 	}
 	if err == nil {
 		r.recordSelfReply(event, chatID, text)
@@ -185,10 +183,9 @@ func (r *Router) SayFixed(event onebot.Event, chatID, text string) error {
 	return err
 }
 
-// reply 回复触发消息：引用这条触发消息本身，并 @ 发送者。
+// reply 回复触发消息：只引用这条触发消息本身，不再 @ 发送者。
 // 引用的是 event.MessageID（别人 @ 我的那条），不是 event.QuotedMessageID()
-// （那条是发送者自己引用的消息）。QQ 官方用 message_reference + at 段；
-// 拿不到该消息的 REFIDX 时插件会退化成只 @ 不引用。
+// （那条是发送者自己引用的消息）。
 //
 // 私聊没有引用/@ 语义，直接按 user_id 发文本。
 // 被点名回复同时清空主动插话的"连续发言"计数：对话对象已经切回机器人。
@@ -196,7 +193,8 @@ func (r *Router) reply(event onebot.Event, chatID, text string) {
 	if event.IsPrivate() {
 		r.obClient.SendPrivateReply(event.UserID, text)
 	} else {
-		r.obClient.SendGroupReply(chatID, event.MessageID, event.UserID, text)
+		// 只引用触发消息，不 @ 人：群里 @ 回去像点名催答。
+		r.obClient.SendGroupReply(chatID, event.MessageID, "", text)
 	}
 	r.proactive.noteDirect(chatID, time.Now())
 	r.recordSelfReply(event, chatID, text)
@@ -273,16 +271,29 @@ func splitReplyMessages(sentences []string, max int) [][]string {
 //     后续为纯文本（一条回复里反复 @ 人像刷屏）。
 //
 // 每个动作先查发送台账：已发（含结果不确定）直接跳过，重试只补未发的。
-func (r *Router) sendReply(ctx context.Context, event onebot.Event, chatID string, mention bool, sentences []string, cfg *config.Config) error {
+func (r *Router) sendReply(ctx context.Context, event onebot.Event, chatID string, sentences []string, cfg *config.Config) error {
 	if len(sentences) == 0 {
 		return nil
 	}
 	if r.ledger == nil {
 		r.ledger = NewMemoryLedger()
 	}
-	actions := buildReplyActions(r.workspace, event, chatID, mention, sentences, cfg)
+	actions := buildReplyActions(r.workspace, event, chatID, sentences, cfg)
+	// 台账一次批量读、结束时批量写（含中途取消/出错）：动作数不多，但能省掉
+	// 与动作数成正比的 SELECT 和事务提交。
+	actionIDs := make([]string, 0, len(actions))
+	for _, action := range actions {
+		actionIDs = append(actionIDs, action.ID)
+	}
+	sentBefore, _ := r.ledger.LoadMany(actionIDs)
+	pending := make([]LedgerEntry, 0, len(actions))
+	defer func() {
+		if len(pending) > 0 {
+			r.ledger.MarkMany(pending)
+		}
+	}()
 	for i, action := range actions {
-		if entry, ok, err := r.ledger.Load(action.ID); err == nil && ok && entry.Sent {
+		if entry, ok := sentBefore[action.ID]; ok && entry.Sent {
 			continue
 		}
 		if i > 0 {
@@ -296,7 +307,7 @@ func (r *Router) sendReply(ctx context.Context, event onebot.Event, chatID strin
 			}
 		}
 		entry, err := r.sendAction(ctx, action)
-		r.ledger.Mark(entry)
+		pending = append(pending, entry)
 		if entry.Sent {
 			r.recordSelfReply(event, chatID, action.Text)
 		}
@@ -318,7 +329,6 @@ type ReplyAction struct {
 	ChatID           string
 	UserID           string
 	Private          bool
-	Mention          bool
 	Quote            bool // 第一条动作引用触发消息
 }
 
@@ -333,9 +343,10 @@ type LedgerEntry struct {
 }
 
 // SendLedger 发送台账。生产实现落 state.db；未注入时用进程内 map。
+// 按批读写：一次回复的多个动作合并成一次查询 / 一次事务。
 type SendLedger interface {
-	Load(actionID string) (LedgerEntry, bool, error)
-	Mark(entry LedgerEntry)
+	LoadMany(actionIDs []string) (map[string]LedgerEntry, error)
+	MarkMany(entries []LedgerEntry)
 }
 
 // memoryLedger 进程内台账：跨重启会丢，但同一进程内的重试不会重复发送。
@@ -349,28 +360,38 @@ func NewMemoryLedger() SendLedger {
 	return &memoryLedger{entries: make(map[string]LedgerEntry)}
 }
 
-func (l *memoryLedger) Load(actionID string) (LedgerEntry, bool, error) {
+func (l *memoryLedger) LoadMany(actionIDs []string) (map[string]LedgerEntry, error) {
+	out := make(map[string]LedgerEntry, len(actionIDs))
 	if l == nil {
-		return LedgerEntry{}, false, nil
+		return out, nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	entry, ok := l.entries[actionID]
-	return entry, ok, nil
+	for _, id := range actionIDs {
+		if entry, ok := l.entries[id]; ok {
+			out[id] = entry
+		}
+	}
+	return out, nil
 }
 
-func (l *memoryLedger) Mark(entry LedgerEntry) {
-	if l == nil || entry.ActionID == "" {
+func (l *memoryLedger) MarkMany(entries []LedgerEntry) {
+	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.entries[entry.ActionID] = entry
+	for _, entry := range entries {
+		if entry.ActionID == "" {
+			continue
+		}
+		l.entries[entry.ActionID] = entry
+	}
 }
 
 // buildReplyActions 把排版后的句子转成动作列表。
 // ReplySendInterval<=0 或只有一句时合成一个动作（旧行为）。
-func buildReplyActions(workspace string, event onebot.Event, chatID string, mention bool, sentences []string, cfg *config.Config) []ReplyAction {
+func buildReplyActions(workspace string, event onebot.Event, chatID string, sentences []string, cfg *config.Config) []ReplyAction {
 	if len(sentences) == 0 {
 		return nil
 	}
@@ -388,7 +409,6 @@ func buildReplyActions(workspace string, event onebot.Event, chatID string, ment
 			ChatID:           chatID,
 			UserID:           event.UserID,
 			Private:          event.IsPrivate(),
-			Mention:          i == 0 && mention,
 			Quote:            i == 0,
 		})
 	}
@@ -414,9 +434,8 @@ func (r *Router) sendAction(ctx context.Context, action ReplyAction) (LedgerEntr
 	switch {
 	case action.Private:
 		err = r.obClient.SendPrivateReplyE(action.UserID, action.Text)
-	case action.Mention:
-		err = r.obClient.SendGroupReplyE(action.ChatID, action.ReplyToMessageID, action.UserID, action.Text)
 	case action.Quote:
+		// 只引用触发消息，不再 @ 提问者：群里 @ 回去像点名催答，也容易刷屏。
 		err = r.obClient.SendGroupReplyE(action.ChatID, action.ReplyToMessageID, "", action.Text)
 	default:
 		err = r.obClient.SendGroupMessageE(action.ChatID, action.Text)

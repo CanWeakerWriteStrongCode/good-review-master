@@ -85,6 +85,11 @@ type Router struct {
 	// 原样用 openid：功能不受影响，只是多花 token。
 	memberShortIDs func(groupID string, userIDs []string) map[string]string
 
+	// selfUserID 读库里学到的机器人自身 openid（workspace_profile.self_user_id）。
+	// 普通群消息的事件里 self 常是哨兵，拿不到本账号 ID；判断"@ 的是不是自己"时
+	// 需要它兜底，才能换成与聊天记录一致的短号。
+	selfUserID func() string
+
 	// saveMessage 把消息写进共享 state.db（工作空间的 State.SaveMessage），返回行号。
 	// 机器人自己的回复也走这里；nil 时只写内存缓存，重启后丢失。
 	saveMessage func(conversation.Message) int64
@@ -180,6 +185,44 @@ func (r *Router) SetDisplayName(fn func(groupID, userID string) string) { r.disp
 // 必须在分发前调用；nil 时聊天记录保持 openid 原值。
 func (r *Router) SetMemberShortIDs(fn func(groupID string, userIDs []string) map[string]string) {
 	r.memberShortIDs = fn
+}
+
+// SetSelfUserID 注入机器人自身 openid 的读取（workspace_profile.self_user_id）。
+// 事件里拿不到 self（哨兵）时用它兜底，保证身份行与聊天记录用同一个短号。
+func (r *Router) SetSelfUserID(fn func() string) { r.selfUserID = fn }
+
+// botIdentity 是机器人自身在本群的身份：昵称 + 与聊天记录同一套的短号（uN）。
+// sync 入库时解析一次，随 Synced/AgentUnit 带到裁判、生成、排版，避免逐处查库。
+type botIdentity struct {
+	Name    string
+	ShortID string
+}
+
+// identityFor 优先用随载荷带下来的身份；缺失时（异步/调试入口）才现查。
+func (r *Router) identityFor(groupID string, event onebot.Event, cfg *config.Config, id botIdentity) botIdentity {
+	if id.Name == "" {
+		id.Name = cfg.BotNickname
+	}
+	if id.ShortID == "" {
+		id.ShortID = r.botShortID(groupID, event.BotID())
+	}
+	return id
+}
+
+// botShortID 把机器人自身 ID 换成聊天记录同一套短号（uN）。
+// botID 来自当前事件，普通群消息常为空（哨兵），此时用库里学到的 self openid 兜底。
+// 成员表没有映射时退回原值：聊天记录里那个用户也保持原值，两边仍然对得上。
+func (r *Router) botShortID(groupID, botID string) string {
+	if botID == "" && r.selfUserID != nil {
+		botID = r.selfUserID()
+	}
+	if botID == "" || groupID == "" || r.memberShortIDs == nil {
+		return botID
+	}
+	if short := r.memberShortIDs(groupID, []string{botID})[botID]; short != "" {
+		return short
+	}
+	return botID
 }
 
 // chatLog 组装发给大模型的聊天记录：user_id 字段和正文 @ 里的 openid 都换成

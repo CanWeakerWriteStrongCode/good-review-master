@@ -269,6 +269,8 @@ func (b *Bot) handleAgent(ctx context.Context, key string, items []pipeline.Item
 			Addressed:  commandRan || b.addressed(ws, cfg, synced),
 			CommandRan: commandRan,
 			Snapshot:   snapshot,
+			BotName:    synced.BotName,
+			BotShortID: synced.BotShortID,
 		})
 	}
 	for _, batch := range batches {

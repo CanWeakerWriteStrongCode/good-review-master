@@ -10,26 +10,34 @@ type sendLedger struct {
 	scope *state.Scope
 }
 
-func (l sendLedger) Load(actionID string) (speech.LedgerEntry, bool, error) {
+func (l sendLedger) LoadMany(actionIDs []string) (map[string]speech.LedgerEntry, error) {
+	out := make(map[string]speech.LedgerEntry, len(actionIDs))
 	if l.scope == nil {
-		return speech.LedgerEntry{}, false, nil
+		return out, nil
 	}
-	record, ok, err := l.scope.LoadSendRecord(actionID)
-	if err != nil || !ok {
-		return speech.LedgerEntry{}, ok, err
+	records, err := l.scope.LoadSendRecords(actionIDs)
+	if err != nil {
+		return out, err
 	}
-	return speech.LedgerEntry{
-		ActionID: record.ActionID, MessageID: record.MessageID,
-		Text: record.Text, Sent: record.Sent, SendOK: record.SendOK,
-	}, true, nil
+	for id, record := range records {
+		out[id] = speech.LedgerEntry{
+			ActionID: record.ActionID, MessageID: record.MessageID,
+			Text: record.Text, Sent: record.Sent, SendOK: record.SendOK,
+		}
+	}
+	return out, nil
 }
 
-func (l sendLedger) Mark(entry speech.LedgerEntry) {
-	if l.scope == nil {
+func (l sendLedger) MarkMany(entries []speech.LedgerEntry) {
+	if l.scope == nil || len(entries) == 0 {
 		return
 	}
-	l.scope.MarkSend(state.SendRecord{
-		ActionID: entry.ActionID, MessageID: entry.MessageID,
-		Text: entry.Text, Sent: entry.Sent, SendOK: entry.SendOK,
-	})
+	records := make([]state.SendRecord, 0, len(entries))
+	for _, entry := range entries {
+		records = append(records, state.SendRecord{
+			ActionID: entry.ActionID, MessageID: entry.MessageID,
+			Text: entry.Text, Sent: entry.Sent, SendOK: entry.SendOK,
+		})
+	}
+	l.scope.MarkSends(records)
 }

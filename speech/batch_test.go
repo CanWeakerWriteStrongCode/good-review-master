@@ -220,7 +220,7 @@ func TestDeliverBatch按目标引用与限流计数(t *testing.T) {
 	instance, _ := newProactiveTestRouter(t, cfg)
 
 	batch := &BatchReply{ChatID: "g1", Parts: []BatchReplyPart{
-		{Event: proactiveEvent("u1", "m1", "直答"), Mention: true,
+		{Event: proactiveEvent("u1", "m1", "直答"),
 			Sentences: []string{"一", "二", "三", "四", "五", "六", "七"}},
 		{Event: proactiveEvent("u1", "m2", "接话"), Proactive: true,
 			Sentences: []string{"甲", "乙", "丙"}},
@@ -290,7 +290,7 @@ func TestDeliverBatch纯直答批清零连续计数(t *testing.T) {
 	instance.proactive.recordReply("g1", time.Now())
 
 	batch := &BatchReply{ChatID: "g1", Parts: []BatchReplyPart{
-		{Event: proactiveEvent("u1", "m1", "直答"), Mention: true, Sentences: []string{"一"}},
+		{Event: proactiveEvent("u1", "m1", "直答"), Sentences: []string{"一"}},
 	}}
 	if err := instance.DeliverBatch(context.Background(), "g1", batch); err != nil {
 		t.Fatalf("交付失败：%v", err)
@@ -352,6 +352,87 @@ func TestRunAgentBatch一次裁判一次生成多次交付(t *testing.T) {
 	}
 	if byTarget["m1"] != "回复一" || byTarget["m2"] != "回复二" || byTarget["m3"] != "回复三" {
 		t.Fatalf("每条回复应引用自己的入站消息：%+v", byTarget)
+	}
+}
+
+// TestRunAgentBatch使用入库时带下来的身份 sync 已经把机器人昵称/短号解析进 AgentUnit 时，
+// 裁判、生成、排版都直接用它，不再查 members/workspace_profile（这里 Router 没注入查询函数）。
+func TestRunAgentBatch使用入库时带下来的身份(t *testing.T) {
+	cfg := proactiveTestConfig()
+	cfg.ProactiveEnabled = false
+	cfg.LLMConfig.ReplyMaxSentences = 2
+	cfg.LLMConfig.ReplyRewriteMinRunes = 0
+	instance, fake := newProactiveTestRouter(t, cfg)
+
+	msgs := batchMessages([2]string{"m1", "帮我查一下"})
+	seedMessages(instance, cfg, msgs...)
+	units := batchUnits(msgs)
+	for i := range units {
+		units[i].BotName = "带下来的昵称"
+		units[i].BotShortID = "u42"
+	}
+	fake.SetJSONReply(`{"judgements":[{"id":101,"reply":true,"long_form":false,"reason":"点名"}]}`)
+	fake.SetStructuredScript(
+		`{"replies":[{"id":101,"content":"草稿一句。"}]}`,
+		`{"replies":[{"id":101,"sentences":["草稿一句。"]}]}`,
+	)
+
+	instance.RunAgentBatch(context.Background(), "g1", units)
+
+	const identity = "【机器人】昵称：带下来的昵称，ID：u42"
+	judgeUser := fake.JSONCalls()[0].Messages[len(fake.JSONCalls()[0].Messages)-1].Content
+	if !strings.Contains(judgeUser, identity) {
+		t.Fatalf("裁判应使用带下来的身份：%s", judgeUser)
+	}
+	structured := fake.StructuredCalls()
+	if len(structured) != 2 {
+		t.Fatalf("生成/排版调用 = %d，期望 2", len(structured))
+	}
+	genSystem := structured[0].Messages[0].Content
+	if !strings.Contains(genSystem, "你的昵称是【带下来的昵称】，用户ID是【u42】") {
+		t.Fatalf("生成 system 应使用带下来的身份：%s", genSystem)
+	}
+	formatUser := structured[1].Messages[len(structured[1].Messages)-1].Content
+	if !strings.Contains(formatUser, identity) {
+		t.Fatalf("排版应使用带下来的身份：%s", formatUser)
+	}
+}
+
+// TestRunAgentBatch聊天记录短号只查一次 裁判和生成共用同一份窗口，短号映射
+// 也不该各查一遍：一次批量里 memberShortIDs 只被调用一次。
+func TestRunAgentBatch聊天记录短号只查一次(t *testing.T) {
+	cfg := proactiveTestConfig()
+	cfg.ProactiveEnabled = false
+	cfg.LLMConfig.ReplyMaxSentences = 0
+	instance, fake := newProactiveTestRouter(t, cfg)
+
+	calls := 0
+	instance.SetMemberShortIDs(func(_ string, userIDs []string) map[string]string {
+		calls++
+		out := make(map[string]string, len(userIDs))
+		for _, id := range userIDs {
+			out[id] = "u9"
+		}
+		return out
+	})
+
+	msgs := batchMessages(
+		[2]string{"m1", "第一条"},
+		[2]string{"m2", "第二条"},
+	)
+	seedMessages(instance, cfg, msgs...)
+	units := batchUnits(msgs)
+	for i := range units {
+		units[i].BotName = "小助理"
+		units[i].BotShortID = "u1"
+	}
+	fake.SetJSONReply(`{"judgements":[{"id":101,"reply":true,"long_form":false,"reason":"a"}]}`)
+	fake.SetStructuredReply(`{"replies":[{"id":101,"content":"回复一"}]}`)
+
+	instance.RunAgentBatch(context.Background(), "g1", units)
+
+	if calls != 1 {
+		t.Fatalf("短号映射应每批只查一次，实际 %d 次", calls)
 	}
 }
 

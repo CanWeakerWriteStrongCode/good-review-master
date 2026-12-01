@@ -52,7 +52,7 @@ func (r *Router) RunInternalCommand(ctx context.Context, event onebot.Event, gro
 	}
 	// systemPrompt / keywordPrompt 对内部指令无用：现有 handler 都不读它们，
 	// 传空串让调用方不必准备窗口快照。
-	route.Handler(ctx, event, groupID, "", route.Prompt, r.nameOf(groupID, event.UserID), extra)
+	route.Handler(ctx, event, groupID, "", route.Prompt, r.nameOf(groupID, event.UserID), extra, botIdentity{})
 	return true
 }
 

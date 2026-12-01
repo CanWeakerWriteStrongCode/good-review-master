@@ -31,9 +31,12 @@ func ComposeProactiveSystemPrompt(cfg *config.Config, botID, personaBlock, requi
 	return composeSystemPrompt(cfg, botID, personaBlock, requirement)
 }
 
-// identityLine 拼「【机器人】昵称：X，ID：Y」一行，给裁判、排版这类需要认人的独立调用用：
+// identityLine 拼「【机器人】昵称：X，ID：uN」一行，给裁判、排版这类需要认人的独立调用用：
 // 昵称会变、可能重名，同群还常有别的机器人，只有 ID 才能确认某条消息是不是机器人自己。
-// 两个值都拿不到时返回空串（调用方不写这一行）。
+//
+// ID 必须是聊天记录里的同一套短号（members 表 uN），不能是原始 openid——
+// 否则模型没法把「@昵称(uN)」与机器人自己对应起来。
+// 只有昵称时明确告诉模型按昵称识别；两个值都拿不到时返回空串（调用方不写这一行）。
 func identityLine(botName, botID string) string {
 	if botName == "" && botID == "" {
 		return ""
@@ -45,16 +48,24 @@ func identityLine(botName, botID string) string {
 			line += "，"
 		}
 	}
-	if botID != "" {
+	if botID == "" {
+		line += "（ID 未知，按昵称识别）"
+	} else {
 		line += "ID：" + botID
 	}
 	return line
 }
 
 func composeSystemPrompt(cfg *config.Config, botID, personaBlock, requirement string) string {
+	return composeSystemPromptFor(cfg, cfg.BotNickname, botID, personaBlock, requirement)
+}
+
+// composeSystemPromptFor 与 composeSystemPrompt 相同，只是身份由调用方带入：
+// agent 批量链路用 sync 入库时解析好的昵称与短号，避免每处现查。
+func composeSystemPromptFor(cfg *config.Config, botName, botID, personaBlock, requirement string) string {
 	identity := ""
-	if cfg.BotNickname != "" {
-		identity = fmt.Sprintf("你的昵称是【%s】", cfg.BotNickname)
+	if botName != "" {
+		identity = fmt.Sprintf("你的昵称是【%s】", botName)
 	}
 	if botID != "" {
 		if identity != "" {
@@ -62,7 +73,9 @@ func composeSystemPrompt(cfg *config.Config, botID, personaBlock, requirement st
 		}
 		identity += fmt.Sprintf("用户ID是【%s】", botID)
 	}
-	if identity != "" {
+	if botID == "" && botName != "" {
+		identity += "（机器人 ID 未知，按昵称识别自己）。"
+	} else if identity != "" {
 		identity += "。"
 	}
 	// 正文开头不写「你是一个AI，模型是XXX」：模型自己就是 AI，这句话没有信息量；
@@ -70,7 +83,7 @@ func composeSystemPrompt(cfg *config.Config, botID, personaBlock, requirement st
 	// 身份由下面这行 identity 交代。
 	body := fmt.Sprintf("【工具使用】当用户询问真实信息时，应调用对应MCP工具，禁止自行编造答案。"+
 		"%s【聊天记录】每行一条群消息，message_id 是这条消息的编号（同一条消息每次都一样，按它引用），user_id 是发言者的稳定ID，nickname 是昵称，message 是正文；"+
-		"@昵称(ID) 表示 @ 了该用户，昵称可能变化，以括号里的 ID 为准。"+
+		"@昵称(ID) 表示 @ 了该用户，昵称可能变化，以括号里的 ID 为准；括号里是机器人的 ID 就是 @ 了你。"+
 		"reply_id 表示该消息引用了哪条 message_id；出现 reply_hint 表示它引用的消息不在本次聊天记录里（是更早的消息）。"+
 		requirement,
 		identity)

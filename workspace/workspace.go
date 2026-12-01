@@ -383,6 +383,9 @@ func (m *Manager) load(id, platform, accountKind, account string) (*Workspace, e
 		ws.Router.SetRepliedLookup(st.RepliedMessages)
 		// 聊天记录里的 openid 换成 members.id 短号：省 token，也免得 32 位长串分散模型注意力。
 		ws.Router.SetMemberShortIDs(st.LookupMemberShortIDs)
+		// 机器人身份行也要用同一个短号：普通群消息的 self 是哨兵，用学到的 openid 兜底。
+		// 读的是 Workspace 内存缓存，不查库。
+		ws.Router.SetSelfUserID(ws.SelfUserID)
 		ws.Router.SetSendLedger(sendLedger{scope: st})
 	}
 
@@ -607,6 +610,14 @@ func (w *Workspace) setName(name string) {
 
 // Nickname 返回当前生效的昵称（与 Name 相同，保留给既有调用方）。
 func (w *Workspace) Nickname() string { return w.Name() }
+
+// SelfUserID 返回缓存里机器人自身的 openid；没学到过时为空。
+// 启动恢复与 LearnIdentity 维护这份缓存，调用方不需要再查库。
+func (w *Workspace) SelfUserID() string {
+	w.identityMu.RLock()
+	defer w.identityMu.RUnlock()
+	return w.selfUserID
+}
 
 // LearnIdentity 记住这个账号的机器人 openid。
 //
