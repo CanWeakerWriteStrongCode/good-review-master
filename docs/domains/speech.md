@@ -190,8 +190,8 @@ sequenceDiagram
 
 ## 排版与发送
 
-- 回复足够长才排版：`reply_rewrite_min_runes`（默认 60）以下直接发原文，省一次模型调用。
-- 排版上限 `reply_max_sentences`（默认 2）。
+- 回复足够长才排版：`reply_rewrite_min_runes`（默认 150）以下直接发原文，省一次模型调用。
+- 排版上限 `reply_max_sentences`（默认 3）。
 - 分句发送：`reply_send_interval_ms > 0` 才拆，QQ 官方对同一条触发消息的被动回复最多 5 次，超过 5 句的余下部分合并进第 5 条；配 0 就合成一条发。
 
 ## 失败怎么办

@@ -141,8 +141,8 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `llm.cache_miss_cost`       | 缓存未命中单价（相对值）                    | `1.0`                      |
 | `llm.max_context_tokens`    | 单次发送大模型的上下文 token 上限（超限强制重置）    | `50000`                    |
 | `llm.image_max`             | 单次回复最多实际查看的图片张数（0=关闭看图）        | `3`                        |
-| `llm.reply_max_sentences`   | 最终回复的句数上限（出稿后再排版一次，最多几句；0=关闭排版） | `2`                        |
-| `llm.reply_rewrite_min_runes` | 原稿不足这么多字就不排版（直接发原文）；0=不设下限 | `60`                      |
+| `llm.reply_max_sentences`   | 最终回复的句数上限（出稿后再排版一次，最多几句；0=关闭排版） | `3`                        |
+| `llm.reply_rewrite_min_runes` | 原稿不足这么多字就不排版（直接发原文）；0=不设下限 | `150`                     |
 | `llm.image_note_max_side`   | 入库描述用的降采样长边（像素）；0=关闭入库描述 | `640`                      |
 | `llm.image_note_max_pixels` | 入库描述图的总像素上限；0=不限制 | `400000`                   |
 | `llm.image_note_timeout_sec` | 单张图描述超时（秒）；0=用 `runtime.llm_timeout_sec` | `15`                       |

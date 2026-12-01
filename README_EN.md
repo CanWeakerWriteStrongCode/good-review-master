@@ -141,8 +141,8 @@ Drop the exe in an empty directory and run it. On first launch, if `config.yaml`
 | `llm.cache_miss_cost` | Cache miss cost (relative) | `1.0` |
 | `llm.max_context_tokens` | Max context tokens per LLM request (force reset if exceeded) | `50000` |
 | `llm.image_max` | Max images actually viewed per reply (0 = disabled) | `3` |
-| `llm.reply_max_sentences` | Max sentences per final reply (one extra formatting call after drafting; 0 = disabled) | `2` |
-| `llm.reply_rewrite_min_runes` | Drafts shorter than this many characters skip formatting (0 = no minimum) | `60` |
+| `llm.reply_max_sentences` | Max sentences per final reply (one extra formatting call after drafting; 0 = disabled) | `3` |
+| `llm.reply_rewrite_min_runes` | Drafts shorter than this many characters skip formatting (0 = no minimum) | `150` |
 | `llm.image_note_max_side` | Long side of the downscaled image used for the ingest description (0 = disable ingest descriptions) | `640` |
 | `llm.image_note_max_pixels` | Max total pixels for the description image (0 = unlimited) | `400000` |
 | `llm.image_note_timeout_sec` | Per-image description timeout (0 = use `runtime.llm_timeout_sec`) | `15` |

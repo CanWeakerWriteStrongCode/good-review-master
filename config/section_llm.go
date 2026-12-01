@@ -70,12 +70,12 @@ const (
 	defaultBreakerCooldownSec = 30
 
 	// defaultReplyMaxSentences 最终回复的句数上限缺省值：
-	// 模型出稿后再排一次版，最多 2 句短句（同时不超过 QQ 被动回复的 5 条上限）。0 = 关闭。
-	defaultReplyMaxSentences = 2
+	// 模型出稿后再排一次版，最多 3 句短句（同时不超过 QQ 被动回复的 5 条上限）。0 = 关闭。
+	defaultReplyMaxSentences = 3
 
 	// defaultReplyRewriteMinRunes 短于这个字数就不排版：短回复本来就没多少可拆的，
 	// 多一次模型调用只会拖慢发送。0 = 不设下限。
-	defaultReplyRewriteMinRunes = 60
+	defaultReplyRewriteMinRunes = 150
 
 	// 入库图片描述缺省：长边 640、总像素 ≤ 40 万（约 ≤500 视觉 token），
 	// 单张 15 秒超时、失败重试 2 次、单条消息内并发 3 张。

@@ -714,7 +714,7 @@ llm:
 	}
 }
 
-// TestReplyMaxSentences 最终回复的句数上限：缺省 2；显式 0 = 关闭排版；负数非法。
+// TestReplyMaxSentences 最终回复的句数上限：缺省 3；显式 0 = 关闭排版；负数非法。
 func TestReplyMaxSentences(t *testing.T) {
 	const minimal = `runtime:
   llm_timeout_sec: 20
@@ -726,8 +726,8 @@ llm:
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
 	}
-	if got := cfg.LLMConfig.ReplyMaxSentences; got != 2 {
-		t.Fatalf("缺省句数上限 = %d，期望 2", got)
+	if got := cfg.LLMConfig.ReplyMaxSentences; got != 3 {
+		t.Fatalf("缺省句数上限 = %d，期望 3", got)
 	}
 
 	cfg, err = loadWith(t, minimal+"  reply_max_sentences: 0\n", "")
@@ -743,7 +743,7 @@ llm:
 	}
 }
 
-// TestReplyRewriteMinRunes 排版字数下限：缺省 60；显式 0 = 不设下限；负数非法。
+// TestReplyRewriteMinRunes 排版字数下限：缺省 150；显式 0 = 不设下限；负数非法。
 func TestReplyRewriteMinRunes(t *testing.T) {
 	const minimal = `runtime:
   llm_timeout_sec: 20
@@ -755,8 +755,8 @@ llm:
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
 	}
-	if got := cfg.LLMConfig.ReplyRewriteMinRunes; got != 60 {
-		t.Fatalf("缺省字数下限 = %d，期望 60", got)
+	if got := cfg.LLMConfig.ReplyRewriteMinRunes; got != 150 {
+		t.Fatalf("缺省字数下限 = %d，期望 150", got)
 	}
 
 	cfg, err = loadWith(t, minimal+"  reply_rewrite_min_runes: 0\n", "")
