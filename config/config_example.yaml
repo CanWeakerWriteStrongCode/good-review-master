@@ -299,6 +299,16 @@ mcp:
     #   ↓
     # Windows 下 npx 是 .cmd 脚本，多数包要经 cmd /c 转发才能被进程直接拉起；uvx要直接写，不能用cmd
     # macOS / Linux 则直接 command: "npx"
+    
+    # 官方 MCP 参考实现的网页正文抓取：HTTP 直连 + Readability 提取 + Markdown 输出，
+    # 单页上限 5MB（流式读取、超限截断不报错），无需浏览器；超长正文可用 start_index 分段读完。
+    # uvx 是 .exe，直接写命令，不要经 cmd /c 转发；版本锁定避免上游升级带来行为变化。
+    - name: "mcp-fetch"
+      inject: true
+      transport: "stdio"
+      command: "uvx"
+      args: ["mcp-server-fetch@2026.11.27", "--ignore-robots-txt", "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"]
+
     - name: "open-websearch"   # 服务名（必填、全局唯一）：只用于日志和跨服务重名消歧
       # 是否把该服务的工具注入对话；不写默认 true，改成 false 则只连接不使用
       inject: true
@@ -311,3 +321,4 @@ mcp:
       env:
         MODE: "stdio"
         DEFAULT_SEARCH_ENGINE: "bing"
+        MCP_TOOL_FETCH_WEB_NAME: "<disabled>"
