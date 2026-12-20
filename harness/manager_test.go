@@ -260,8 +260,8 @@ func TestBuildRuntimePatch(t *testing.T) {
 	if err := yaml.Unmarshal(data, &docs); err != nil {
 		t.Fatalf("补丁 YAML 解析失败：%v\n%s", err, text)
 	}
-	if len(docs) != 2 {
-		t.Fatalf("补丁应有 2 项，实际 %d：%s", len(docs), text)
+	if len(docs) != 3 {
+		t.Fatalf("补丁应有 3 项，实际 %d：%s", len(docs), text)
 	}
 
 	insert, ok := docs[0]["insert"].([]any)
@@ -302,6 +302,23 @@ func TestBuildRuntimePatch(t *testing.T) {
 	if def["provider"] != RuntimeProviderID || def["model"] != "qwen3.8-27b" || def["reasoningEffort"] != "medium" {
 		t.Fatalf("默认模型配置不对：%v", def)
 	}
+
+	if docs[2]["id"] != "compaction-basic" || docs[2]["name"] != "@deepseek-ai/dsh-compaction-basic" {
+		t.Fatalf("第三项应覆写 compaction-basic：%v", docs[2])
+	}
+	compactCfg := docs[2]["config"].(map[string]any)
+	policies := compactCfg["modelPolicies"].([]any)
+	if len(policies) != 1 {
+		t.Fatalf("compaction modelPolicies 应有 1 项：%v", compactCfg)
+	}
+	policy := policies[0].(map[string]any)
+	if policy["provider"] != RuntimeProviderID || policy["model"] != "qwen3.8-27b" {
+		t.Fatalf("compaction 策略路由不对：%v", policy)
+	}
+	// W=32000 O=8000 B=4000 => pressureBudget=20000 > retain(3840)，阈值合法。
+	if policy["headroomTokens"] != 4000 || policy["maxTokens"] != 4000 {
+		t.Fatalf("compaction 策略应为 headroomTokens=4000 / maxTokens=4000：%v", policy)
+	}
 }
 
 func TestBuildRuntimePatchEmptyReasoningAndMissingFields(t *testing.T) {
@@ -325,6 +342,9 @@ func TestBuildRuntimePatchEmptyReasoningAndMissingFields(t *testing.T) {
 	}
 	if _, exists := modelCfg["maxTokens"]; exists {
 		t.Fatalf("contextWindow<=0 时不应写入 maxTokens：%v", modelCfg)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("contextWindow<=0 时不应追加 compaction 策略，实际 %d 项：%v", len(docs), docs)
 	}
 	if _, err := BuildRuntimePatch("", "m1", "medium", 32000); err == nil {
 		t.Fatal("api_base 为空应报错")

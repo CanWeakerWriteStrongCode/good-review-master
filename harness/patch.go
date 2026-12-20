@@ -51,6 +51,66 @@ type agentDefaultModelConfig struct {
 	ReasoningEffort string `yaml:"reasoningEffort,omitempty"`
 }
 
+type compactionModelPolicy struct {
+	Provider       string `yaml:"provider"`
+	Model          string `yaml:"model"`
+	HeadroomTokens int    `yaml:"headroomTokens"`
+	MaxTokens      int    `yaml:"maxTokens"`
+}
+
+type compactionBasicConfig struct {
+	ModelPolicies []compactionModelPolicy `yaml:"modelPolicies,omitempty"`
+}
+
+// defaultCompactionHeadroomTokens 是 dsh-compaction-basic 的默认压力余量。
+// 小窗口模型必须按窗口缩小，否则 W - maxTokens - headroom <= 0 会直接跳过自动压缩。
+const defaultCompactionHeadroomTokens = 65536
+
+// buildCompactionPolicy 为项目路由生成 dsh-compaction-basic 的单模型策略：
+// 32K 窗口 / 8K 输出预留时，headroom = 4000，触发阈值
+// min(32000*0.8, 32000-8000-4000) = 20000 tokens，保留最近 16% 原文（3840 tokens）。
+// 摘要请求的 maxTokens 跟随 headroom，避免摘要本身命中默认 65536 的输出上限。
+func buildCompactionPolicy(providerID, modelName string, contextWindow, outputTokens int) *compactionModelPolicy {
+	if contextWindow <= 0 || outputTokens <= 0 {
+		return nil
+	}
+	messageBudget := contextWindow - outputTokens
+	if messageBudget <= 0 {
+		return nil
+	}
+	headroom := contextWindow / 8
+	if headroom > defaultCompactionHeadroomTokens {
+		headroom = defaultCompactionHeadroomTokens
+	}
+	if headroom < 1024 {
+		headroom = 1024
+	}
+	retainTokens := messageBudget * 16 / 100
+	if messageBudget-headroom <= retainTokens {
+		headroom = messageBudget - retainTokens - 1
+	}
+	if headroom < 0 {
+		headroom = 0
+	}
+	threshold := contextWindow * 8 / 10
+	if pressureBudget := messageBudget - headroom; pressureBudget < threshold {
+		threshold = pressureBudget
+	}
+	if threshold <= retainTokens {
+		return nil
+	}
+	summaryMaxTokens := headroom
+	if summaryMaxTokens < 1024 {
+		summaryMaxTokens = 1024
+	}
+	return &compactionModelPolicy{
+		Provider:       providerID,
+		Model:          modelName,
+		HeadroomTokens: headroom,
+		MaxTokens:      summaryMaxTokens,
+	}
+}
+
 // BuildRuntimePatch 生成传给 dsh 的 --patch overlay，把项目配置的 LLM 网关/模型/思考档位/
 // 上下文窗口注入 harness，且不覆盖用户 profile 里已有的其他模型路由：
 //   - 用 @deepseek-ai/dsh-llm-pi-ai/provider 插入一条 good-review 路由（OpenAI 兼容端点）；
@@ -58,6 +118,8 @@ type agentDefaultModelConfig struct {
 //     dsh 对未声明的模型默认按 1,000,000 窗口 / 128,000 输出处理，本地 32K 模型会不触发压缩、
 //     还可能发出超过窗口的 max_completion_tokens；
 //   - 用 id 覆写 agent-default-model，让新建会话默认使用该路由与项目模型；
+//   - 覆写 compaction-basic 的 modelPolicies：DSH 默认 headroomTokens=65536，小窗口
+//     （如 32K）下压力预算为负会被跳过、永不自动压缩，这里按模型窗口注入合法策略；
 //   - 真正的 API key 只通过环境变量 GOOD_REVIEW_API_KEY 传入，不写进补丁文件。
 func BuildRuntimePatch(apiBase, modelName, reasoningEffort string, contextWindow int) ([]byte, error) {
 	apiBase = strings.TrimSpace(apiBase)
@@ -118,6 +180,15 @@ func BuildRuntimePatch(apiBase, modelName, reasoningEffort string, contextWindow
 			Name:   "@deepseek-ai/dsh-agent-default-model",
 			Config: defaultModel,
 		},
+	}
+	if policy := buildCompactionPolicy(RuntimeProviderID, modelName, contextWindow, model.MaxTokens); policy != nil {
+		doc = append(doc, runtimePatchDoc{
+			ID:   "compaction-basic",
+			Name: "@deepseek-ai/dsh-compaction-basic",
+			Config: compactionBasicConfig{
+				ModelPolicies: []compactionModelPolicy{*policy},
+			},
+		})
 	}
 	body, err := yaml.Marshal(doc)
 	if err != nil {

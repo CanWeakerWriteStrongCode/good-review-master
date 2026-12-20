@@ -25,9 +25,10 @@ type llmSection struct {
 
 	MaxContextTokens int `yaml:"max_context_tokens"`
 	// ContextWindow 模型本身的上下文窗口（token 总数，含输入+输出），同步给 harness 的模型配置
-	// （runtime.patch.yml 里的 contextWindow，maxTokens 取其 1/4）；与本程序自己的
-	// max_context_tokens（发送护栏）不是一回事：本地 llama-server 总上下文 32000 时填 32000，
-	// 云端模型按实际窗口填（如 64K/128K）。
+	// （runtime.patch.yml 里的 contextWindow，maxTokens 取其 1/4，compaction-basic 的
+	// headroomTokens 取窗口的 1/8）；与本程序自己的 max_context_tokens（发送护栏）不是一回事：
+	// 本地 llama-server 按单槽 `-c` 容量填（当前 -c 48000 未开 -np 时填 48000；
+	// 若开 -np N 则按单槽 总窗口/N 填），云端模型按实际窗口填（如 64K/128K）。
 	ContextWindow  int      `yaml:"context_window"`
 	ImageMax       int      `yaml:"image_max"`
 	ImageLocalDirs []string `yaml:"image_local_dirs"`
@@ -71,10 +72,11 @@ const (
 	// 12000 按本地 llama-server `-np 4` 起、总上下文 32000 被 4 个槽平分
 	// （每槽 8192 真实 token）估算，并留 1.6 倍高估余量；云端大上下文模型可调高。
 
-	// defaultContextWindow 模型上下文窗口缺省：本地 llama-server 总上下文 32000。
+	// defaultContextWindow 模型上下文窗口缺省：本地 llama-server 单槽 `-c 48000`。
 	// 同步给 DSH harness 时作为模型的 contextWindow（缺省 DSH 会按 1,000,000 处理，
-	// 导致本地 32K 模型不触发压缩、把请求撑爆）；云端大窗口模型请在 config.yaml 调高。
-	defaultContextWindow = 32000
+	// 导致本地 48K 模型不触发压缩、把请求撑爆）；云端大窗口模型或改了 `-c`/`-np`
+	// 请在 config.yaml 按单槽实际容量调整。
+	defaultContextWindow = 48000
 
 	// defaultReasoningEffort 主回复的缺省 thinking 档位。
 	// 取 medium：high/xhigh 的思考 token 开销明显更大，日常群聊收益有限；
