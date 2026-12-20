@@ -173,6 +173,7 @@ type LLMConf struct {
 	CacheHitCost     float64  // 缓存命中单价（相对值）
 	CacheMissCost    float64  // 缓存未命中单价（相对值）
 	MaxContextTokens int      // 单次发送大模型的上下文 token 上限（护栏，超限强制重置）
+	ContextWindow    int      // 模型本身的上下文窗口（token 总数，含输入+输出；同步给 DSH harness）
 	ImageMax         int      // agent「看图」：单次回复最多实际查看(下载回传)的图片张数；>0 启用，0=关（纯文本）
 	ImageLocalDirs   []string // view_image 允许读取的本地图片目录（QQ 官方图片是 AstrBot 本地临时文件）
 	Temperature      float64

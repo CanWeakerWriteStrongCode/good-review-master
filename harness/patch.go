@@ -40,6 +40,8 @@ type piAIProviderConfig struct {
 type piAIModel struct {
 	ID               string         `yaml:"id"`
 	Input            []string       `yaml:"input"`
+	ContextWindow    int            `yaml:"contextWindow,omitempty"`
+	MaxTokens        int            `yaml:"maxTokens,omitempty"`
 	ReasoningEfforts map[string]any `yaml:"reasoningEfforts"`
 }
 
@@ -49,12 +51,15 @@ type agentDefaultModelConfig struct {
 	ReasoningEffort string `yaml:"reasoningEffort,omitempty"`
 }
 
-// BuildRuntimePatch 生成传给 dsh 的 --patch overlay，把项目配置的 LLM 网关/模型/思考档位
-// 注入 harness，且不覆盖用户 profile 里已有的其他模型路由：
+// BuildRuntimePatch 生成传给 dsh 的 --patch overlay，把项目配置的 LLM 网关/模型/思考档位/
+// 上下文窗口注入 harness，且不覆盖用户 profile 里已有的其他模型路由：
 //   - 用 @deepseek-ai/dsh-llm-pi-ai/provider 插入一条 good-review 路由（OpenAI 兼容端点）；
+//   - 模型条目带上 contextWindow（来自 llm.context_window）与 maxTokens（窗口的 1/4）：
+//     dsh 对未声明的模型默认按 1,000,000 窗口 / 128,000 输出处理，本地 32K 模型会不触发压缩、
+//     还可能发出超过窗口的 max_completion_tokens；
 //   - 用 id 覆写 agent-default-model，让新建会话默认使用该路由与项目模型；
 //   - 真正的 API key 只通过环境变量 GOOD_REVIEW_API_KEY 传入，不写进补丁文件。
-func BuildRuntimePatch(apiBase, modelName, reasoningEffort string) ([]byte, error) {
+func BuildRuntimePatch(apiBase, modelName, reasoningEffort string, contextWindow int) ([]byte, error) {
 	apiBase = strings.TrimSpace(apiBase)
 	modelName = strings.TrimSpace(modelName)
 	reasoningEffort = strings.TrimSpace(reasoningEffort)
@@ -75,17 +80,26 @@ func BuildRuntimePatch(apiBase, modelName, reasoningEffort string) ([]byte, erro
 		}
 	}
 
+	model := piAIModel{
+		ID:               modelName,
+		Input:            []string{"text", "image"},
+		ReasoningEfforts: efforts,
+	}
+	if contextWindow > 0 {
+		model.ContextWindow = contextWindow
+		model.MaxTokens = contextWindow / 4
+		if model.MaxTokens < 1024 {
+			model.MaxTokens = 1024
+		}
+	}
+
 	provider := piAIProviderConfig{
 		Provider:    RuntimeProviderID,
 		DisplayName: RuntimeProviderName,
 		APIKeyEnv:   RuntimeAPIKeyEnv,
 		API:         "openai-completions",
 		BaseURL:     apiBase,
-		Models: []piAIModel{{
-			ID:               modelName,
-			Input:            []string{"text", "image"},
-			ReasoningEfforts: efforts,
-		}},
+		Models:      []piAIModel{model},
 	}
 	defaultModel := agentDefaultModelConfig{
 		Provider:        RuntimeProviderID,
@@ -109,7 +123,7 @@ func BuildRuntimePatch(apiBase, modelName, reasoningEffort string) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	header := "# 由 good-review 启动时自动生成：把项目 LLM 网关/模型与默认选择注入 harness。\n" +
+	header := "# 由 good-review 启动时自动生成：把项目 LLM 网关/模型、上下文窗口与默认选择注入 harness。\n" +
 		"# API key 通过环境变量 " + RuntimeAPIKeyEnv + " 传入，不在本文件里。\n"
 	return append([]byte(header), body...), nil
 }

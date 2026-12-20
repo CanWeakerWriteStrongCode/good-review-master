@@ -1,4 +1,4 @@
-// Package knowledge 实现内嵌 MCP 的项目知识工具后端：按 scope 限定项目，
+// Package knowledge 实现内嵌 MCP 的项目知识工具后端：按 scope 句柄限定项目，
 // 查询 state.db 的 message_files 并读取内容寻址文件库（files.root/objects/...）。
 package knowledge
 
@@ -36,103 +36,131 @@ func New(store *state.Store, cfg config.Snapshot) *Service {
 	return &Service{store: store, cfg: cfg}
 }
 
-// ResolveProject 校验 scope 里的范围与调用方身份并解析出唯一 project_id：
-//   - workspace_id + group_id 必须映射到活跃项目，且等于传入的 project_id；
-//   - 子代理（task_id + subagent_id）：任务必须存在、属于该群/项目，且 tasks.external_id
-//     必须等于 subagent_id（子代理身份由派发时分配并写入数据库，不能冒用别的任务或群）；
-//   - 根会话（root_session_id）：必须等于 group_settings.harness_session_id（该群当前绑定的窗口）。
+// Resolved 一次调用解析出的项目范围。
+type Resolved struct {
+	ProjectID   string
+	WorkspaceID string
+	GroupID     string
+}
+
+// Resolve 按模型侧短号 scope 解析调用方身份并对照数据库校验（计划 5.8）：
+//   - 子代理：scope = t<tasks.id>（任务号）→ 任务必须存在、所在群仍映射到同一活跃项目；
+//   - 根会话：scope = r<group_settings.id>（根会话号）→ 已绑定 harness_session_id、群仍映射到活跃项目；
 //
-// 任何一项在数据库里对不上都拒绝，确保子代理只能查自己项目的内容。
-func (s *Service) ResolveProject(scope mcpserver.KnowledgeScope) (string, error) {
+// 短号无效、已解绑或映射失效一律拒绝。模型不能传 project_id / group_id / task_id 等范围参数，
+// 项目范围完全由 scope 对应的数据库记录决定。
+func (s *Service) Resolve(scope mcpserver.KnowledgeScope) (Resolved, error) {
 	if s == nil || s.store == nil {
-		return "", errors.New("项目知识服务未初始化")
+		return Resolved{}, errors.New("项目知识服务未初始化")
 	}
-	ws := strings.TrimSpace(scope.WorkspaceID)
-	group := strings.TrimSpace(scope.GroupID)
-	projectID := strings.TrimSpace(scope.ProjectID)
-	taskID := strings.TrimSpace(scope.TaskID)
-	subagentID := strings.TrimSpace(scope.SubagentID)
-	rootSessionID := strings.TrimSpace(scope.RootSessionID)
-	if ws == "" || group == "" || projectID == "" {
-		return "", errors.New("缺少范围：workspace_id、group_id、project_id 均为必填")
+	handle := strings.TrimSpace(scope.Scope)
+	if handle == "" {
+		return Resolved{}, errors.New("缺少身份：scope 必填")
 	}
-	pg, ok, err := s.store.ProjectOfGroup(ws, group)
+	switch {
+	case state.HasRefPrefix(handle, state.RefTask):
+		task, ok, err := s.store.ResolveTaskRef(handle)
+		if err != nil {
+			return Resolved{}, err
+		}
+		if !ok {
+			return Resolved{}, fmt.Errorf("scope 无效：任务 %s 不存在", handle)
+		}
+		pg, mapped, err := s.store.ProjectOfGroup(task.WorkspaceID, task.GroupID)
+		if err != nil {
+			return Resolved{}, err
+		}
+		if !mapped || pg.ProjectID != task.ProjectID {
+			return Resolved{}, fmt.Errorf("任务 %s 所在群未映射到对应活跃项目", state.TaskRef(task))
+		}
+		return Resolved{ProjectID: task.ProjectID, WorkspaceID: task.WorkspaceID, GroupID: task.GroupID}, nil
+	case state.HasRefPrefix(handle, state.RefRoot):
+		id, ok := state.ParseRef(handle, state.RefRoot)
+		if !ok {
+			return Resolved{}, fmt.Errorf("scope 无效：%s（应为根会话号 r<id> 或任务号 t<id>）", handle)
+		}
+		gs, ok, err := s.store.GroupSettingsByID(id)
+		if err != nil {
+			return Resolved{}, err
+		}
+		if !ok {
+			return Resolved{}, fmt.Errorf("scope 无效：根会话 %s 不存在", handle)
+		}
+		if strings.TrimSpace(gs.HarnessSessionID) == "" {
+			return Resolved{}, errors.New("scope 校验失败：根会话尚未绑定")
+		}
+		pg, mapped, err := s.store.ProjectOfGroup(gs.WorkspaceID, gs.GroupID)
+		if err != nil {
+			return Resolved{}, err
+		}
+		if !mapped {
+			return Resolved{}, fmt.Errorf("群 %s/%s 未映射到活跃项目", gs.WorkspaceID, gs.GroupID)
+		}
+		return Resolved{ProjectID: pg.ProjectID, WorkspaceID: gs.WorkspaceID, GroupID: gs.GroupID}, nil
+	default:
+		return Resolved{}, fmt.Errorf("scope 无效：%s（应为根会话号 r<id> 或任务号 t<id>）", handle)
+	}
+}
+
+// resolveGroupFilter 把模型传的群短号（g12）解析为平台 group_id，并校验属于当前项目。
+func (s *Service) resolveGroupFilter(resolved Resolved, group string) (string, error) {
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return "", nil
+	}
+	ws, gid, ok, err := s.store.GroupByRef(group)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
-		return "", fmt.Errorf("群 %s/%s 未映射到活跃项目", ws, group)
+		return "", fmt.Errorf("群参数无效：%s（应传群短号，如 g12）", group)
 	}
-	if pg.ProjectID != projectID {
-		return "", fmt.Errorf("project_id 校验失败：群 %s/%s 当前映射的是另一个项目", ws, group)
-	}
-	if taskID != "" || subagentID != "" {
-		if taskID == "" || subagentID == "" {
-			return "", errors.New("子代理查询必须同时传 task_id 与 subagent_id")
-		}
-		task, ok, err := s.store.GetTask(taskID)
-		if err != nil {
-			return "", err
-		}
-		if !ok {
-			return "", fmt.Errorf("任务 %s 不存在", taskID)
-		}
-		if strings.TrimSpace(task.ExternalID) == "" || task.ExternalID != subagentID {
-			return "", fmt.Errorf("subagent_id 校验失败：与任务 %s 记录的子代理身份不一致", taskID)
-		}
-		if task.WorkspaceID != ws || task.GroupID != group {
-			return "", fmt.Errorf("任务 %s 不属于该群（%s/%s）", taskID, ws, group)
-		}
-		if task.ProjectID != projectID {
-			return "", fmt.Errorf("任务 %s 不属于该项目", taskID)
-		}
-		return projectID, nil
-	}
-	if rootSessionID == "" {
-		return "", errors.New("缺少身份：子代理传 task_id + subagent_id；根会话传 root_session_id")
-	}
-	gs, ok, err := s.store.GroupSettingsOf(ws, group)
+	pg, mapped, err := s.store.ProjectOfGroup(ws, gid)
 	if err != nil {
 		return "", err
 	}
-	if !ok || strings.TrimSpace(gs.HarnessSessionID) == "" || gs.HarnessSessionID != rootSessionID {
-		return "", fmt.Errorf("root_session_id 校验失败：不是群 %s/%s 当前绑定的根会话", ws, group)
+	if !mapped || pg.ProjectID != resolved.ProjectID {
+		return "", errors.New("群不属于当前项目")
 	}
-	return projectID, nil
+	return gid, nil
 }
 
 func (s *Service) ListFiles(_ context.Context, scope mcpserver.KnowledgeScope, group string, limit int) ([]mcpserver.ProjectFileInfo, error) {
-	projectID, err := s.ResolveProject(scope)
+	resolved, err := s.Resolve(scope)
+	if err != nil {
+		return nil, err
+	}
+	platformGroup, err := s.resolveGroupFilter(resolved, group)
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > 200 {
 		limit = defaultListLimit
 	}
-	rows, err := s.store.ListProjectFiles(projectID, strings.TrimSpace(group), limit)
+	rows, err := s.store.ListProjectFiles(resolved.ProjectID, platformGroup, limit)
 	if err != nil {
 		return nil, err
 	}
-	return toInfos(rows), nil
+	return s.toInfos(rows), nil
 }
 
 func (s *Service) SearchFiles(_ context.Context, scope mcpserver.KnowledgeScope, query string, limit int) ([]mcpserver.ProjectFileInfo, error) {
-	projectID, err := s.ResolveProject(scope)
+	resolved, err := s.Resolve(scope)
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > 200 {
 		limit = defaultSearchLim
 	}
-	rows, err := s.store.SearchProjectFiles(projectID, query, limit)
+	rows, err := s.store.SearchProjectFiles(resolved.ProjectID, query, limit)
 	if err != nil {
 		return nil, err
 	}
-	return toInfos(rows), nil
+	return s.toInfos(rows), nil
 }
 
 func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fileID, mode string, maxChars int) (mcpserver.ProjectFileContent, error) {
-	projectID, err := s.ResolveProject(scope)
+	resolved, err := s.Resolve(scope)
 	if err != nil {
 		return mcpserver.ProjectFileContent{}, err
 	}
@@ -144,7 +172,7 @@ func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fi
 		return mcpserver.ProjectFileContent{}, fmt.Errorf("文件 %s 不存在", fileID)
 	}
 	// 文件必须属于该项目映射的某个群。
-	groups, err := s.store.ListProjectGroups(projectID)
+	groups, err := s.store.ListProjectGroups(resolved.ProjectID)
 	if err != nil {
 		return mcpserver.ProjectFileContent{}, err
 	}
@@ -158,7 +186,7 @@ func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fi
 	if !belongs {
 		return mcpserver.ProjectFileContent{}, errors.New("文件不属于当前项目")
 	}
-	result := mcpserver.ProjectFileContent{ProjectFileInfo: toInfo(row), Mode: mode}
+	result := mcpserver.ProjectFileContent{ProjectFileInfo: s.toInfo(row), Mode: mode}
 	if strings.TrimSpace(mode) == "" {
 		mode = "text"
 		result.Mode = mode
@@ -170,11 +198,11 @@ func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fi
 		return mcpserver.ProjectFileContent{}, fmt.Errorf("文件尚未下载到本地（状态 %s）", row.Status)
 	}
 	root := s.filesRoot()
-	resolved, err := securePathWithin(root, row.LocalPath)
+	resolvedPath, err := securePathWithin(root, row.LocalPath)
 	if err != nil {
 		return mcpserver.ProjectFileContent{}, err
 	}
-	info, err := os.Stat(resolved)
+	info, err := os.Stat(resolvedPath)
 	if err != nil {
 		return mcpserver.ProjectFileContent{}, fmt.Errorf("读取本地副本失败：%w", err)
 	}
@@ -184,7 +212,7 @@ func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fi
 	if info.Size() > maxReadFileBytes {
 		return mcpserver.ProjectFileContent{}, fmt.Errorf("文件超过 %dMB，请用 meta 模式查看路径", maxReadFileBytes>>20)
 	}
-	data, err := os.ReadFile(resolved)
+	data, err := os.ReadFile(resolvedPath)
 	if err != nil {
 		return mcpserver.ProjectFileContent{}, fmt.Errorf("读取本地副本失败：%w", err)
 	}
@@ -254,19 +282,26 @@ func truncateRunes(text string, max int) (string, bool) {
 	return string(runes[:max]), true
 }
 
-func toInfo(row state.MessageFile) mcpserver.ProjectFileInfo {
+// toInfo 模型视图裁剪：只给短引用与必要字段，不下发 workspace_id / group_id /
+// 平台 message_id / sender_id / sha256 等内部长字段（计划 5.8）。
+func (s *Service) toInfo(row state.MessageFile) mcpserver.ProjectFileInfo {
 	return mcpserver.ProjectFileInfo{
-		FileID: row.FileID(), FileName: row.FileName, Mime: row.Mime, Size: row.Size,
-		SHA256: row.SHA256, Workspace: row.WorkspaceID, GroupID: row.GroupID,
-		MessageID: row.MessageID, SenderID: row.SenderID, SenderName: row.SenderName,
-		TS: row.TS, Status: row.Status, LocalPath: row.LocalPath,
+		FileID:     row.FileID(),
+		FileName:   row.FileName,
+		Mime:       row.Mime,
+		Size:       row.Size,
+		SenderName: row.SenderName,
+		TS:         row.TS,
+		Status:     row.Status,
+		LocalPath:  row.LocalPath,
+		MsgRef:     s.store.MessageRef(row.WorkspaceID, row.GroupID, row.MessageID),
 	}
 }
 
-func toInfos(rows []state.MessageFile) []mcpserver.ProjectFileInfo {
+func (s *Service) toInfos(rows []state.MessageFile) []mcpserver.ProjectFileInfo {
 	out := make([]mcpserver.ProjectFileInfo, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, toInfo(row))
+		out = append(out, s.toInfo(row))
 	}
 	return out
 }

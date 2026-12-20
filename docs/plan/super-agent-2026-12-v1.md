@@ -16,11 +16,12 @@
 >   - Go：`web/server/harness_internal.go`（`/internal/qq/{health,sessions,session,settings,send}`、`/internal/tasks/{sync,event,get,list}`，Bearer `harness_token`）、`app/harness_bridge.go`（群任务指令投递插件，派活/任务开关/项目映射门控）、`speech/task_bridge.go`（5 条任务指令注册）；启动 harness 时 Go 内嵌 MCP 固定在 `harness.mcp_listen_addr`（默认 `127.0.0.1:19100/mcp`）并提供 `knowledge` 项目文件工具。
 >   - 插件：`plugins/superagent`（dsh bundle）；每个 `(workspace_id, group_id)` 一个长期根 Session（`qq-<uuid>`）并回写 `group_settings.harness_session_id`，标题「机器人名 @ 群名」；DSH 侧边栏按项目分组：每个项目对应 `<GOOD_REVIEW_SESSION_CWD>/projects/<project_id>` 工作区，工作区标题取项目名（项目改名时自动同步），根会话与派出的子代理会话都挂到该项目 Workspace 下（未关联项目的群按「机器人 @ 群」单独兜底）；自动挂载 web profile 默认 agent preset（实测记录 `agentPreset=standard`）；工具 `send_group_message` / `dispatch_task` / `update_task` / `list_tasks` / `get_task` / `revise_task` / `approve_task` / `cancel_task`；任务工具强制校验所属群防跨群越权；`doc_name` 逐字符匹配；`dispatch_allowed` 派活守卫；HTTP 回环入口校验 `harness_token`。
 >   - 启动：`start_harness.bat` → `scripts/start_harness.ps1`：同步 `secret.yaml` 的 `llm_api_key`（`XCX1_API_KEY` / `DEEPSEEK_API_KEY`）、`harness_token`、`mcp_builtin_token`，若 profile 未装插件则 `dsh plugin --profile web add <repo>/plugins/superagent` 后启动 web profile。
->   - 主程序自动拉起（`harness.enabled` + `harness.auto_start`，默认 true）：`harness` 包在 `App.Start` 后台执行——插件源码内嵌兜底（`plugins/embed.go`）→ 首次自动 `dsh plugin add` 进 profile → 生成 `data/harness/runtime.patch.yml`（`@deepseek-ai/dsh-llm-pi-ai/provider` 路由 `good-review` + 覆写 `agent-default-model`，同步项目 `llm.api_base/model_name/reasoning_effort`；API key 只走环境变量 `GOOD_REVIEW_API_KEY` 等）→ 注入 MCP URL/token、回调 token、会话目录、`GOOD_REVIEW_AGENT_PRESET`（默认 `minimal`）→ 注入 `DSH_PERMISSION_MODE`（`harness.sandbox_mode`，默认 `danger-full-access`：DSH 的 `workspace-write` 在 Windows 上要给工作区写 ACL 完整性标签，需要 `SeSecurityPrivilege`，未提权的主程序拉起 DSH 时 pwsh 等执行工具必报 `SANDBOX_PREPARATION_FAILED`；旧会话已持久化 `workspace-write` 时插件在恢复/续聊时用 `permissionPresets.setPreset` 切到配置的模式）→ 拉起 `npx --yes @deepseek-ai/dsh@latest --profile web --patch ... --no-open`；已有插件在线则直接复用；主程序退出时不关闭 harness（Windows 用 `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS`，Unix 用 `Setsid` 脱离父进程），下次启动继续复用同一实例。
+>   - 主程序自动拉起（`harness.enabled` + `harness.auto_start`，默认 true）：`harness` 包在 `App.Start` 后台执行——插件源码内嵌兜底（`plugins/embed.go`）→ 首次自动 `dsh plugin add` 进 profile → 生成 `data/harness/runtime.patch.yml`（`@deepseek-ai/dsh-llm-pi-ai/provider` 路由 `good-review` + 覆写 `agent-default-model`，同步项目 `llm.api_base/model_name/reasoning_effort` 与模型窗口（`llm.context_window` → 模型条目 `contextWindow`，`maxTokens` 自动取窗口的 1/4；不写时 DSH 按 1,000,000 窗口 / 128,000 输出处理，本地 32K 模型不会触发压缩且 `max_completion_tokens` 会超过窗口）；API key 只走环境变量 `GOOD_REVIEW_API_KEY` 等）→ 注入 MCP URL/token、回调 token、会话目录、`GOOD_REVIEW_AGENT_PRESET`（默认 `minimal`）→ 注入 `DSH_PERMISSION_MODE`（`harness.sandbox_mode`，默认 `danger-full-access`：DSH 的 `workspace-write` 在 Windows 上要给工作区写 ACL 完整性标签，需要 `SeSecurityPrivilege`，未提权的主程序拉起 DSH 时 pwsh 等执行工具必报 `SANDBOX_PREPARATION_FAILED`；旧会话已持久化 `workspace-write` 时插件在恢复/续聊时用 `permissionPresets.setPreset` 切到配置的模式）→ 拉起 `npx --yes @deepseek-ai/dsh@latest --profile web --patch ... --no-open`；已有插件在线则直接复用；主程序退出时不关闭 harness（Windows 用 `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS`，Unix 用 `Setsid` 脱离父进程），下次启动继续复用同一实例。
 >   - 启动时插件自动检测与更新：`plugins.FingerprintDir` 对插件目录所有文件计算 SHA-256 前 16 位作为内容指纹，主程序拉起 harness 时通过 `GOOD_REVIEW_PLUGIN_BUILD` 注入；插件 `/qq/health` 返回 `plugin`/`build`。主程序启动时先比对在线实例的 `plugin + build`：一致才复用；不一致（旧版/旧插件名/内容变更）则 `POST /qq/shutdown` 请求插件自行退出，失败时按 `plugin_url` 端口结束旧进程（Windows `netstat -ano` + `taskkill /T /F`，Unix `lsof` + `SIGKILL`），随后重新拉起（更名后的包名为 `dsh-good-review-superagent`，启动更新会自动卸载旧名 `dsh-superagent`/`dsh-qq-superagent`）。落盘侧 `ProfilePluginCurrent` 同时校验 profile 依赖、bundles 与 `node_modules/dsh-good-review-superagent` 内容指纹，不一致时自动 `dsh plugin remove` + `add` 重装；`scripts/start_harness.ps1` 同步计算同一指纹并注入。新增单测覆盖复用最新实例、旧实例自动停掉更新、profile 内容指纹变化检测、以及 pnpm link 生成的符号链接 / Windows junction 安装目录（`os.ReadDir`/`os.Stat` 跟随链接，避免因 `WalkDir` 不跟随链接而误判「插件目录为空」）。
 >   - MCP 项目知识校验（`mcpserver/knowledge.go` + `knowledge/service.go`）：调用 `list/search/read_project_file` 必须同时传 `workspace_id + group_id + project_id`，并二选一携带身份——子代理传 `task_id + subagent_id`（`dispatch_task` 预留 `childId` 后写入 `tasks.external_id` 并写进子代理提示词），根会话传 `root_session_id`（`group_settings.harness_session_id`）。Go 对照数据库校验：群到活跃项目映射一致、`project_id` 一致、任务存在且属于该群/项目、`subagent_id == tasks.external_id`（子代理）/ `root_session_id == group_settings.harness_session_id`（根会话），任一不符直接拒绝；`knowledge/service_test.go` 覆盖 11 种场景。
 >   - 实测：dsh `0.3.0-rc.4` 能加载插件（`/qq/health` 200）；主程序启动后约 8s 自动拉起并恢复会话映射；真实 `/qq/inbound` 创建根会话，`runtime.patch.yml` 生效（会话记录 `provider=good-review, model=qwen3.8-27b, reasoningEffort=medium`），`minimal` preset 下工具 18 个且模型调用正常完成；主程序退出后插件保持在线、端口不关闭，再次启动直接复用（`Manager.Stop` 仅保留作显式停止入口）。
 >   - `#项目查询` 与群回复（2026-12-20）：插件新增 `dispatch_query(question)` 启动一次性只读查询子代理（`tasks.kind=project_query`、`status=querying`，完成时由插件回写 `succeeded/failed` + `result_summary`），根会话收到完成通知后把报告 + 来源用 `send_group_message` 发群（带 `mention_user_id`/`reply_to`）；根会话每轮 `turn/end` 若没调过 `send_group_message`，插件自动把最后一段助手文本发回群兜底；super agent 提示词明确「不亲自跑执行工具，系统类问题派子代理」。
+> - [x] 模型侧短 ID 改造（2026-12-20，见 5.8）：`state/shortref.go` 短号解析/反查（`t/a/f/m/u/g/p/w/r` 前缀，兼容纯数字与旧业务键，跨群引用拒绝）；MCP 项目知识参数收敛为单 `scope`（根会话 `r<group_settings.id>`、子代理 `t<tasks.id>`，不新增数据库列、`schemaVersion` 保持 20）、返回字段裁剪（`file_id`/`sender_name`/`msg_id` 等，不下发平台长 ID）；`/internal/tasks/sync` 支持不带 `task_id` 幂等建行返回 `id`、带短号更新；`/internal/qq/settings|sessions` 返回 `root_id/workspace_ref/group_ref/project_ref`；`/internal/qq/send` 支持 `reply_to=m<id>`、`mention=u<id>` 解析；`app/harness_bridge.go` 入站载荷带 `requester_ref/msg_ref` 等短号；插件提示词与工具全部改用短号/`scope`，`dispatch_task`/`dispatch_query` 改为先在 Go 建任务拿短号再起子代理，`send_group_message` 的 `reply_to`/`mention` 默认取本轮上下文，`list_tasks`/`get_task` 返回精简投影。测试：`state/shortref_test.go`、`knowledge/service_test.go`（scope 解析与裁剪/群过滤）、`web/server/harness_internal_test.go`（先建任务幂等、短号更新/404、m/u 短号发群与跨群拒绝、settings 短引用）。
 > - [ ] 阶段 B/C/D 未开始（待补：产物上传与飞书 DocPublisher、任务事件对账/重启恢复、`#项目查询` 子代理工具可见性收紧（`dispatch_query` 已按计划实现并回写 `kind=project_query` 任务，只读目前为提示词约束）、`#帮助` 文案更新、super agent 专属 system prompt / 精简 preset）
 >
 > 存储切换（2026-12-19）：数据库从 SQLite（`state.db`）整体迁到本机 PostgreSQL。
@@ -265,8 +266,8 @@ super agent 与子代理都不直接读 Go 的数据库，而是通过插件注�
 
 1. **HTTP 入口** `POST /qq/inbound`：收 Go 投递的任务指令；按 `(workspace_id, group_id)` 查/建/恢复根会话；把请求连同本轮元数据（发起人、权限、任务号/引用消息）投进根会话。
 2. **根会话装配**：`setup(agentCtx)` 注册任务型 system prompt（项目、群、规则、工具说明、当前任务摘要）与工具集；`complete: true` 系统提示段 + `includeRuntimeContext: false`；按群/项目隔离。
-3. **super agent 工具**：
-   - `send_group_message(text, reply_to?, mention?, artifact_ids?)`：调 Go `/qq/send`；只允许根会话调用、只能发本群；`artifact_ids` 只允许引用本项目已登记且 `publish_status = published` 的 `task_artifacts`，Go 解析 `cloud_url` 后作为链接发送，不接受模型自造的任意外链。
+3. **super agent 工具**（下列 `task_id` / `artifact_ids` / `scope` 均为模型侧短引用，见 5.8；长 ID 只走插件 ↔ Go 内部契约）：
+   - `send_group_message(text, reply_to?, mention?, artifact_ids?)`：调 Go `/qq/send`；只允许根会话调用、只能发本群；`reply_to` / `mention` 省略时默认取本轮原消息与发起人；`artifact_ids` 为 `task_artifacts.id` 短号，只允许引用本项目已登记且 `publish_status = published` 的 `task_artifacts`，Go 解析 `cloud_url` 后作为链接发送，不接受模型自造的任意外链。
    - `dispatch_task(title, brief)`：校验派活权限 → `ctx.subagents.startActivation()` 启动子代理（计划模式、项目只读工具、任务上下文 `task_id/project_id`）→ 写 Go `tasks`（`kind = task`、`planning`）。
    - `dispatch_query(question)`：校验问题非空、群已开启任务且映射项目（只读查询默认映射内群成员可发）→ 写 Go `tasks`（`kind = project_query`、`status = querying`、`brief = question`、`doc_name = ''`）→ `ctx.subagents.startActivation()` 启动一次性只读查询子代理（只有项目只读工具，无工作/发群/产物工具）→ 记 `task_events` 的 `query_created`。
    - `revise_task(task_id, doc_name, feedback)`：校验权限与状态（`plan_review`），并**再次校验 `doc_name` 与本任务 `tasks.doc_name` 逐字符全等**（防止绕过 super agent 的全匹配判定）→ `send_message`/恢复把意见交给同一子代理 → 记 `task_events`。
@@ -294,6 +295,74 @@ super agent 与子代理都不直接读 Go 的数据库，而是通过插件注�
   5. 返回稳定 `cloud_url` 与 `cloud_doc_id`，Go 回写 `task_artifacts`、`publish_status = published`，记 `task_events` 的 `artifact_published`；失败记 `artifact_publish_failed`、`publish_status = failed`、`error`。
 - **群内回传**：终报由 super agent 调 `send_group_message(text, reply_to=原 #新建任务消息, mention=下令者, artifact_ids=[...])`；Go 交付层校验 `artifact_id` 属于本群映射的项目且已发布，从 `task_artifacts` 取 `cloud_url`，组装"文本 + 引用 + @ + 链接"发出（同一链接可发到本项目任意群）。发布失败时不发本地路径，终报明确说明"文档已生成但飞书云文档发布失败"并提供后续重试；重试成功后补发链接。
 - **可追溯**：`tasks.artifacts` 保留摘要镜像（兼容现有同步契约），产物权威数据在 `task_artifacts`；任意群问"文档a.md 在哪"时，super agent 通过 `get_task` / 产物记录取回同一 `cloud_url` 重发。
+
+### 5.8 模型侧短 ID（本地表自增 id）与边界转换（2026-12-20 定）
+
+**原则**：凡是会出现在 super agent / 子代理上下文里、需要模型记住并回传的「记录引用」和「身份」，一律用**本地表自增主键 `id`**（字母前缀 + 数字，2–5 位）；平台 ID（`workspace_id` / `group_id` / 平台 `message_id` / `user_id`）、harness 会话 ID（`qq-<uuid>`、子代理 UUID）、业务键（`project_id` / `t_xxx` / `q_xxx` / `art_xxx`）只留在 Go / 插件内部，不下发给模型。模型返回短 ID 后，由 Go 内部接口与插件在边界处换回真实记录。
+
+理由：长随机串（UUID 36 位、平台 openid / 群号 / 消息 ID 32–100 位、`t_`+16 位十六进制）在提示词与工具入参里反复出现，既稀释注意力，又容易抄错一位导致全等校验/查表失败；自增数字短、稳定、全局唯一，且转换是无状态查表（`WHERE id = ?`），不需要按会话维护内存映射，重启不丢。成员短号 `u<members.id>` 沿用聊天记录给大模型看的既有约定（`state/directory.go` `LookupMemberShortIDs`），不另起一套。
+
+**模型可见的短引用（字母前缀 = 本地表，前缀后即自增 `id`）**
+
+| 模型侧字段 | 形式 | 本地表 | 内部真实值（不下发模型） |
+| --- | --- | --- | --- |
+| `root_id`（根会话） | `r3` | `group_settings.id` | `group_settings.harness_session_id`（`qq-<uuid>`） |
+| `workspace_id` | `w2` | `workspace_profile.id` | `qq_official_bot_1904466648` |
+| `group_id` | `g12` | `groups.id` | `3CA27AB8BC74E249B612899C03C23DE7` |
+| `project_id` | `p1` | `projects.id` | `proj_feaa5212` |
+| 发起人 / `mention` / `requester` | `u45` | `members.id` | 平台 `user_id`（`79EBED44D996F294D8548AA8B0767D4C`） |
+| `msg_id` / `reply_to`（消息引用） | `m1024` | `messages.id` | 平台 `message_id`（`ROBOT1.0_...`，数十位） |
+| `task_id`（所有任务工具、`list_tasks` 结果） | `t12` | `tasks.id` | `tasks.task_id`（`t_xxx` / `q_xxx`）、`external_id`（子代理 UUID）、`parent_session_id` |
+| `artifact_ids` / `get_task` 产物 `id` | `a3` | `task_artifacts.id` | `task_artifacts.artifact_id`（`art_xxx`）、`cloud_doc_id`、`local_path` |
+| `file_id`（MCP 项目知识） | `7`（保持现状） | `message_files.id` | 现状已是自增 id，保持纯数字 |
+| `scope`（MCP 项目知识的调用方身份） | 根会话 `r3` / 子代理 `t12` | `group_settings.id` / `tasks.id` | 按本地 id 查表得到 `workspace_id` + `group_id` + `project_id` + `harness_session_id` / `external_id` |
+
+- Go 解析时兼容可选前缀与旧业务键（`t12`/`12`/`t_xxx`、`a3`/`art_xxx`、`g12`/平台 `group_id` 等），输出统一为带前缀短号（`file_id` 保持纯数字）。
+- 转换 = 查表 + 归属校验：`m<id>` / `u<id>` / `g<id>` 必须在当前群（或本项目映射群）内解析，任务/产物必须属于本群映射的项目，`send_group_message` 的 `artifact_ids` 必须已发布；校验语义与现状一致，只是句柄变短。`members.id`、`messages.id`、`groups.id` 全局唯一，跨群引用也不会串号；@ 某成员时按「当前群 + members.id」反查 `user_id`，查不到（别群成员/不存在）直接拒绝。
+- `scope` 也用本地自增短号：根会话传 `r<group_settings.id>`、子代理传任务号 `t<tasks.id>`（必须带前缀区分，裸数字拒绝）。Go 按 `scope` 查表解析出 `workspace_id` / `group_id` / `project_id` 并校验（任务/根会话存在、群仍映射到对应活跃项目、根会话已绑定 `harness_session_id`）；模型不能传 `project_id` / `group_id` / `workspace_id` 等范围参数，项目范围完全由 `scope` 对应的数据库记录决定。
+- 内部存储与幂等不变：`tasks.task_id`、`task_artifacts.artifact_id`、`source_message_id` 与全部唯一约束原样保留（台账、对账、outbox、面板、内部 HTTP 契约继续用），短 ID 只是「模型侧句柄」。
+
+**提示词前后对比（真实入站样例）**
+
+改前：
+
+```text
+【会话身份】root_session_id=qq-fa717600-6707-4918-b1b2-8228adee420f; workspace_id=qq_official_bot_1904466648; group_id=3CA27AB8BC74E249B612899C03C23DE7; project_id=proj_feaa5212
+【群任务指令】command=#项目查询
+workspace_id=qq_official_bot_1904466648; group_id=3CA27AB8BC74E249B612899C03C23DE7; project_id=proj_feaa5212; task_enabled=true
+发起人：薛定谔的价值（79EBED44D996F294D8548AA8B0767D4C） dispatch_allowed=false
+原消息 message_id=ROBOT1.0_JJBgn8piH5BJJdgcYW1CS.2GUB64y326j0k8aMvrMHc0X3Tgi3qSRBD6HiGDQHPVlmSagTZhr10hOUfSUhjS673xU8XFiXgDIsJoL6scHGcNIqrVm3QhC6-bhktADRFg
+```
+
+改后：
+
+```text
+【会话身份】scope=r3; root_id=r3; workspace_id=w2; group_id=g12; project_id=p1
+【群任务指令】command=#项目查询; task_enabled=true
+发起人：薛定谔的价值（u45） dispatch_allowed=false
+原消息 msg_id=m1024
+```
+
+**工具入参与返回值**
+
+- 子代理 prompt：`任务身份：task_id=t12; scope=t12`；`subagent_id`、`workspace_id`、`group_id`、`project_id` 全部由 Go 按 `scope`（任务号）查表反查并校验（任务存在、属于活跃映射群），MCP 工具参数从 6 个长字段收敛为 1 个 `scope`。
+- `send_group_message(text, reply_to?, mention?, artifact_ids?)`：`reply_to` 用 `m<id>`（省略时默认引用本轮原消息，插件按 mapping 填平台 `message_id`）；`mention` 用 `u<id>` 或 `"requester"` / `"none"`（省略时默认 `requester`，@ 本轮发起人）；`artifact_ids` 用 `a<id>`。模型不需要抄写任何平台 ID。
+- MCP 项目知识：`list_project_files(group=g12)` 的 `group` 过滤参数用 `groups.id` 短号；返回字段裁剪为 `file_id`（纯数字）、`file_name`、`sender_name`、`ts`、`status`、`local_path`，可选 `msg_id`（`m<id>`）；不下发 `workspace_id` / `group_id` / 平台 `message_id` / `sender_id`。
+- `list_tasks` / `get_task` 返回精简投影：`{ id: "t12", kind, status, title, doc_name, plan_version, result_summary?, error?, artifacts: [{ id: "a3", doc_name, publish_status, cloud_url }] }`，不含 `task_id` / `external_id` / `parent_session_id` / `source_message_id` / `workspace_id` / `group_id` / `requester_id` / `local_path` / `sha256` / `cloud_doc_id` 等内部或长字段。
+
+**派发顺序调整（短 ID 由 Go 分配）**
+
+短 ID 是 `tasks.id`，必须先在 Go 建行才能拿到，因此 `dispatch_task` / `dispatch_query` 改为「先建任务、再起子代理」：
+
+1. 插件调 Go `POST /internal/tasks/sync`（不带 `task_id`，按 `(workspace_id, group_id, source_message_id)` 幂等建行或返回已有任务）→ 得到 `id`；重复派发/重试拿到同一个 `id`（不再需要 409 冲突分支）。
+2. 插件用 `t<id>` 同时作为任务号与 MCP `scope` 组装子代理 prompt 并 `startActivation`（`childId` 仍用内部 UUID，只写入 `tasks.external_id`，不进 prompt）。
+3. 插件再调 `/internal/tasks/sync` 回填 `external_id` / `subagent_name` / 状态；起子代理失败则把任务置 `failed`。
+4. Go 不可达时拿不到 `id`，`dispatch_task` / `dispatch_query` 直接失败并回群说明（离线队列只保留已有任务的回写，不再离线排队新建任务）。
+
+**改动落点**
+
+- Go：`web/server/harness_internal.go`（任务/产物/发群接口的短 ID 解析与模型视图投影；`/qq/inbound` 附带 `root_id`/`workspace_ref`/`group_ref`/`project_ref`/`requester_ref`/`msg_ref` 短号给插件拼 prompt）、`state/shortref.go`（短号格式化/解析与各表短号反查）、`state/task.go`（`Task.ID` 出参）、`state/group_settings.go`（`GroupSettingsByID`）、`mcpserver/knowledge.go` + `knowledge/service.go`（`scope` 单参数与返回裁剪）。不新增数据库列、`schemaVersion` 保持 20。
+- 插件 `plugins/superagent/index.js`：不再自己生成 `t_`/`q_` 任务号，`taskCache` / `activations` / outbox 以数字 id 为键；工具 schema 与提示词全部改用短 ID / `scope`；`send_group_message` 默认填 `reply_to` 与 `mention_user_id`。
 
 ## 6. 数据模型
 
@@ -333,7 +402,7 @@ CREATE TABLE IF NOT EXISTS group_settings (
   chat_enabled        INTEGER NOT NULL DEFAULT 0, -- 1 = 推送到普通聊天 Agent
   task_enabled        INTEGER NOT NULL DEFAULT 0, -- 1 = 推送到任务 Agent（允许任务指令）
   command_admins      TEXT NOT NULL DEFAULT '[]', -- JSON 数组：管理指令管理员（原 bot.command_admins）
-  harness_session_id  TEXT NOT NULL DEFAULT '',   -- super agent 在 harness 的根会话 id
+  harness_session_id  TEXT NOT NULL DEFAULT '',   -- super agent 在 harness 的根会话 id（模型侧根会话号 = r<id>）
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   UNIQUE (workspace_id, group_id)
@@ -453,14 +522,15 @@ CREATE INDEX IF NOT EXISTS idx_task_artifacts_project ON task_artifacts (project
 
 - `projects` 是公司级表，不带 `workspace_id`；`knowledge` 存知识来源配置（`local_docs` / `rag`），`publish` 存产物云文档发布配置（`provider: feishu_docs`、`folder_token`、`permission_scope`），管理端项目页可编辑。
 - `project_groups` 一行 = 一个 super agent 实例的归属与权限：哪个机器人、在哪个群、服务哪个项目、谁能派活/修改/批准。`dispatch_admins` 与 `command_admins` 是两套名单，不合并。
-- `group_settings` 一行 = 一个「机器人 × 群」的开关、管理员与根会话映射：默认 `0 / 0 / [] / ''`——新群只留档，管理端显式打开才会被 Agent 处理。
-- `tasks` 是 harness 子代理的**台账镜像**（事实源在 harness 的会话/子代理目录）：`kind` 区分交付文档任务（`task`）与只读项目查询（`project_query`）；`status` 增加计划阶段与查询阶段 `querying`；`plan` / `plan_version` 记录最新计划；`doc_name` 记录计划声明的产物文档名，供 super agent 做 `#开始任务 <文档名>` 的全匹配判定（为空时任务不可执行；`project_query` 恒为空且不参与文档名匹配）；`approved_by/at` 记录谁在什么时候以哪个文档名批准执行；`parent_session_id` 指向根会话，`external_id` 指向子代理子会话；`result_summary` 记录终报或查询报告摘要；`report_message_id` 非空表示终报/查询报告已发；`artifacts` 只保留 `artifact_id/file_name/cloud_url/publish_status` 摘要镜像，权威数据在 `task_artifacts`。
+- `group_settings` 一行 = 一个「机器人 × 群」的开关、管理员与根会话映射：默认 `0 / 0 / [] / ''`——新群只留档，管理端显式打开才会被 Agent 处理；模型侧根会话号 `r<group_settings.id>` 也直接来自这张表（见 5.8）。
+- `tasks` 是 harness 子代理的**台账镜像**（事实源在 harness 的会话/子代理目录）：`kind` 区分交付文档任务（`task`）与只读项目查询（`project_query`）；`status` 增加计划阶段与查询阶段 `querying`；`plan` / `plan_version` 记录最新计划；`doc_name` 记录计划声明的产物文档名，供 super agent 做 `#开始任务 <文档名>` 的全匹配判定（为空时任务不可执行；`project_query` 恒为空且不参与文档名匹配）；`approved_by/at` 记录谁在什么时候以哪个文档名批准执行；`parent_session_id` 指向根会话，`external_id` 指向子代理子会话；`result_summary` 记录终报或查询报告摘要；`report_message_id` 非空表示终报/查询报告已发；`id` 是模型侧任务号（所有任务工具与提示词里的 `task_id` 都是它，子代理调 MCP 的 `scope` 也用它），`task_id` 业务键与 `external_id` 不下发模型；`artifacts` 只保留 `artifact_id/file_name/cloud_url/publish_status` 摘要镜像，权威数据在 `task_artifacts`。
 - `message_files` 记录群内文件附件元数据与本地副本状态：入站先写 `pending`，下载 worker 写 `local_path` / `sha256` 并置 `downloaded`；`Unique(workspace_id, group_id, message_id, file_index)` 幂等。下载路径在 `files.root` 下按 `objects / sha256 前两位 / sha256` 内容寻址（不按项目/群/工作空间分目录），同内容（大小+sha256）只存一份；读取时服务端校验路径必须落在存储根目录内。
 - `task_artifacts` 记录任务产物与云文档发布结果：`artifact_id` 业务键、`doc_name` 必须与 `tasks.doc_name` 全等、`publish_status` 为 `pending/published/failed`、`cloud_url` 是群里唯一对外可见的产物地址；`provider` 默认 `feishu_docs`，云端创建失败可重试并保留 `error`。
 - `task_events` 覆盖计划/修订（含拒绝）/执行拒绝/批准/执行/项目查询/汇报全过程（`revision_rejected` / `exec_rejected` 记录 `#修改任务` / `#开始任务` 文档名不匹配或无法唯一消歧的拒绝；`query_created` / `query_reported` / `query_failed` 记录 `#项目查询` 的生命周期），供面板与审计回放。
 - `workspace_settings` 一行 = 一个机器人账号的配置：`record_only`（原 `bot.record_only_accounts`）。
 - 原 `config.yaml` 的 `bot.allow_groups` / `bot.allow_workspace_accounts` 删除：所有账号、所有群都接收落库，是否推给 Agent 由 `group_settings` 决定。
 - 新增 `state/project.go`（`EnsureProject` / `ArchiveProject` / `MapGroup` / `UnmapGroup` / `ProjectOfGroup` / `ListProjectGroups`）、`state/group_settings.go`（`EnsureGroupSettings` / `GroupSettingsOf` / `SetGroupAgentSwitch` / `SetGroupCommandAdmins` / `SetHarnessSession` / `ListGroupSettings`）、`state/workspace_settings.go`（`RecordOnly` / `SetRecordOnly`）、`state/task.go`（`UpsertTaskFromHarness` / `SetPlan` / `ApproveTask` / `FinishTask` / `MarkReported` / `ListRunningTasks` / `ListTasks`）、`state/message_files.go`（`UpsertMessageFile` / `MarkFileDownloaded` / `MarkFileFailed` / `ListProjectFiles` / `SearchProjectFiles` / `FileByID`）与 `state/task_artifacts.go`（`UpsertArtifact` / `MarkArtifactPublished` / `MarkArtifactPublishFailed` / `ListTaskArtifacts` / `ArtifactsByIDs`），写入沿用"先 UPDATE 再 INSERT"。
+- 短 ID 转换（见 5.8）：模型侧任务号 = `tasks.id`、产物号 = `task_artifacts.id`、文件号 = `message_files.id`、消息号 = `messages.id`、根会话号 = `group_settings.id`；不新增列，`schemaVersion` 保持 20。
 
 ## 7. 指令与权限
 
@@ -577,13 +647,13 @@ harness 插件 → Go（Go 在 `web/server` 下新增内部接口，Bearer token
 
 - `POST /internal/qq/send`：`{ workspace_id, group_id, text, reply_to?, mention_user_id?, kind: receipt|plan|query_report|report, task_id?, plan_version?, doc_name?, artifact_ids?: []string }` → Go 走交付层发出，返回 `{ message_id, artifacts?: [{ artifact_id, cloud_url }] }`；`kind=report` / `kind=query_report` 且带 `task_id` 时回写 `report_message_id`（幂等）；`kind=plan` 时更新 `tasks.plan` / `plan_version` / `doc_name` 与状态；带 `artifact_ids` 时 Go 校验每个产物属于本群映射项目且 `publish_status = published`，解析 `cloud_url` 后以"汇报文本 + 引用 + @ + 链接"发出（不接收模型自造的任意外链，也不发送本地路径/文件本体）；`kind=query_report` 不带 `artifact_ids`，正文为查询报告（含来源）。
 - `GET /internal/qq/settings?workspace_id=&group_id=`：返回项目、`dispatch_admins`、`task_enabled`、`chat_enabled`、根会话 id、`publish` 配置摘要（不返回密钥）。
-- `POST /internal/tasks/sync`：`{ task_id, kind?: task|project_query, workspace_id, group_id, project_id, source_message_id, requester_id, parent_session_id, external_id, subagent_name, status, plan?, plan_version?, doc_name?, approved_by?, result_summary?, artifacts?: [{ artifact_id, file_name, doc_name, publish_status, cloud_url }], error?, usage? }` → upsert `tasks`（`artifacts` 写摘要镜像；`project_query` 的 `result_summary` 写查询报告摘要）并追加 `task_events`；Go 以 `task_id`/`external_id` 幂等。
+- `POST /internal/tasks/sync`：`{ task_id, kind?: task|project_query, workspace_id, group_id, project_id, source_message_id, requester_id, parent_session_id, external_id, subagent_name, status, plan?, plan_version?, doc_name?, approved_by?, result_summary?, artifacts?: [{ id, file_name, doc_name, publish_status, cloud_url }], error?, usage? }` → upsert `tasks`（`artifacts` 写摘要镜像；`project_query` 的 `result_summary` 写查询报告摘要）并追加 `task_events`；`task_id` 可为模型侧短号（`tasks.id`）或业务键；不带 `task_id` 时按来源幂等建行并返回 `{ id, task }`（见 5.8 派发顺序）。Go 以 `task_id`/`external_id` 幂等。
 - `POST /internal/tasks/event`：进度/阶段事件追加 `task_events`（可选，如 `query_created` / `query_reported` / `query_failed` / `artifact_published` / `artifact_publish_failed`）。
 - **产物接口**（插件登记工作区产物、Go 负责存储与云文档发布）：
-  - `POST /internal/tasks/artifacts`（`multipart/form-data`）：字段 `task_id`、`doc_name`、`file`（文件字节）、可选 `sha256`/`mime`；Go 校验 `task_id` 存在且状态为执行中/已结束、`doc_name` 与 `tasks.doc_name` 全等、上传文件名逐字符全等、类型白名单与大小上限，计算/核对 `sha256`，存入 Go 产物库并写 `task_artifacts`（`pending`），调用 `DocPublisher.Publish`（同步等待或异步轮询），返回 `{ artifact_id, publish_status, cloud_url?, cloud_doc_id?, error? }`；同 `(task_id, doc_name)` 幂等。
-  - `POST /internal/tasks/artifacts/{artifact_id}/publish`：对 `failed` 或需重建的产物重试发布（可带 `force?: bool`），返回最新 `publish_status` / `cloud_url` / `error`。
-  - `GET /internal/tasks/artifacts?task_id=`：列出任务产物、`publish_status`、`cloud_url`、`error`（供 super agent 重发链接与面板展示）。
-- **项目知识接口**：所有请求带 `scope`，二选一——`{ "kind": "task", "task_id": "t_xxx" }`（子代理）或 `{ "kind": "root", "workspace_id": "...", "group_id": "..." }`（super agent 根会话）；Go 服务端解析 `scope` 得到唯一 `project_id` 并强制限定范围，请求体不接受 `project_id`。
+  - `POST /internal/tasks/artifacts`（`multipart/form-data`）：字段 `task_id`（短号或业务键）、`doc_name`、`file`（文件字节）、可选 `sha256`/`mime`；Go 校验 `task_id` 存在且状态为执行中/已结束、`doc_name` 与 `tasks.doc_name` 全等、上传文件名逐字符全等、类型白名单与大小上限，计算/核对 `sha256`，存入 Go 产物库并写 `task_artifacts`（`pending`），调用 `DocPublisher.Publish`（同步等待或异步轮询），返回 `{ id, artifact_id, publish_status, cloud_url?, cloud_doc_id?, error? }`（`id` 为模型侧短号，`artifact_id` 业务键仅内部用）；同 `(task_id, doc_name)` 幂等。
+  - `POST /internal/tasks/artifacts/{id}/publish`：对 `failed` 或需重建的产物重试发布（`id` 为短号或 `art_xxx`，可带 `force?: bool`），返回最新 `publish_status` / `cloud_url` / `error`。
+  - `GET /internal/tasks/artifacts?task_id=`：列出任务产物、`publish_status`、`cloud_url`、`error`（供 super agent 重发链接与面板展示）；模型侧只给短号 `id`。
+- **项目知识接口**：所有请求带 `scope`（模型侧本地短号，见 5.8）——根会话传 `r<group_settings.id>`、子代理传 `t<tasks.id>`；Go 服务端按 `scope` 查表反查任务/根会话得到唯一 `project_id` 并强制限定范围（任务必须存在且属于活跃映射群、根会话必须是当前绑定的 `harness_session_id` 对应窗口），请求体不接受 `project_id` / `workspace_id` / `group_id`。返回字段裁剪为短引用：`file_id`（`message_files.id` 纯数字）、`msg_id`（`m<messages.id>`，可选）、文件名、发送人昵称、时间、状态、`local_path`，不下发平台消息 ID / 用户 ID / `workspace_id` / `group_id`；`list_project_files` 的 `group` 过滤参数用 `g<groups.id>` 短号（Go 按项目映射群校验）。
   - `POST /internal/project/messages/search`：`{ scope, query, from?, to?, group?, limit }` → `{ hits: [{ message_id, workspace_id, group_id, sender_id, sender_name, ts, snippet, files?: [{ file_id, file_name, mime, size, local_path, status }] }] }`；
   - `POST /internal/project/messages/context`：`{ scope, message_id, before, after }` → 前后消息（带附件引用与 `local_path`）；
   - `POST /internal/project/files/list`：`{ scope, group?, limit, cursor? }` → `{ files: [{ file_id, message_id, workspace_id, group_id, sender_id, sender_name, ts, file_name, mime, size, sha256, local_path, status }] }`；
@@ -631,6 +701,7 @@ harness 插件 → Go（Go 在 `web/server` 下新增内部接口，Bearer token
 ## 11. 测试与验证
 
 - Go 单测：`CanDispatch`（空、精确、`*`、私聊、未映射）；`MapGroup` 同物理群唯一；昵称边界；peer 机器人过滤；任务指令在 `task_enabled=0`、未映射群分别被拒，已开启且映射群转投 `harness-bridge`；`#修改任务 <文档名> <意见>` / `#开始任务 <文档名>` / `#取消任务 <文档名>` 转发原文且不被 Go 预匹配/改写/解析任务归属，`#项目查询 <问题>` 转发问题原文且 Go 不预检索；`group_settings` 默认值与懒建；`CanUseCommand` / `IsRecordOnly` 改读设置后的行为；全量接入不丢消息；`UpsertTaskFromHarness`（含 `kind = task/project_query`、`querying`）/ `SetPlan`（含 `doc_name`）/ `ApproveTask` / `MarkReported` 幂等；项目知识接口按 `task_id`（含查询子代理）与根会话 `(workspace_id, group_id)` 分别解析并限定 `project_id`（不能越权查别的项目）；群文件下载 worker 的入队/重试/失败状态与 `local_path` 读取路径校验（拒绝路径穿越与项目目录外路径）；产物登记校验（文件名全等于 `doc_name`、大小/类型、`sha256`、工作区外路径拒绝、幂等）；`DocPublisher` 用 Fake 飞书测试导入流程、权限设置、失败回写与重试；`/internal/qq/send` 带 `artifact_ids` 时解析 `cloud_url`、拒绝未发布/跨项目/外部链接、`report_message_id` 幂等，`kind=query_report` 回写 `report_message_id` 且不带 `artifact_ids`。
+- 短 ID 与转换测试（5.8）：各短号（`r`/`w`/`g`/`p`/`u`/`m`/`t`/`a`）解析与反查正确、跨群引用拒绝（如拿别群的 `u<id>` 当 `mention`、别群的 `m<id>` 当 `reply_to`、别群的 `g<id>` 当 `list_project_files(group=)`）；`/internal/tasks/*` 接受数字 `tasks.id` / 带前缀 / 旧业务键并解析到同一行；`get_task` / `list_tasks` / 产物列表 / MCP 文件结果的模型视图不含 `task_id`、`external_id`、`parent_session_id`、`source_message_id`、`workspace_id`、`group_id`、平台 `message_id` 等内部长字段（`local_path` 保留，供模型读本地副本）；`scope` 用本地短号（`r<id>` / `t<id>`）查表反查任务/根会话并按项目限定（不存在的任务号/根会话号、裸数字、未绑定根会话、群映射失效一律拒绝）；`send_group_message` 省略 `reply_to`/`mention` 时默认取本轮原消息与发起人、`artifact_ids` 传短号解析 `cloud_url` 且拒绝跨项目/未发布；`dispatch_task` 重复/重试按来源幂等返回同一 `id`。
 - 状态层测试：八张表建表、唯一约束、按项目/状态/任务类型查询、`tasks.kind` / `tasks.doc_name` 读写、`task_events` 追加（含 `revision_rejected` / `exec_rejected` / `query_created` / `query_reported` / `query_failed` / `artifact_published` / `artifact_publish_failed`）、`harness_session_id` 读写、`message_files` 唯一约束与 `local_path`/`sha256` 回填、`task_artifacts` 唯一约束与 `publish_status` / `cloud_url` 回写。
 - harness 插件测试：`/qq/inbound` 建/恢复根会话并投递指令（含 `#项目查询`）；`dispatch_task` 启动子代理（计划模式只读工具可见、工作工具不可见）；`dispatch_query` 启动一次性只读查询子代理（项目知识只读工具可见，工作/发群/产物上传工具不可见，不会切到工作模式，不产生 `task_artifacts`、不调用云文档发布）；查询子代理报告返回后 super agent 调用 `send_group_message(kind=query_report, mention=提问者)` 回群；`#项目查询` 不进入 `plan_review`/`executing`、不参与 `doc_name` 全匹配目标集合；查询超时/失败有 `query_failed` 与如实汇报；**super agent 全匹配判定（#修改任务 与 #开始任务）**：多任务并存时 `#修改任务 文档a.md 意见` / `#开始任务 文档a.md` 只命中 `doc_name = 文档a.md` 的任务；前缀/缺扩展名/大小写不同/夹带文字/别名/空参数/缺文档名/意见为空/同名多条未消歧全部拒绝、不调 `revise_task` / `approve_task`、任务保持 `plan_review`、记 `revision_rejected` / `exec_rejected`；`revise_task(task_id, doc_name, feedback)` / `approve_task(task_id, doc_name)` 传入与 `tasks.doc_name` 不一致的 `doc_name` 被插件拒绝；`revise_task` 走 `send_message` 到**同一个**子代理且 `executing` 后拒绝 `#修改任务`；`approve_task` 通过后 super agent 退出计划模式并给同一子代理下达"正式执行文档 `文档a.md`"的命令，工作工具此时才可见；产物文件名与 `doc_name` 不一致按失败且不登记发布；工作区外文件/路径穿越登记被拒；完成通知回到根会话；`tools/pre-execute` 对无权限发起人拒绝写工具；`send_group_message` 只能发本群且 `artifact_ids` 必须属于本项目已发布产物；子代理看不到 `send_group_message`；super agent、任务子代理与查询子代理的项目知识工具都只读本项目（含群文件本地路径读取与越界路径拒绝）。
 - 管理端测试：`chat_enabled` / `task_enabled` 开关与 `#启动` / `#关闭` 写同一字段；未知账号/群首次消息后自动出现在列表；`record_only` 机器人只记录不回复；项目 `knowledge` 与 `publish` 配置读写。
@@ -710,6 +781,9 @@ harness 插件 → Go（Go 在 `web/server` 下新增内部接口，Bearer token
 - 2026-12：补齐项目知识与产物链路：super agent 与子代理均通过只读工具按 `project_id` 读取项目所有群聊天、群内文件与项目文档；群内 `file` 消息段入 `message_files` 并异步下载到项目本地目录（聊天记录/文件结果带 `local_path`，读取受项目目录边界约束）；新增 `task_artifacts` 与 `DocPublisher`，子代理产物文件名须与 `tasks.doc_name` 全等，执行完成后发布为飞书云文档（默认组织内链接可查看，凭证仅存 Go 侧），群里只由 super agent 发同一 `cloud_url` 链接、不发文件本体，支持多群复用与发布失败重试/如实汇报。
 - 2026-12：路由到 super agent 的 4 条指令名写死为 `#新建任务`、`#修改任务`、`#开始任务`、`#取消任务`，不设别名/简称（不再使用 `#任务` / `#修改` / `#执行` / `#取消` 等旧名与兼容别名）。
 - 2026-12：新增第 5 条固定指令 `#项目查询 <自然语言问题>`：super agent 调 `dispatch_query(question)` 创建 `kind = project_query`、`status = querying` 的一次性只读子代理，只开放项目知识只读工具（聊天记录、本地群文件、项目文档/RAG、看图），检索后返回带来源报告，由 super agent 以 `kind = query_report` 发群并 @ 提问者；查询任务无 `doc_name`、无计划评审、不产生产物/不发布云文档，不参与 `#修改任务`/`#开始任务`/`#取消任务` 的文档名全匹配；`tasks` 增 `kind`、`task_events` 增 `query_created/query_reported/query_failed`，补充并发/超时/预算限制、风险 R17 与待决项 20。
+- 2026-12-20：模型侧 ID 全面短化（新增 5.8）：提示词与工具里的记录引用和身份一律改用本地表自增 `id` 加单字母前缀——根会话 `r<group_settings.id>`、工作空间 `w<workspace_profile.id>`、群 `g<groups.id>`、项目 `p<projects.id>`、成员 `u<members.id>`（沿用聊天记录既有短号）、消息 `m<messages.id>`、任务 `t<tasks.id>`、产物 `a<task_artifacts.id>`、文件 `file_id`（`message_files.id` 纯数字保持）；平台 ID / harness 会话 UUID / `t_`·`q_`·`art_` 业务键只留在 Go 与插件内部，模型返回短号后由 Go 在内部接口边界换回真实记录；MCP 项目知识的 6 个身份字段（`workspace_id`/`group_id`/`project_id`/`task_id`/`subagent_id`/`root_session_id`）收敛为单个 `scope`（根会话 `r<group_settings.id>`、子代理 `t<tasks.id>`，Go 查表校验，不新增数据库列、`schemaVersion` 保持 20）；`send_group_message` 的 `reply_to` / `mention` 默认取本轮上下文；`list_tasks` / `get_task` 改精简投影；`dispatch_task` / `dispatch_query` 改为先在 Go 幂等建任务拿 `id` 再起子代理。
+- 2026-12-20：DSH harness 模型配置补上下文窗口：`config.yaml` 的 `llm` 段新增 `context_window`（默认 32000，模型真实窗口、输入+输出；与发送护栏 `max_context_tokens` 区分）；`harness.BuildRuntimePatch` 把 `llm.context_window` 写进 `runtime.patch.yml` 模型条目的 `contextWindow`，并自动写 `maxTokens = contextWindow / 4`（下限 1024），避免 DSH 对自定义路由模型套用默认 1,000,000 窗口 / 128,000 输出导致本地 32K 模型不压缩或 `max_completion_tokens` 超窗。
+- 2026-12-20：5.8 短 ID 改造落地（见进度行与 5.8 节）：Go 侧 `state/shortref.go`、内部接口短号解析/投影、MCP 单 `scope`（根会话 `r<id>` / 子代理 `t<id>`，本地表自增号，不新增列、不升 `schemaVersion`）；插件 `plugins/superagent/index.js` 提示词与工具改短号、先建任务再派发、`send_group_message` 默认 `reply_to`/`mention`。
 
 ## 2026-12-20 32K 上下文复测收尾
 - `/internal/qq/send` 按 `workspace_id` 用 `obClient.For()` 绑定账号/全局出站地址（修复根 Client base 为空恒报 502「该账号没有配置出站地址」）。

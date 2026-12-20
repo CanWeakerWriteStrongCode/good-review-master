@@ -248,7 +248,7 @@ func TestProfilePluginCurrent检测内容变化(t *testing.T) {
 }
 
 func TestBuildRuntimePatch(t *testing.T) {
-	data, err := BuildRuntimePatch("http://127.0.0.1:9070/v1", "qwen3.8-27b", "medium")
+	data, err := BuildRuntimePatch("http://127.0.0.1:9070/v1", "qwen3.8-27b", "medium", 32000)
 	if err != nil {
 		t.Fatalf("BuildRuntimePatch: %v", err)
 	}
@@ -281,7 +281,14 @@ func TestBuildRuntimePatch(t *testing.T) {
 	if len(models) != 1 || models[0].(map[string]any)["id"] != "qwen3.8-27b" {
 		t.Fatalf("models 不对：%v", models)
 	}
-	efforts := models[0].(map[string]any)["reasoningEfforts"].(map[string]any)
+	modelCfg := models[0].(map[string]any)
+	if modelCfg["contextWindow"] != 32000 {
+		t.Fatalf("contextWindow 应同步为 32000：%v", modelCfg)
+	}
+	if modelCfg["maxTokens"] != 8000 {
+		t.Fatalf("maxTokens 应取窗口的 1/4（8000）：%v", modelCfg)
+	}
+	efforts := modelCfg["reasoningEfforts"].(map[string]any)
 	for _, level := range []string{"off", "low", "medium", "high", "xhigh"} {
 		if _, ok := efforts[level]; !ok {
 			t.Fatalf("reasoningEfforts 缺少 %s：%v", level, efforts)
@@ -298,7 +305,7 @@ func TestBuildRuntimePatch(t *testing.T) {
 }
 
 func TestBuildRuntimePatchEmptyReasoningAndMissingFields(t *testing.T) {
-	data, err := BuildRuntimePatch("http://localhost:9000/v1", "m1", "")
+	data, err := BuildRuntimePatch("http://localhost:9000/v1", "m1", "", 0)
 	if err != nil {
 		t.Fatalf("BuildRuntimePatch: %v", err)
 	}
@@ -310,10 +317,19 @@ func TestBuildRuntimePatchEmptyReasoningAndMissingFields(t *testing.T) {
 	if _, exists := def["reasoningEffort"]; exists {
 		t.Fatalf("空思考档位不应写入 reasoningEffort：%v", def)
 	}
-	if _, err := BuildRuntimePatch("", "m1", "medium"); err == nil {
+	// contextWindow 未配置（<=0）时不写 contextWindow/maxTokens，交给 DSH 默认值。
+	cfg := docs[0]["insert"].([]any)[0].(map[string]any)["config"].(map[string]any)
+	modelCfg := cfg["models"].([]any)[0].(map[string]any)
+	if _, exists := modelCfg["contextWindow"]; exists {
+		t.Fatalf("contextWindow<=0 时不应写入 contextWindow：%v", modelCfg)
+	}
+	if _, exists := modelCfg["maxTokens"]; exists {
+		t.Fatalf("contextWindow<=0 时不应写入 maxTokens：%v", modelCfg)
+	}
+	if _, err := BuildRuntimePatch("", "m1", "medium", 32000); err == nil {
 		t.Fatal("api_base 为空应报错")
 	}
-	if _, err := BuildRuntimePatch("http://x/v1", "", "medium"); err == nil {
+	if _, err := BuildRuntimePatch("http://x/v1", "", "medium", 32000); err == nil {
 		t.Fatal("model_name 为空应报错")
 	}
 }

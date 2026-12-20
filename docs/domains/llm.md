@@ -54,6 +54,8 @@
 | `max_context_tokens` | 12000 | 扩展后的总上下文上限；只约束 system + 工具清单 + 聊天记录，不管工具结果和回传图片 |
 | `cache_ttl_sec` | 900 | 锚点超过这么久没更新就当没有锚点——服务端的 KV 缓存多半已被挤掉，再按命中价算就是自欺 |
 
+`context_window`（默认 32000）不参与选窗：它表示**模型本身的真实窗口**（输入+输出），启动时同步进 DSH harness 的 `runtime.patch.yml`（`contextWindow`，`maxTokens` 取窗口的 1/4）；`max_context_tokens` 是本程序自己的发送护栏（模糊估算），两者不要混用。
+
 `cache_ttl_sec` 故意取偏小：把还在的缓存当成没了，代价只是多发 20 条；反过来则是几万 token 全价。选窗结果会打指标 `llm_window_mode_total{mode=extend|reset}`，命中量在 `llm_cache_hit_total`。
 
 ## 限速与熔断

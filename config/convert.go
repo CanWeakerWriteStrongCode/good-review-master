@@ -67,6 +67,7 @@ func assemble(sections *sections) *Config {
 			CacheHitCost:         sections.LLM.CacheHitCost,
 			CacheMissCost:        sections.LLM.CacheMissCost,
 			MaxContextTokens:     sections.LLM.MaxContextTokens,
+			ContextWindow:        sections.LLM.ContextWindow,
 			ImageMax:             sections.LLM.ImageMax,
 			ImageLocalDirs:       sections.LLM.ImageLocalDirs,
 			Temperature:          sections.LLM.Temperature,

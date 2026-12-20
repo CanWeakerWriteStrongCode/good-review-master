@@ -8,35 +8,25 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// KnowledgeScope 项目知识调用的范围与调用方身份（全部在 Go 侧对照数据库校验）：
-//   - 子代理：task_id + subagent_id（tasks.external_id）+ workspace_id + group_id + project_id；
-//   - 根会话：root_session_id（group_settings.harness_session_id）+ workspace_id + group_id + project_id。
-//
-// 模型不能靠伪造参数越权读别的项目：任何一项与数据库记录对不上都会被 ResolveProject 拒绝。
+// KnowledgeScope 项目知识调用的身份：模型侧只传一个本地短号 scope（计划 5.8）——
+// 根会话传 r<group_settings.id>（如 r3），子代理传任务号 t<tasks.id>（如 t12）。
+// Go 按它查表得到 workspace_id / group_id / project_id 并校验（任务/根会话存在、群仍映射到
+// 活跃项目、根会话已绑定），模型不能传 project_id / group_id / workspace_id 等范围参数。
 type KnowledgeScope struct {
-	TaskID        string `json:"task_id,omitempty"`
-	SubagentID    string `json:"subagent_id,omitempty"`
-	RootSessionID string `json:"root_session_id,omitempty"`
-	WorkspaceID   string `json:"workspace_id,omitempty"`
-	GroupID       string `json:"group_id,omitempty"`
-	ProjectID     string `json:"project_id,omitempty"`
+	Scope string `json:"scope,omitempty"`
 }
 
-// ProjectFileInfo 群文件元数据（MCP 返回给模型的最小字段集）。
+// ProjectFileInfo 群文件元数据（MCP 返回给模型的最小字段集，短引用、不含平台长 ID）。
 type ProjectFileInfo struct {
 	FileID     string `json:"file_id"`
 	FileName   string `json:"file_name"`
 	Mime       string `json:"mime,omitempty"`
 	Size       int64  `json:"size,omitempty"`
-	SHA256     string `json:"sha256,omitempty"`
-	Workspace  string `json:"workspace_id,omitempty"`
-	GroupID    string `json:"group_id,omitempty"`
-	MessageID  string `json:"message_id,omitempty"`
-	SenderID   string `json:"sender_id,omitempty"`
 	SenderName string `json:"sender_name,omitempty"`
 	TS         int64  `json:"ts,omitempty"`
 	Status     string `json:"status,omitempty"`
 	LocalPath  string `json:"local_path,omitempty"`
+	MsgRef     string `json:"msg_id,omitempty"` // m<messages.id>
 }
 
 // ProjectFileContent 读取群文件本地副本的结果。
@@ -55,26 +45,21 @@ type Knowledge interface {
 }
 
 const knowledgeScopeProps = `
-  "workspace_id": {"type":"string","description":"必填：机器人账号 workspace_id"},
-  "group_id": {"type":"string","description":"必填：群 group_id"},
-  "project_id": {"type":"string","description":"必填：项目 project_id，必须与群当前映射的活跃项目一致"},
-  "task_id": {"type":"string","description":"子代理必填：所属任务 task_id（与 subagent_id 一起传，MCP 对照数据库校验）"},
-  "subagent_id": {"type":"string","description":"子代理必填：派发时分配的子代理身份 ID（必须等于任务记录的 external_id）"},
-  "root_session_id": {"type":"string","description":"根会话必填（子代理不要传）：群窗口根会话 session_id（必须等于 group_settings.harness_session_id）"}`
+  "scope": {"type":"string","description":"必填：会话身份短号——根会话传 r<id>（如 r3），子代理传任务号 t<id>（如 t12）；Go 按它查表解析项目范围并校验"}`
 
 var (
 	listProjectFilesSchema = json.RawMessage(`{"type":"object","properties":{` + knowledgeScopeProps + `,
-  "group": {"type":"string","description":"可选：只列某个群的文件"},
-  "limit": {"type":"integer","description":"最多返回条数，默认 50"}}}`)
+  "group": {"type":"string","description":"可选：只看某个群的文件，传群短号（如 g12）"},
+  "limit": {"type":"integer","description":"最多返回条数，默认 50"}},"required":["scope"]}`)
 
 	searchProjectFilesSchema = json.RawMessage(`{"type":"object","properties":{` + knowledgeScopeProps + `,
-  "query": {"type":"string","description":"按文件名 / 发送人 / 平台文件 ID / 来源消息正文检索"},
-  "limit": {"type":"integer","description":"最多返回条数，默认 30"}},"required":["query"]}`)
+  "query": {"type":"string","description":"按文件名 / 发送人 / 来源消息正文检索"},
+  "limit": {"type":"integer","description":"最多返回条数，默认 30"}},"required":["scope","query"]}`)
 
 	readProjectFileSchema = json.RawMessage(`{"type":"object","properties":{` + knowledgeScopeProps + `,
-  "file_id": {"type":"string","description":"list_project_files 返回的 file_id"},
+  "file_id": {"type":"string","description":"list_project_files 返回的 file_id（数字，可带 f 前缀）"},
   "mode": {"type":"string","enum":["text","meta"],"description":"text 读正文（默认）/ meta 只返回元数据与本地路径"},
-  "max_chars": {"type":"integer","description":"最多返回字符数，默认 8000"}},"required":["file_id"]}`)
+  "max_chars": {"type":"integer","description":"最多返回字符数，默认 8000"}},"required":["scope","file_id"]}`)
 )
 
 // registerKnowledgeTools 把项目知识工具注册到内嵌 MCP 服务（与 view_image 同端点）。
@@ -82,17 +67,17 @@ var (
 func (s *Server) registerKnowledgeTools(server *mcp.Server) {
 	server.AddTool(&mcp.Tool{
 		Name:        "list_project_files",
-		Description: "列出项目群内已收集的群文件（按时间倒序），返回 file_id、文件名、发送人、时间与是否已下载。",
+		Description: "列出项目群内已收集的群文件（按时间倒序），返回 file_id、文件名、发送人、时间与是否已下载。只需传 scope（会话身份短句柄），不要传 workspace_id / group_id / project_id。",
 		InputSchema: listProjectFilesSchema,
 	}, s.handleListProjectFiles)
 	server.AddTool(&mcp.Tool{
 		Name:        "search_project_files",
-		Description: "在项目群文件里按文件名、发送人、平台文件 ID 或来源消息正文检索。",
+		Description: "在项目群文件里按文件名、发送人或来源消息正文检索。只需传 scope。",
 		InputSchema: searchProjectFilesSchema,
 	}, s.handleSearchProjectFiles)
 	server.AddTool(&mcp.Tool{
 		Name:        "read_project_file",
-		Description: "读取项目群文件的本地副本：mode=text 返回正文片段（默认最多 8000 字符），mode=meta 只返回元数据与 local_path。",
+		Description: "读取项目群文件的本地副本：mode=text 返回正文片段（默认最多 8000 字符），mode=meta 只返回元数据与 local_path。只需传 scope 与 file_id。",
 		InputSchema: readProjectFileSchema,
 	}, s.handleReadProjectFile)
 }
@@ -173,26 +158,12 @@ func (s *Server) handleReadProjectFile(ctx context.Context, req *mcp.CallToolReq
 	return jsonResult(got), nil
 }
 
-// normalizeKnowledgeScope 规范空白并校验必填范围/身份字段；返回错误文案（空 = 通过）。
-// 各字段与数据库记录的一致性由 Knowledge.ResolveProject 进一步校验。
+// normalizeKnowledgeScope 规范空白并校验必填身份；返回错误文案（空 = 通过）。
+// 短号与数据库记录的一致性由 Knowledge 服务解析 scope 时校验。
 func normalizeKnowledgeScope(scope KnowledgeScope) (KnowledgeScope, string) {
-	scope.WorkspaceID = strings.TrimSpace(scope.WorkspaceID)
-	scope.GroupID = strings.TrimSpace(scope.GroupID)
-	scope.ProjectID = strings.TrimSpace(scope.ProjectID)
-	scope.TaskID = strings.TrimSpace(scope.TaskID)
-	scope.SubagentID = strings.TrimSpace(scope.SubagentID)
-	scope.RootSessionID = strings.TrimSpace(scope.RootSessionID)
-	if scope.WorkspaceID == "" || scope.GroupID == "" || scope.ProjectID == "" {
-		return scope, "缺少范围：workspace_id、group_id、project_id 均为必填"
-	}
-	if scope.TaskID != "" || scope.SubagentID != "" {
-		if scope.TaskID == "" || scope.SubagentID == "" {
-			return scope, "子代理查询必须同时传 task_id 与 subagent_id"
-		}
-		return scope, ""
-	}
-	if scope.RootSessionID == "" {
-		return scope, "缺少身份：子代理传 task_id + subagent_id；根会话传 root_session_id"
+	scope.Scope = strings.TrimSpace(scope.Scope)
+	if scope.Scope == "" {
+		return scope, "缺少身份：scope 必填（根会话传 r<id>，子代理传任务号 t<id>，取 prompt 里的 scope 值）"
 	}
 	return scope, ""
 }

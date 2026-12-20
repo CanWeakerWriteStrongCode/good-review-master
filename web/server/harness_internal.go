@@ -53,6 +53,11 @@ type internalSessionRow struct {
 	WorkspaceName string `json:"workspace_name,omitempty"`
 	GroupName     string `json:"group_name,omitempty"`
 	ProjectName   string `json:"project_name,omitempty"`
+	// 模型侧短引用（计划 5.8）：插件恢复映射后拼提示词用。
+	RootID       string `json:"root_id,omitempty"`
+	WorkspaceRef string `json:"workspace_ref,omitempty"`
+	GroupRef     string `json:"group_ref,omitempty"`
+	ProjectRef   string `json:"project_ref,omitempty"`
 }
 
 func (s *Server) handleInternalQQSessions(c *gin.Context) {
@@ -71,7 +76,11 @@ func (s *Server) handleInternalQQSessions(c *gin.Context) {
 		if strings.TrimSpace(row.HarnessSessionID) == "" {
 			continue
 		}
-		item := internalSessionRow{WorkspaceID: row.WorkspaceID, GroupID: row.GroupID, SessionID: row.HarnessSessionID}
+		item := internalSessionRow{
+			WorkspaceID: row.WorkspaceID, GroupID: row.GroupID, SessionID: row.HarnessSessionID,
+			RootID:       state.RootRef(row.ID),
+			WorkspaceRef: st.WorkspaceRef(row.WorkspaceID), GroupRef: st.GroupRef(row.WorkspaceID, row.GroupID),
+		}
 		if s.workspaces != nil {
 			if ws, ok := s.workspaces.ByID(row.WorkspaceID); ok {
 				item.WorkspaceName = ws.Name()
@@ -80,6 +89,7 @@ func (s *Server) handleInternalQQSessions(c *gin.Context) {
 		}
 		if pg, ok, _ := st.ProjectOfGroup(row.WorkspaceID, row.GroupID); ok {
 			item.ProjectID = pg.ProjectID
+			item.ProjectRef = st.ProjectRef(pg.ProjectID)
 			if p, ok, _ := st.GetProject(pg.ProjectID); ok {
 				item.ProjectName = p.Name
 			}
@@ -128,6 +138,14 @@ func (s *Server) handleInternalQQSettings(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	wsRef := st.WorkspaceRef(wsID)
+	if wsRef == "" {
+		wsRef = wsID
+	}
+	groupRef := st.GroupRef(wsID, groupID)
+	if groupRef == "" {
+		groupRef = groupID
+	}
 	resp := gin.H{
 		"workspace_id":       wsID,
 		"group_id":           groupID,
@@ -135,7 +153,11 @@ func (s *Server) handleInternalQQSettings(c *gin.Context) {
 		"task_enabled":       settings.TaskEnabled == 1,
 		"command_admins":     settings.CommandAdminsList(),
 		"harness_session_id": settings.HarnessSessionID,
+		"root_id":            state.RootRef(settings.ID),
+		"workspace_ref":      wsRef,
+		"group_ref":          groupRef,
 		"project_id":         "",
+		"project_ref":        "",
 		"dispatch_admins":    []string{},
 		"project_name":       "",
 	}
@@ -147,6 +169,7 @@ func (s *Server) handleInternalQQSettings(c *gin.Context) {
 	}
 	if pg, ok, err := st.ProjectOfGroup(wsID, groupID); err == nil && ok {
 		resp["project_id"] = pg.ProjectID
+		resp["project_ref"] = st.ProjectRef(pg.ProjectID)
 		resp["dispatch_admins"] = pg.DispatchAdminsList()
 		if p, ok, _ := st.GetProject(pg.ProjectID); ok {
 			resp["project_name"] = p.Name
@@ -162,6 +185,8 @@ func (s *Server) handleInternalQQSend(c *gin.Context) {
 		Text        string `json:"text"`
 		ReplyTo     string `json:"reply_to"`
 		MentionUser string `json:"mention_user_id"`
+		// Mention 模型侧短引用：u<members.id>（@ 指定成员）或 none；requester 由插件换成 mention_user_id。
+		Mention string `json:"mention"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.GroupID) == "" || strings.TrimSpace(req.Text) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "group_id 与 text 必填"})
@@ -170,6 +195,38 @@ func (s *Server) handleInternalQQSend(c *gin.Context) {
 	if s.obClient == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "OneBot 客户端未初始化"})
 		return
+	}
+	// 模型侧短号换回平台 ID（计划 5.8）：m<id> → 平台 message_id，u<id> → 平台 user_id；
+	// 都限定在当前 (workspace_id, group_id) 内解析，别群的消息/成员直接拒绝。
+	if st := s.harnessStore(); st != nil {
+		if ref := strings.TrimSpace(req.ReplyTo); ref != "" && state.HasRefPrefix(ref, state.RefMessage) {
+			if _, isRef := state.ParseRef(ref, state.RefMessage); isRef {
+				msgID, ok, err := st.MessageByRef(ref, req.WorkspaceID, req.GroupID)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				if !ok {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "引用的消息不存在或不属于本群（reply_to 应为 m<消息号>）"})
+					return
+				}
+				req.ReplyTo = msgID
+			}
+		}
+		if ref := strings.TrimSpace(req.Mention); ref != "" && state.HasRefPrefix(ref, state.RefMember) {
+			if _, isRef := state.ParseRef(ref, state.RefMember); isRef {
+				userID, ok, err := st.MemberByRef(ref, req.WorkspaceID, req.GroupID)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				if !ok {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "要 @ 的成员不存在或不在本群（mention 应为 u<成员号>）"})
+					return
+				}
+				req.MentionUser = userID
+			}
+		}
 	}
 	// 根 Client 没有绑定账号地址，必须按 workspace_id 取 For() 视图（账号覆盖或全局 im.api_base），
 	// 否则 sendMessageE 会因 base 为空直接报「该账号没有配置出站地址」。
@@ -203,9 +260,22 @@ func (s *Server) handleInternalTaskSync(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if strings.TrimSpace(in.TaskID) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "task_id 必填"})
-		return
+	in.TaskID = strings.TrimSpace(in.TaskID)
+	// 不带 task_id = 先建任务（按来源幂等建行或返回已有任务），返回的 id / mcp_scope 给插件拼提示词。
+	// 带短号（t12 / 12）= 更新已有任务，先换成内部业务键；短号查不到直接 404，不新建。
+	if in.TaskID != "" {
+		if _, isRef := state.ParseRef(in.TaskID, state.RefTask); isRef {
+			existing, ok, err := st.ResolveTaskRef(in.TaskID)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			if !ok {
+				c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在：" + in.TaskID})
+				return
+			}
+			in.TaskID = existing.TaskID
+		}
 	}
 	task, err := st.UpsertTaskFromHarness(in)
 	if err != nil {
@@ -240,7 +310,20 @@ func (s *Server) handleInternalTaskEvent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "task_id 与 kind 必填"})
 		return
 	}
-	if err := st.AppendTaskEvent(req.TaskID, req.Kind, req.Detail); err != nil {
+	taskID := strings.TrimSpace(req.TaskID)
+	if _, isRef := state.ParseRef(taskID, state.RefTask); isRef {
+		task, ok, err := st.ResolveTaskRef(taskID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在：" + taskID})
+			return
+		}
+		taskID = task.TaskID
+	}
+	if err := st.AppendTaskEvent(taskID, req.Kind, req.Detail); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -253,8 +336,11 @@ func (s *Server) handleInternalTaskGet(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state 未初始化"})
 		return
 	}
-	taskID := strings.TrimSpace(c.Query("task_id"))
-	task, ok, err := st.GetTask(taskID)
+	taskRef := strings.TrimSpace(c.Query("task_id"))
+	if taskRef == "" {
+		taskRef = strings.TrimSpace(c.Query("id"))
+	}
+	task, ok, err := st.ResolveTaskRef(taskRef)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -263,7 +349,7 @@ func (s *Server) handleInternalTaskGet(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
 		return
 	}
-	artifacts, _ := st.ListTaskArtifacts(taskID)
+	artifacts, _ := st.ListTaskArtifacts(task.TaskID)
 	c.JSON(http.StatusOK, gin.H{"task": task, "artifacts": artifacts})
 }
 

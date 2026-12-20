@@ -15,6 +15,7 @@ import (
 	"good-review-master/onebot"
 	"good-review-master/policy"
 	"good-review-master/speech"
+	"good-review-master/state"
 	"good-review-master/workspace"
 )
 
@@ -55,6 +56,19 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 		if event.Sender != nil && strings.TrimSpace(event.Sender.Nickname) != "" {
 			requesterName = strings.TrimSpace(event.Sender.Nickname)
 		}
+		// 模型侧短引用（计划 5.8）：插件拼根会话提示词用短号，长 ID 只走内部契约。
+		workspaceRef := st.WorkspaceRef(workspaceID)
+		if workspaceRef == "" {
+			workspaceRef = workspaceID
+		}
+		groupRef := st.GroupRef(workspaceID, groupID)
+		if groupRef == "" {
+			groupRef = groupID
+		}
+		projectRef := st.ProjectRef(pg.ProjectID)
+		if projectRef == "" {
+			projectRef = pg.ProjectID
+		}
 		payload := map[string]any{
 			"workspace_id":      workspaceID,
 			"group_id":          groupID,
@@ -65,6 +79,13 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 			"requester_name":    requesterName,
 			"dispatch_allowed":  dispatchAllowed,
 			"source_message_id": event.MessageID,
+			// 短引用
+			"root_id":       state.RootRef(settings.ID),
+			"workspace_ref": workspaceRef,
+			"group_ref":     groupRef,
+			"project_ref":   projectRef,
+			"requester_ref": st.EnsureMemberRef(workspaceID, groupID, event.UserID, requesterName),
+			"msg_ref":       st.MessageRef(workspaceID, groupID, event.MessageID),
 		}
 		body, _ := json.Marshal(payload)
 		url := strings.TrimRight(cfg().Harness.PluginURL, "/") + "/qq/inbound"

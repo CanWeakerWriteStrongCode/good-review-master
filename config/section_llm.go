@@ -23,11 +23,16 @@ type llmSection struct {
 	CacheHitCost  float64 `yaml:"cache_hit_cost"`
 	CacheMissCost float64 `yaml:"cache_miss_cost"`
 
-	MaxContextTokens int      `yaml:"max_context_tokens"`
-	ImageMax         int      `yaml:"image_max"`
-	ImageLocalDirs   []string `yaml:"image_local_dirs"`
-	Temperature      float64  `yaml:"temperature"`
-	TopP             float64  `yaml:"top_p"`
+	MaxContextTokens int `yaml:"max_context_tokens"`
+	// ContextWindow 模型本身的上下文窗口（token 总数，含输入+输出），同步给 harness 的模型配置
+	// （runtime.patch.yml 里的 contextWindow，maxTokens 取其 1/4）；与本程序自己的
+	// max_context_tokens（发送护栏）不是一回事：本地 llama-server 总上下文 32000 时填 32000，
+	// 云端模型按实际窗口填（如 64K/128K）。
+	ContextWindow  int      `yaml:"context_window"`
+	ImageMax       int      `yaml:"image_max"`
+	ImageLocalDirs []string `yaml:"image_local_dirs"`
+	Temperature    float64  `yaml:"temperature"`
+	TopP           float64  `yaml:"top_p"`
 
 	// ReplyMaxSentences 最终回复的句数上限：模型产出后再调一次"排版"请求，
 	// 强制拆成不超过这么多句短句。0 = 关闭排版（直接发原始回复）。
@@ -65,6 +70,11 @@ const (
 	defaultMaxContextTokens = 12000
 	// 12000 按本地 llama-server `-np 4` 起、总上下文 32000 被 4 个槽平分
 	// （每槽 8192 真实 token）估算，并留 1.6 倍高估余量；云端大上下文模型可调高。
+
+	// defaultContextWindow 模型上下文窗口缺省：本地 llama-server 总上下文 32000。
+	// 同步给 DSH harness 时作为模型的 contextWindow（缺省 DSH 会按 1,000,000 处理，
+	// 导致本地 32K 模型不触发压缩、把请求撑爆）；云端大窗口模型请在 config.yaml 调高。
+	defaultContextWindow = 32000
 
 	// defaultReasoningEffort 主回复的缺省 thinking 档位。
 	// 取 medium：high/xhigh 的思考 token 开销明显更大，日常群聊收益有限；
@@ -130,6 +140,9 @@ func (s *llmSection) SetDefaults() {
 	if s.MaxContextTokens <= 0 {
 		s.MaxContextTokens = defaultMaxContextTokens
 	}
+	if s.ContextWindow <= 0 {
+		s.ContextWindow = defaultContextWindow
+	}
 	if len(s.ImageLocalDirs) == 0 {
 		// AstrBot 把 QQ 官方机器人收到的图片落在 data/temp，这里给默认值；
 		// 自定义 AstrBot 数据目录时可覆盖。
@@ -189,6 +202,14 @@ func (s *llmSection) Validate() error {
 	if s.MaxContextTokens <= 0 {
 		return positiveInt("llm.max_context_tokens", s.MaxContextTokens,
 			"它是防止上下文顶爆的护栏，超限会强制重置缓存窗口")
+	}
+	if s.ContextWindow <= 0 {
+		return positiveInt("llm.context_window", s.ContextWindow,
+			"它是模型本身的上下文窗口（token 总数），会同步给 DSH harness 的 contextWindow")
+	}
+	if s.ContextWindow < s.MaxContextTokens {
+		logutil.Warn("llm.context_window 小于 llm.max_context_tokens：模型窗口比发送护栏还小，请核对两个配置",
+			"context_window", s.ContextWindow, "max_context_tokens", s.MaxContextTokens)
 	}
 
 	if s.ModelName == "" {

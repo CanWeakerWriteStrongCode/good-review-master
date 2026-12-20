@@ -36,8 +36,10 @@ var ErrTaskState = errors.New("任务状态不允许该操作")
 var ErrTaskSourceConflict = errors.New("该入站消息已存在任务")
 
 // Task 一条任务台账。
+//
+// ID 是自增主键，也是模型侧任务号（t<id>，见 5.8 短 ID）；task_id 是内部业务键（t_xxx）。
 type Task struct {
-	ID               int64  `gorm:"column:id;primaryKey;autoIncrement" json:"-"`
+	ID               int64  `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	TaskID           string `gorm:"column:task_id" json:"task_id"`
 	Kind             string `gorm:"column:kind" json:"kind"`
 	ProjectID        string `gorm:"column:project_id" json:"project_id"`

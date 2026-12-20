@@ -110,6 +110,7 @@ func New(opts Options) (*App, error) {
 			APIBase:         loaded.LLMConfig.APIBase,
 			ModelName:       loaded.LLMConfig.ModelName,
 			ReasoningEffort: loaded.LLMConfig.ReasoningEffort,
+			ContextWindow:   loaded.LLMConfig.ContextWindow,
 			AgentPreset:     loaded.Harness.AgentPreset,
 			SandboxMode:     loaded.Harness.SandboxMode,
 		})

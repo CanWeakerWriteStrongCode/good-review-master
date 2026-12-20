@@ -44,6 +44,7 @@ type Options struct {
 	APIBase         string
 	ModelName       string
 	ReasoningEffort string
+	ContextWindow   int    // 模型上下文窗口（token 总数），写进 runtime.patch.yml 的 contextWindow
 	AgentPreset     string // 根会话/子代理使用的 agent preset（默认 minimal）
 	SandboxMode     string // 会话沙箱模式，注入 DSH_PERMISSION_MODE（默认 danger-full-access）
 
@@ -182,7 +183,7 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 
 	patchPath := filepath.Join(m.opts.RuntimeDir, "runtime.patch.yml")
-	if patch, err := BuildRuntimePatch(m.opts.APIBase, m.opts.ModelName, m.opts.ReasoningEffort); err != nil {
+	if patch, err := BuildRuntimePatch(m.opts.APIBase, m.opts.ModelName, m.opts.ReasoningEffort, m.opts.ContextWindow); err != nil {
 		logutil.Warn("生成 harness 模型注入配置失败，将使用 profile 默认模型", "err", err)
 	} else if err := os.WriteFile(patchPath, patch, 0o644); err != nil {
 		logutil.Warn("写入 harness 运行时 patch 失败，将使用 profile 默认模型", "path", patchPath, "err", err)

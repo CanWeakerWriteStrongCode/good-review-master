@@ -238,13 +238,13 @@ func (s *Store) MarkFileDownloadingByID(id int64) error {
 	}).Error
 }
 
-// FileByID 按对外 file_id 读群文件；接受纯数字与 mf_ 前缀。
+// FileByID 按对外 file_id 读群文件；接受纯数字、f<id> 与 mf_ 前缀。
 func (s *Store) FileByID(fileID string) (MessageFile, bool, error) {
 	if s == nil || s.closed.Load() || strings.TrimSpace(fileID) == "" {
 		return MessageFile{}, false, nil
 	}
 	raw := strings.TrimPrefix(strings.TrimSpace(fileID), "mf_")
-	if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+	if id, ok := ParseRef(raw, RefFile); ok {
 		var row MessageFile
 		err := s.db.Where("id = ?", id).First(&row).Error
 		if err == nil {
