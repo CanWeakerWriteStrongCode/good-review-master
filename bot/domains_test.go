@@ -25,7 +25,8 @@ func TestDeadLetter报警带上账号(t *testing.T) {
 	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{WorkspaceAccounts: []string{"qq_official_bot_1906"}}
+	cfg := &config.Config{}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
 		testutil.NewFakeLLM(), nil, nil, context.Background())

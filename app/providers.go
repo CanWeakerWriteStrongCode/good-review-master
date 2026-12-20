@@ -130,7 +130,7 @@ func provideIMServer(cfg config.Snapshot, consumer im.EventConsumer) *im.Server 
 // 地址会被 derive 写进快照，不经过图就只能靠全局变量传递。
 // 启动失败不致命（与改造前一致）：只记日志、返回 nil，本会话没有 view_image 工具。
 func provideBuiltinImageMCP(loaded loadedConfig) *mcpserver.Server {
-	if loaded.LLMConfig.ImageMax <= 0 {
+	if loaded.LLMConfig.ImageMax <= 0 && !loaded.Harness.Enabled {
 		return nil
 	}
 
@@ -138,16 +138,23 @@ func provideBuiltinImageMCP(loaded loadedConfig) *mcpserver.Server {
 		mcpserver.DefaultFetcher(loaded.LLMConfig.ImageLocalDirs...),
 		loaded.McpBuiltinToken,
 	)
-	addr, err := builtinServer.Start()
+	var addr string
+	var err error
+	if loaded.Harness.Enabled {
+		// harness 需要稳定地址配置 mcp-client；项目知识工具与 view_image 同端点。
+		addr, err = builtinServer.StartAt(loaded.Harness.MCPListenAddr)
+	} else {
+		addr, err = builtinServer.Start()
+	}
 	if err != nil {
-		logutil.Error("内嵌 MCP 服务(看图)启动失败，本会话无 view_image 工具", "err", err)
+		logutil.Error("内嵌 MCP 服务启动失败，本会话无 view_image/项目知识工具", "err", err)
 		return nil
 	}
 	if !loaded.MCPConfig.Enabled {
-		logutil.Warn("启用看图(llm.image_max>0)自动开启 mcp.enabled，注入内嵌 view_image 服务")
+		logutil.Warn("启用内嵌 MCP 自动开启 mcp.enabled")
 	}
-	logutil.Info("内嵌 MCP 服务(看图)已启动", "url", addr, "带Bearer鉴权", loaded.McpBuiltinToken != "",
-		"本地图片目录", strings.Join(loaded.LLMConfig.ImageLocalDirs, ","))
+	logutil.Info("内嵌 MCP 服务已启动", "url", addr, "带Bearer鉴权", loaded.McpBuiltinToken != "",
+		"harness对接", loaded.Harness.Enabled, "本地图片目录", strings.Join(loaded.LLMConfig.ImageLocalDirs, ","))
 	return builtinServer
 }
 

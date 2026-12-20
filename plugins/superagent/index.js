@@ -1,0 +1,1357 @@
+/**
+ * superagent — good-review 与 DeepSeek harness 的对接插件。
+ *
+ * 职责（MVP）：
+ *   1. 每个 (workspace_id, group_id) 对应一个长期根 Session（harness 里的一个窗口），
+ *      sessionId 回写 Go 的 group_settings.harness_session_id；启动时从 Go 拉回映射。
+ *   2. HTTP 回环入口：/qq/inbound 把任务指令投进根会话（followup），/qq/cancel 取消子代理，
+ *      /qq/health 返回映射状态。
+ *   3. super agent 工具：send_group_message / dispatch_task / revise_task / approve_task /
+ *      cancel_task / list_tasks / get_task；子代理通过内嵌 MCP（good-review）读项目知识文件。
+ *
+ * 配置从启动环境读取：
+ *   GOOD_REVIEW_URL             Go Web 地址（默认 http://127.0.0.1:17090）
+ *   GOOD_REVIEW_HARNESS_TOKEN   内部接口 Bearer token（secret.yaml 的 harness_token）
+ *   GOOD_REVIEW_PLUGIN_PORT     插件 HTTP 回环端口（默认 19300）
+ *   GOOD_REVIEW_SESSION_CWD     根会话工作目录（默认 process.cwd()）
+ *   GOOD_REVIEW_OUTBOX_FILE     离线结果队列文件（默认 <SESSION_CWD>/superagent-outbox.json）
+ *   GOOD_REVIEW_PLUGIN_BUILD    启动时注入的插件内容指纹（/qq/health 返回，供主程序判断在线实例是否最新）
+ *
+ * 断线与补发：good-review 项目关闭期间，插件把需要回调项目的写请求（发群消息、任务台账同步、
+ * 任务事件、会话映射）落到本地 outbox 队列并持久化；子代理完成的结果照常记录。项目重新启动后，
+ * 插件探测到 /internal/qq/health 恢复即按顺序补发，同时刷新群窗口映射。
+ */
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+
+export const name = 'superagent'
+export const inject = ['tools', 'agents']
+
+function envString(key, fallback) {
+  const value = process.env[key]
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback
+}
+
+function goBaseUrl() {
+  return envString('GOOD_REVIEW_URL', 'http://127.0.0.1:17090').replace(/\/+$/u, '')
+}
+
+function harnessToken() {
+  return envString('GOOD_REVIEW_HARNESS_TOKEN', '')
+}
+
+function authorized(req) {
+  const token = harnessToken()
+  if (token === '') return true
+  return req.headers.authorization === `Bearer ${token}`
+}
+
+function timeoutSignal(ms) {
+  return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(ms) : undefined
+}
+
+async function rawGoRequest(path, { method = 'GET', body, signal } = {}) {
+  const token = harnessToken()
+  let response
+  try {
+    response = await fetch(goBaseUrl() + path, {
+      method,
+      signal,
+      headers: {
+        'content-type': 'application/json',
+        ...(token === '' ? {} : { authorization: `Bearer ${token}` }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+  } catch (error) {
+    const aborted = error?.name === 'AbortError' || signal?.aborted === true
+    const wrapped = new Error(`good-review 不可达：${error?.cause?.code ?? error?.message ?? error}`)
+    wrapped.goTransient = !aborted
+    wrapped.goAborted = aborted
+    throw wrapped
+  }
+  const text = await response.text()
+  let data
+  try {
+    data = text === '' ? {} : JSON.parse(text)
+  } catch {
+    data = { raw: text }
+  }
+  if (!response.ok) {
+    const error = new Error(`Go ${method} ${path} 失败（HTTP ${response.status}）：${data?.error ?? text.slice(0, 200)}`)
+    error.goStatus = response.status
+    error.goTransient = response.status >= 500 || response.status === 429
+    throw error
+  }
+  return data
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    req.on('data', chunk => {
+      chunks.push(chunk)
+      if (Buffer.concat(chunks).length > 2 * 1024 * 1024) {
+        reject(new Error('request body too large'))
+        req.destroy()
+      }
+    })
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8')
+        resolve(raw === '' ? {} : JSON.parse(raw))
+      } catch (error) {
+        reject(new Error(`invalid JSON body: ${error.message}`))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function sendJson(res, status, payload) {
+  const data = JSON.stringify(payload)
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+  res.end(data)
+}
+
+export function apply(ctx) {
+  /** `${workspace_id}\0${group_id}` → 映射信息 */
+  const byGroup = new Map()
+  /** sessionId → 映射信息（供工具按调用 Agent 反查机器人与群） */
+  const bySession = new Map()
+  /** task_id → { activation, childId } */
+  const activations = new Map()
+  /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
+  const taskCache = new Map()
+  const sessionCwd = path.resolve(envString('GOOD_REVIEW_SESSION_CWD', process.cwd()))
+  const projectWorkspaceRoot = path.join(sessionCwd, 'projects')
+  const outboxPath = envString('GOOD_REVIEW_OUTBOX_FILE', path.join(sessionCwd, 'superagent-outbox.json'))
+  /** 待补发到 good-review 的写请求（FIFO） */
+  let outbox = []
+  let goOffline = false
+  let mappingsLoaded = false
+  let mappingWarned = false
+  let flushing = false
+  let loopTimer = null
+  let closing = false
+
+  const groupKey = (workspaceId, groupId) => `${workspaceId}\u0000${groupId}`
+
+  function loadLocalState() {
+    try {
+      if (!fs.existsSync(outboxPath)) return
+      const raw = fs.readFileSync(outboxPath, 'utf8')
+      if (raw.trim() === '') return
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed.items)) {
+        outbox = parsed.items.filter(item => item && typeof item.path === 'string' && typeof item.method === 'string')
+      }
+      if (parsed.tasks && typeof parsed.tasks === 'object') {
+        for (const [taskId, task] of Object.entries(parsed.tasks)) {
+          if (task && typeof task === 'object') taskCache.set(taskId, task)
+        }
+      }
+      if (outbox.length > 0 || taskCache.size > 0) {
+        ctx.logger?.info?.(`superagent: 已载入离线队列 ${outbox.length} 条、任务缓存 ${taskCache.size} 条（${outboxPath}）`)
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 读取离线队列失败（${outboxPath}）：${String(error?.message ?? error)}`)
+    }
+  }
+
+  function persistLocalState() {
+    try {
+      fs.mkdirSync(path.dirname(outboxPath), { recursive: true })
+      const tmp = `${outboxPath}.${process.pid}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify({
+        version: 1,
+        items: outbox,
+        tasks: Object.fromEntries(taskCache),
+      }), 'utf8')
+      fs.renameSync(tmp, outboxPath)
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 写入离线队列失败：${String(error?.message ?? error)}`)
+    }
+  }
+
+  function rememberTask(task) {
+    if (!task || typeof task.task_id !== 'string' || task.task_id === '') return
+    const prev = taskCache.get(task.task_id) ?? {}
+    taskCache.set(task.task_id, { ...prev, ...task })
+    persistLocalState()
+  }
+
+  function cachedTaskFor(taskId, mapping) {
+    const cached = taskCache.get(taskId)
+    if (cached === undefined) return undefined
+    if (cached.workspace_id !== mapping.workspace_id || cached.group_id !== mapping.group_id) return undefined
+    return cached
+  }
+
+  function isTransientGoError(error) {
+    return error?.goTransient === true && error?.goAborted !== true
+  }
+
+  // Go 在线、只是本站业务失败（例如 502 = IM 出站地址没配）时，重试这条没有意义，
+  // 也不能让它堵住队列：只有连不上 Go（网络错误/超时，没有 goStatus）才算「项目离线待补发」。
+  function isGoOfflineError(error) {
+    return isTransientGoError(error) && error?.goStatus === undefined
+  }
+
+  // 发群消息特有的业务失败：Go 在线但 OneBot 出站失败返回 502，明确报错给模型，
+  // 不入离线队列（否则会一直重试并挡住后面的会话映射/任务结果补发）。
+  function isSendBusinessFailure(pathName, error) {
+    return pathName === '/internal/qq/send' && error?.goStatus === 502
+  }
+
+  /** 统一出口：记录 good-review 是否离线；瞬时错误带 goTransient 标记供上层决定是否入队。 */
+  async function goRequest(pathName, options) {
+    try {
+      const data = await rawGoRequest(pathName, options)
+      if (goOffline) {
+        goOffline = false
+        ctx.logger?.info?.('superagent: 已重新连接 good-review')
+      }
+      return data
+    } catch (error) {
+      if (error?.goTransient === true) {
+        if (!goOffline) {
+          ctx.logger?.warn?.(`superagent: 与 good-review 的连接中断，稍后自动重试：${String(error?.message ?? error)}`)
+        }
+        goOffline = true
+      }
+      throw error
+    }
+  }
+
+  function enqueueGoWrite(pathName, method, body, dedupeKey) {
+    if (dedupeKey) {
+      const existing = outbox.find(item => item.dedupe_key === dedupeKey)
+      if (existing !== undefined) {
+        existing.path = pathName
+        existing.method = method
+        existing.body = body
+        existing.updated_at = Date.now()
+        persistLocalState()
+        return
+      }
+    }
+    outbox.push({
+      id: randomUUID(),
+      path: pathName,
+      method,
+      body,
+      dedupe_key: dedupeKey ?? '',
+      created_at: Date.now(),
+      attempts: 0,
+      last_error: '',
+    })
+    persistLocalState()
+  }
+
+  /**
+   * 写请求：能连上就直接发；连接失败/5xx 时暂存 outbox，等 good-review 恢复后按顺序补发。
+   * 队列非空时新写入也直接排队，保证同一任务的操作顺序（先同步台账，再追加事件/发群消息）。
+   */
+  async function goWrite(pathName, { method = 'POST', body, signal, dedupeKey, label } = {}) {
+    if (outbox.length > 0) {
+      enqueueGoWrite(pathName, method, body, dedupeKey)
+      return { data: undefined, queued: true }
+    }
+    try {
+      const data = await goRequest(pathName, { method, body, signal })
+      return { data, queued: false }
+    } catch (error) {
+      if (isSendBusinessFailure(pathName, error)) throw error
+      if (isTransientGoError(error) && !signal?.aborted) {
+        enqueueGoWrite(pathName, method, body, dedupeKey)
+        ctx.logger?.warn?.(`superagent: good-review 离线，已暂存${label ?? pathName}`)
+        return { data: undefined, queued: true }
+      }
+      throw error
+    }
+  }
+
+  async function flushOutbox() {
+    if (flushing || closing || outbox.length === 0) return
+    flushing = true
+    let sent = 0
+    try {
+      while (outbox.length > 0 && !closing) {
+        const item = outbox[0]
+        try {
+          const data = await rawGoRequest(item.path, {
+            method: item.method || 'POST',
+            body: item.body,
+            signal: timeoutSignal(15000),
+          })
+          if (item.path === '/internal/tasks/sync' && data?.task !== undefined) {
+            rememberTask(data.task)
+          }
+          outbox.shift()
+          sent += 1
+          persistLocalState()
+        } catch (error) {
+          if (isGoOfflineError(error)) {
+            // 连不上 Go：保留队头等恢复，累计尝试次数只用于排查，不做丢弃。
+            item.attempts = (item.attempts ?? 0) + 1
+            item.last_error = String(error?.message ?? error)
+            persistLocalState()
+            goOffline = true
+            break
+          }
+          if (isTransientGoError(error)) {
+            // Go 在线但返回 5xx/429：连续失败几次后把这条挪到队尾，让后面的结果先补发，
+            // 避免一条持续失败的请求永久堵住整个离线队列。
+            item.attempts = (item.attempts ?? 0) + 1
+            item.last_error = String(error?.message ?? error)
+            if (item.attempts >= 3 && outbox.length > 1) {
+              outbox.push(outbox.shift())
+              ctx.logger?.warn?.(`superagent: 补发 ${item.path} 连续失败 ${item.attempts} 次，移到队尾让后续结果先补发`)
+            }
+            persistLocalState()
+            break
+          }
+          // 非瞬时错误（400/401/404 等）：重试也不会成功，丢弃这条避免堵住后续结果
+          ctx.logger?.warn?.(`superagent: 离线补发失败，丢弃 ${item.path}：${String(error?.message ?? error)}`)
+          outbox.shift()
+          persistLocalState()
+        }
+      }
+    } finally {
+      flushing = false
+    }
+    if (sent > 0) {
+      goOffline = false
+      ctx.logger?.info?.(`superagent: 已补发 ${sent} 条离线期间的结果`)
+    }
+  }
+
+  async function probeAndFlush() {
+    if (flushing || closing) return
+    try {
+      await rawGoRequest('/internal/qq/health', { signal: timeoutSignal(3000) })
+    } catch {
+      goOffline = true
+      return
+    }
+    if (goOffline) {
+      goOffline = false
+      ctx.logger?.info?.('superagent: 已重新连接 good-review，开始补发离线期间的队列')
+    }
+    if (!mappingsLoaded) await restoreMappings()
+    await flushOutbox()
+  }
+
+  function startBackgroundLoop() {
+    if (loopTimer !== null) return
+    loopTimer = setInterval(() => {
+      if (closing) return
+      if (!mappingsLoaded) void restoreMappings()
+      if (goOffline || outbox.length > 0) void probeAndFlush()
+    }, 2000)
+    loopTimer.unref?.()
+  }
+
+  function mappingOf(agent) {
+    return bySession.get(agent?.id)
+  }
+
+  function requireRootMapping(exec) {
+    const mapping = mappingOf(exec.agent)
+    if (mapping === undefined) {
+      throw new Error('该工具只能在 super agent 根会话（群窗口）调用')
+    }
+    return mapping
+  }
+
+  function requireDispatchAllowed(mapping) {
+    if (mapping.dispatch_allowed === false) {
+      throw new Error('当前发起人没有派活权限（dispatch_admins 不包含该成员）')
+    }
+  }
+
+  async function groupTask(taskId, mapping, signal) {
+    try {
+      const data = await goRequest(`/internal/tasks/get?task_id=${encodeURIComponent(taskId)}`, { signal })
+      const task = data.task
+      if (!task) throw new Error('任务不存在')
+      if (task.workspace_id !== mapping.workspace_id || task.group_id !== mapping.group_id) {
+        throw new Error('任务不属于当前群，拒绝访问')
+      }
+      rememberTask(task)
+      return task
+    } catch (error) {
+      if (isTransientGoError(error) && !signal?.aborted) {
+        const cached = cachedTaskFor(taskId, mapping)
+        if (cached !== undefined) return cached
+      }
+      throw error
+    }
+  }
+
+  async function sendToChild(mapping, task, text, signal) {
+    const subagents = ctx.get('subagents')
+    if (subagents === undefined) throw new Error('harness 未加载 subagent 服务')
+    const childId = task.external_id || activations.get(task.task_id)?.childId
+    if (!childId) throw new Error('任务没有关联的子代理会话')
+    ensureSessionPreset(childId)
+    const ws = await ensureMappingWorkspace(mapping)
+    if (ws !== undefined) await attachSessionToWorkspace(ws, childId, '子代理会话')
+    // 每次续聊都带上任务身份，冷恢复/旧任务也能凭 subagent_id 通过 MCP 校验。
+    const identity = [
+      `任务身份：task_id=${task.task_id}; subagent_id=${childId}; workspace_id=${task.workspace_id || mapping.workspace_id}; group_id=${task.group_id || mapping.group_id}; project_id=${task.project_id || mapping.project_id || ''}`,
+      '调用 good-review 的 MCP 工具读取项目资料时，必须原样传以上 workspace_id、group_id、project_id、task_id、subagent_id；MCP 会校验子代理身份。',
+    ].join('\n')
+    await subagents.sendMessage(execAgent(mapping), childId, [{ type: 'text', text: `${text}\n${identity}` }], { signal })
+  }
+
+  function execAgent(mapping) {
+    const agent = ctx.agents.get(mapping.session_id)
+    if (agent === undefined) throw new Error('根会话已不在线，请先在群里 @ 我一次恢复窗口')
+    return agent
+  }
+
+  async function goSettings(workspaceId, groupId) {
+    const settings = await goRequest(
+      `/internal/qq/settings?workspace_id=${encodeURIComponent(workspaceId)}&group_id=${encodeURIComponent(groupId)}`,
+    )
+    return settings
+  }
+
+  const ACTIVE_TASK_STATUSES = new Set(['planning', 'plan_review', 'executing', 'querying'])
+
+  /** 本群进行中的任务摘要：让通知到 super agent 的 #修改任务/#开始任务 能按 doc_name 全匹配定位到 task_id。 */
+  async function activeTasksSummary(mapping) {
+    let tasks = []
+    try {
+      const qs = new URLSearchParams({ workspace_id: mapping.workspace_id, group_id: mapping.group_id })
+      const data = await goRequest(`/internal/tasks/list?${qs.toString()}`)
+      tasks = (data.tasks ?? []).filter(task => task && ACTIVE_TASK_STATUSES.has(task.status))
+    } catch {
+      tasks = [...taskCache.values()].filter(task =>
+        task.workspace_id === mapping.workspace_id && task.group_id === mapping.group_id && ACTIVE_TASK_STATUSES.has(task.status))
+    }
+    if (tasks.length === 0) return '【本群进行中任务】（无）'
+    return [
+      '【本群进行中任务】',
+      ...tasks.slice(-8).map(task =>
+        `- task_id=${task.task_id} status=${task.status} doc_name=${task.doc_name || '（未定）'} title=${String(task.title ?? '').slice(0, 40)}`),
+    ].join('\n')
+  }
+
+  function setTitle(agent, mapping) {
+    const title = mapping?.workspace_name && mapping?.group_name
+      ? `${mapping.workspace_name} @ ${mapping.group_name}`
+      : `${mapping?.workspace_id || '群任务'} @ ${mapping?.group_id || ''}`
+    try {
+      ctx.get('sessionTitle')?.rename?.(agent.session, title)
+    } catch {
+      // 标题只是展示，失败不影响会话
+    }
+  }
+
+  function safePathSegment(value, fallback) {
+    const cleaned = String(value ?? '').trim().replace(/[^A-Za-z0-9_-]/gu, '_').replace(/^_+|_+$/gu, '').slice(0, 64)
+    return cleaned === '' ? fallback : cleaned
+  }
+
+  // DSH 侧边栏按 Workspace（目录）给会话分组：每个项目对应一个独立工作区目录，
+  // 工作区显示名用项目名；未关联项目的群按「机器人 @ 群」单独分组兜底。
+  function workspaceSpecFor(mapping) {
+    const projectId = String(mapping?.project_id ?? '').trim()
+    const projectName = String(mapping?.project_name ?? '').trim()
+    if (projectId !== '') {
+      return {
+        dir: safePathSegment(projectId, 'project'),
+        title: projectName || projectId,
+      }
+    }
+    const wsKey = safePathSegment(mapping?.workspace_id, 'workspace')
+    const groupKey = safePathSegment(mapping?.group_id, 'group')
+    const title = mapping?.workspace_name && mapping?.group_name
+      ? `${mapping.workspace_name} @ ${mapping.group_name}`
+      : (mapping?.group_name || '未关联项目')
+    return {
+      dir: path.join('groups', `${wsKey}_${groupKey}`),
+      title,
+    }
+  }
+
+  async function ensureMappingWorkspace(mapping) {
+    const registry = ctx.get('workspaceRegistry')
+    if (registry === undefined) return undefined
+    const spec = workspaceSpecFor(mapping)
+    const dir = path.join(projectWorkspaceRoot, spec.dir)
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      let ws = await registry.resolveByPath(dir)
+      if (ws === undefined) ws = await registry.create(dir, spec.title)
+      if (ws.title !== spec.title) await ws.setTitle(spec.title)
+      mapping.dsh_workspace_id = String(ws.id ?? '')
+      mapping.dsh_workspace_path = ws.path
+      return ws
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 准备项目工作区失败（${spec.title} → ${dir}）：${String(error?.message ?? error)}`)
+      return undefined
+    }
+  }
+
+  async function attachSessionToWorkspace(ws, sessionId, label) {
+    if (ws === undefined || !sessionId) return false
+    try {
+      if (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(sessionId)) return true
+      await ws.attachSession(sessionId)
+      return true
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 会话 ${sessionId} 归入项目分组「${ws.title}」失败（${label}）：${String(error?.message ?? error)}`)
+      return false
+    }
+  }
+
+  async function bindSessionToWorkspace(mapping, sessionId) {
+    const ws = await ensureMappingWorkspace(mapping)
+    if (ws === undefined) return undefined
+    await attachSessionToWorkspace(ws, sessionId, '根会话')
+    return ws
+  }
+
+  function applySettingsToMapping(mapping, settings, fallbackProjectId = '') {
+    if (settings !== null && typeof settings === 'object' && Object.prototype.hasOwnProperty.call(settings, 'project_id')) {
+      mapping.project_id = String(settings.project_id || '') || String(fallbackProjectId || '')
+      mapping.project_name = String(settings.project_name || '')
+    } else if (fallbackProjectId !== '' && !mapping.project_id) {
+      mapping.project_id = String(fallbackProjectId)
+    }
+    if (typeof settings?.workspace_name === 'string' && settings.workspace_name !== '') {
+      mapping.workspace_name = settings.workspace_name
+    }
+    if (typeof settings?.group_name === 'string' && settings.group_name !== '') {
+      mapping.group_name = settings.group_name
+    }
+  }
+
+  async function resolveDefaultPreset() {
+    const presets = ctx.get('agentPresets')
+    if (presets === undefined) return undefined
+    const requested = envString('GOOD_REVIEW_AGENT_PRESET', 'minimal')
+    try {
+      const resolved = await presets.resolve(requested)
+      return resolved?.id ? { service: presets, id: resolved.id } : undefined
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 解析 agent preset ${requested} 失败：${String(error?.message ?? error)}`)
+      try {
+        const fallback = await presets.resolve()
+        return fallback?.id ? { service: presets, id: fallback.id } : undefined
+      } catch {
+        return undefined
+      }
+    }
+  }
+
+  /**
+   * 把本进程里已打开过的会话切到部署配置的沙箱模式（DSH_PERMISSION_MODE）。
+   * 已有会话的 sandbox/mode 是创建时持久化下来的：之前按默认 workspace-write 建的
+   * 根/子会话即使换了环境变量也仍是 workspace-write（Windows 未提权进程写 ACL 必失败），
+   * 所以恢复/续聊时通过 permissionPresets 服务显式切一次（每个会话每进程切一次）。
+   */
+  const presetApplied = new Set()
+  function ensureSessionPreset(sessionId) {
+    if (!sessionId || presetApplied.has(sessionId)) return
+    const desired = String(process.env.DSH_PERMISSION_MODE ?? '').trim()
+    if (desired === '') return
+    const presets = ctx.get('permissionPresets')
+    if (presets === undefined || typeof presets.setPreset !== 'function') return
+    presetApplied.add(sessionId)
+    try {
+      presets.setPreset({ sessionId, preset: desired })
+      ctx.logger?.info?.(`superagent: 会话 ${sessionId} 已切换到权限预设 ${desired}`)
+    } catch (error) {
+      presetApplied.delete(sessionId)
+      ctx.logger?.debug?.(`superagent: 为会话 ${sessionId} 设置权限预设 ${desired} 失败：${String(error?.message ?? error)}`)
+    }
+  }
+
+  async function ensureRootSession(workspaceId, groupId, projectId, settings = {}) {
+    const key = groupKey(workspaceId, groupId)
+    let mapping = byGroup.get(key)
+    if (mapping === undefined && typeof settings.harness_session_id === 'string' && settings.harness_session_id !== '') {
+      mapping = {
+        session_id: settings.harness_session_id,
+        workspace_id: workspaceId,
+        group_id: groupId,
+        project_id: projectId ?? '',
+        project_name: settings.project_name ?? '',
+        workspace_name: settings.workspace_name ?? '',
+        group_name: settings.group_name ?? '',
+        dispatch_allowed: true,
+        source_message_id: '',
+      }
+      byGroup.set(key, mapping)
+      bySession.set(mapping.session_id, mapping)
+    }
+    if (mapping === undefined) {
+      mapping = {
+        session_id: '',
+        workspace_id: workspaceId,
+        group_id: groupId,
+        project_id: '',
+        project_name: '',
+        workspace_name: '',
+        group_name: '',
+        dispatch_allowed: true,
+        source_message_id: '',
+      }
+    }
+    applySettingsToMapping(mapping, settings, projectId ?? '')
+    if (mapping.session_id) {
+      const live = ctx.agents.get(mapping.session_id)
+      if (live !== undefined) {
+        ensureSessionPreset(mapping.session_id)
+        await bindSessionToWorkspace(mapping, mapping.session_id)
+        setTitle(live, mapping)
+        return mapping
+      }
+      try {
+        const resumed = await ctx.agents.resume({ resumeSessionId: mapping.session_id })
+        mapping.handle = resumed
+        ensureSessionPreset(mapping.session_id)
+        await bindSessionToWorkspace(mapping, mapping.session_id)
+        setTitle(resumed.agent, mapping)
+        return mapping
+      } catch (error) {
+        // 根会话丢失（harness 数据被清/换了 machine）：新建并回写 Go。
+        ctx.logger?.warn?.(`superagent: resume ${mapping.session_id} 失败，新建根会话：${String(error?.message ?? error)}`)
+      }
+    }
+    const ws = await ensureMappingWorkspace(mapping)
+    const cwd = ws?.path || sessionCwd
+    const sessionId = `qq-${randomUUID()}`
+    const agentOptions = ctx.get('agentDefaultModel')?.currentSelection?.()
+    const preset = await resolveDefaultPreset()
+    const handle = await ctx.agents.create({
+      sessionId,
+      meta: { cwd, ...(preset === undefined ? {} : { agentPreset: preset.id }) },
+      ...(agentOptions === undefined ? {} : { agentOptions }),
+      ...(preset === undefined ? {} : {
+        setup: async (agentCtx) => { await preset.service.mount(agentCtx, preset.id) },
+      }),
+    })
+    const previousSessionId = mapping.session_id
+    mapping = {
+      ...mapping,
+      session_id: sessionId,
+      workspace_id: workspaceId,
+      group_id: groupId,
+      handle,
+    }
+    if (previousSessionId && previousSessionId !== sessionId) bySession.delete(previousSessionId)
+    byGroup.set(key, mapping)
+    bySession.set(sessionId, mapping)
+    ensureSessionPreset(sessionId)
+    if (ws !== undefined) await attachSessionToWorkspace(ws, sessionId, '根会话')
+    setTitle(handle.agent, mapping)
+    try {
+      const saved = await goWrite('/internal/qq/session', {
+        body: { workspace_id: workspaceId, group_id: groupId, session_id: sessionId },
+        dedupeKey: `session:${workspaceId}:${groupId}`,
+        label: '会话映射',
+      })
+      if (saved.queued) {
+        ctx.logger?.warn?.(`superagent: good-review 离线，会话映射已暂存待恢复后回写：${sessionId}`)
+      }
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 回写 harness_session_id 失败：${String(error?.message ?? error)}`)
+    }
+    return mapping
+  }
+
+  async function restoreMappings() {
+    try {
+      const data = await goRequest('/internal/qq/sessions')
+      for (const row of data.sessions ?? []) {
+        const key = groupKey(row.workspace_id, row.group_id)
+        const prev = byGroup.get(key)
+        const mapping = {
+          ...(prev ?? {}),
+          session_id: row.session_id,
+          workspace_id: row.workspace_id,
+          group_id: row.group_id,
+          project_id: row.project_id ?? prev?.project_id ?? '',
+          project_name: row.project_name || prev?.project_name || '',
+          workspace_name: row.workspace_name || prev?.workspace_name || '',
+          group_name: row.group_name || prev?.group_name || '',
+          dispatch_allowed: prev?.dispatch_allowed ?? true,
+          source_message_id: prev?.source_message_id ?? '',
+        }
+        byGroup.set(key, mapping)
+        bySession.set(row.session_id, mapping)
+        await bindSessionToWorkspace(mapping, row.session_id)
+      }
+      mappingsLoaded = true
+      mappingWarned = false
+      ctx.logger?.info?.(`superagent: 已恢复 ${bySession.size} 个群窗口映射`)
+    } catch (error) {
+      if (!mappingWarned) {
+        mappingWarned = true
+        ctx.logger?.warn?.(`superagent: 读取 Go 会话映射失败（之后自动重试，不再重复提示）：${String(error?.message ?? error)}`)
+      }
+    }
+  }
+
+  // ---------- 工具 ----------
+  const scopeProps = {
+    workspace_id: { type: 'string', description: '仅根会话可省略；子代理用 task_id' },
+    group_id: { type: 'string' },
+    task_id: { type: 'string' },
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'send_group_message',
+    description: '把一条消息发回当前群（只允许 super agent 根会话调用；子代理不能直接发群）。',
+    parameters: {
+      text: { type: 'string', required: true, description: '要发到群里的文本' },
+      reply_to: { type: 'string', description: '可选：引用的群消息 message_id' },
+      mention_user_id: { type: 'string', description: '可选：@ 的成员 user_id' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      const sent = await goWrite('/internal/qq/send', {
+        method: 'POST',
+        body: {
+          workspace_id: mapping.workspace_id,
+          group_id: mapping.group_id,
+          text: args.text,
+          ...(args.reply_to ? { reply_to: args.reply_to } : {}),
+          ...(args.mention_user_id ? { mention_user_id: args.mention_user_id } : {}),
+        },
+        signal: exec.signal,
+        label: '群消息',
+      })
+      return sent.queued ? 'good-review 项目暂时离线，消息已暂存，恢复连接后自动发送到群' : '已发送到群'
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'dispatch_task',
+    description: '启动一个子代理先出计划（不等待结果；完成后 harness 自动通知根会话）。返回 task_id。',
+    parameters: {
+      title: { type: 'string', required: true, description: '任务标题' },
+      brief: { type: 'string', required: true, description: '任务说明/要求' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      requireDispatchAllowed(mapping)
+      const subagents = ctx.get('subagents')
+      if (subagents === undefined) throw new Error('harness 未加载 subagent 服务')
+      const sub = subagents
+      const taskId = `t_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      // 派发前预留子代理身份：写入 tasks.external_id，并带给子代理去调用 MCP；
+      // MCP 会按 task_id + subagent_id + group_id + project_id 对照数据库校验，防止越权查别的项目。
+      const subagentId = randomUUID()
+      const promptText = [
+        `你是项目群任务子代理（subagent_id=${subagentId}），当前阶段只出计划（不执行、不写产物文件）。`,
+        `任务身份：task_id=${taskId}; subagent_id=${subagentId}; workspace_id=${mapping.workspace_id}; group_id=${mapping.group_id}; project_id=${mapping.project_id || ''}`,
+        `任务标题：${args.title}`,
+        `任务说明：${args.brief}`,
+        '读项目资料时调用 good-review 的 MCP 工具：mcp__good-review__list_project_files / mcp__good-review__search_project_files / mcp__good-review__read_project_file / mcp__good-review__view_image。每次调用必须原样传范围参数 workspace_id、group_id、project_id、task_id、subagent_id（取上面的任务身份值）；MCP 会在数据库里校验子代理身份，缺项、填错或查询其他群/项目会被拒绝。',
+        '最后只输出计划文本，计划里必须写明唯一的产物文档名 doc_name（如 文档a.md）。',
+      ].join('\n')
+      const activation = await sub.startActivation({
+        provider: 'spawn',
+        label: args.title.slice(0, 40),
+        childId: subagentId,
+        prompt: [{ type: 'text', text: promptText }],
+        parent: exec.agent,
+        delivery: 'parent',
+        maxDepth: 1,
+        signal: exec.signal,
+      })
+      activations.set(taskId, { activation, childId: activation.childId })
+      ensureSessionPreset(activation.childId)
+      const childWorkspace = await ensureMappingWorkspace(mapping)
+      if (childWorkspace !== undefined) await attachSessionToWorkspace(childWorkspace, activation.childId, '子代理会话')
+      const taskBody = {
+        task_id: taskId,
+        kind: 'task',
+        project_id: mapping.project_id || '',
+        workspace_id: mapping.workspace_id,
+        group_id: mapping.group_id,
+        source_message_id: mapping.source_message_id || '',
+        requester_id: mapping.requester_id || '',
+        requester_name: mapping.requester_name || '',
+        title: args.title,
+        brief: args.brief,
+        status: 'planning',
+        parent_session_id: mapping.session_id,
+        external_id: activation.childId,
+        subagent_name: activation.name,
+      }
+      rememberTask({
+        ...taskBody,
+        plan: '',
+        plan_version: 0,
+        doc_name: '',
+      })
+      const synced = await goWrite('/internal/tasks/sync', {
+        method: 'POST',
+        body: taskBody,
+        signal: exec.signal,
+        label: '任务台账同步',
+      })
+      if (synced.data?.task !== undefined) rememberTask(synced.data.task)
+      return `已派发子代理 ${activation.name}，task_id=${synced.data?.task?.task_id ?? taskId}${synced.queued ? '（good-review 离线，台账已暂存待恢复后同步）' : ''}`
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'dispatch_query',
+    description: '#项目查询 专用：启动一次性只读查询子代理（kind=project_query，status=querying）读本项目资料回答问题；完成后报告会回到本会话，由你汇总发群。',
+    parameters: {
+      question: { type: 'string', required: true, description: '群成员在 #项目查询 后面的原始问题' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      // #项目查询 对群成员开放（只读查询，不看 dispatch_admins 派活权限）。
+      const subagents = ctx.get('subagents')
+      if (subagents === undefined) throw new Error('harness 未加载 subagent 服务')
+      const sub = subagents
+      const question = String(args.question ?? '').trim()
+      if (question === '') throw new Error('question 必填')
+      // 同一入站消息只对应一条任务（Go 的 tasks 按来源唯一）。子代理失败/超时后模型可能再次
+      // dispatch_query：直接返回该消息已有查询任务，不再派新子代理、也不撞 Go 409。
+      const sourceMessageId = mapping.source_message_id || ''
+      if (sourceMessageId !== '') {
+        const existing = [...taskCache.values()].find(task =>
+          task.kind === 'project_query' &&
+          task.workspace_id === mapping.workspace_id &&
+          task.group_id === mapping.group_id &&
+          task.source_message_id === sourceMessageId)
+        if (existing !== undefined) {
+          const reason = existing.error ? `；失败原因：${String(existing.error).slice(0, 200)}` : ''
+          return `该入站消息已发起过项目查询（task_id=${existing.task_id}，status=${existing.status}${reason}），不重复派发子代理。请直接用 send_group_message 把当前状态/结果/失败原因告诉群里，不要再次调用 dispatch_query。`
+        }
+      }
+      const taskId = `q_${randomUUID().replaceAll('-', '').slice(0, 16)}`
+      const subagentId = randomUUID()
+      const promptText = [
+        `你是本群的只读项目查询子代理（subagent_id=${subagentId}），只回答这一次查询，不进入计划/评审流程，不写产物、不修改任何任务或配置。`,
+        `任务身份：task_id=${taskId}; subagent_id=${subagentId}; workspace_id=${mapping.workspace_id}; group_id=${mapping.group_id}; project_id=${mapping.project_id || ''}`,
+        `群成员的问题：${question}`,
+        '查项目资料（本项目群聊记录、群文件）只能调用 good-review 的 MCP 只读工具：mcp__good-review__list_project_files / mcp__good-review__search_project_files / mcp__good-review__read_project_file / mcp__good-review__view_image。每次调用必须原样传 workspace_id、group_id、project_id、task_id、subagent_id（取上面的任务身份值）；MCP 会校验子代理身份，缺项、填错或查询其它群/项目会被拒绝。',
+        '不要写文件、不要改任务、不要发送群消息。若问题需要查看本机实时状态（如正在运行的程序/进程数）：直接用 pwsh 工具执行只读命令，例如 `Get-Process | Select-Object -ExpandProperty Name | Sort-Object -Unique` 或 `(Get-Process).Count`。不要用 cua_run_code 里的 child_process/exec 调用系统命令——PTC 环境禁止创建子进程，会全部失败、白费轮次。禁止任何修改操作。',
+        '最后只输出一份可直接发到群里的中文最终回答：先给结论，再列依据/来源；不要把思考过程、英文草稿或工具排查过程写进正文；查不到就如实说明查不到，禁止编造。',
+      ].join('\n')
+      const activation = await sub.startActivation({
+        provider: 'spawn',
+        label: `项目查询：${question.slice(0, 24)}`,
+        childId: subagentId,
+        prompt: [{ type: 'text', text: promptText }],
+        parent: exec.agent,
+        delivery: 'parent',
+        maxDepth: 1,
+        signal: exec.signal,
+      })
+      activations.set(taskId, { activation, childId: activation.childId })
+      ensureSessionPreset(activation.childId)
+      const childWorkspace = await ensureMappingWorkspace(mapping)
+      if (childWorkspace !== undefined) await attachSessionToWorkspace(childWorkspace, activation.childId, '查询子代理')
+      const taskBody = {
+        task_id: taskId,
+        kind: 'project_query',
+        project_id: mapping.project_id || '',
+        workspace_id: mapping.workspace_id,
+        group_id: mapping.group_id,
+        source_message_id: mapping.source_message_id || '',
+        requester_id: mapping.requester_id || '',
+        requester_name: mapping.requester_name || '',
+        title: question.slice(0, 80),
+        brief: question,
+        status: 'querying',
+        parent_session_id: mapping.session_id,
+        external_id: activation.childId,
+        subagent_name: activation.name,
+      }
+      rememberTask({ ...taskBody, plan: '', plan_version: 0, doc_name: '' })
+      let synced
+      try {
+        synced = await goWrite('/internal/tasks/sync', {
+          method: 'POST',
+          body: taskBody,
+          signal: exec.signal,
+          label: '查询台账同步',
+        })
+      } catch (error) {
+        if (error?.goStatus === 409) {
+          // 并发/缓存缺失时仍可能撞来源唯一键：收掉刚启动的子代理和本地缓存条目，交还模型处理。
+          taskCache.delete(taskId)
+          persistLocalState()
+          activations.delete(taskId)
+          try { await activation.dispose?.() } catch {}
+        }
+        throw error
+      }
+      if (synced.data?.task !== undefined) rememberTask(synced.data.task)
+      // 查询子代理结束时由插件直接回写任务状态（查询任务不要求管理员权限，不能让根会话代调 update_task）。
+      if (activation.result !== undefined && typeof activation.result.then === 'function') activation.result.then(async result => {
+        const ok = result?.stopReason === 'completed'
+        const text = (result?.output ?? [])
+          .filter(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim() !== '')
+          .map(part => part.text.trim())
+          .join('\n\n')
+          .trim()
+        try {
+          const finished = await goWrite('/internal/tasks/sync', {
+            method: 'POST',
+            body: {
+              task_id: taskId,
+              status: ok ? 'succeeded' : 'failed',
+              result_summary: text.slice(0, 4000),
+              ...(ok ? {} : { error: String(result?.diagnostic ?? `stopReason=${result?.stopReason ?? ''}`).slice(0, 500) }),
+              ended_at: Math.floor(Date.now() / 1000),
+            },
+            label: '查询结果同步',
+          })
+          if (finished.data?.task !== undefined) rememberTask(finished.data.task)
+        } catch (error) {
+          ctx.logger?.warn?.(`superagent: 查询任务 ${taskId} 结果回写失败：${String(error?.message ?? error)}`)
+        }
+      }).catch(error => {
+        ctx.logger?.warn?.(`superagent: 查询任务 ${taskId} 结束回调异常：${String(error?.message ?? error)}`)
+      })
+      return `已启动只读查询子代理（task_id=${synced.data?.task?.task_id ?? taskId}，status=querying）。报告返回后会通知你；请直接把报告与来源用 send_group_message 发到群里，不要调用 update_task${synced.queued ? '（good-review 离线，台账已暂存待恢复后同步）' : ''}`
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'list_tasks',
+    description: '列出本群当前任务（按状态可筛选）。',
+    parameters: {
+      status: { type: 'string', description: '可选：planning/plan_review/executing/succeeded/failed/cancelled/querying' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      const qs = new URLSearchParams({ workspace_id: mapping.workspace_id, group_id: mapping.group_id })
+      if (args.status) qs.set('status', args.status)
+      try {
+        const data = await goRequest(`/internal/tasks/list?${qs.toString()}`, { signal: exec.signal })
+        for (const task of data.tasks ?? []) rememberTask(task)
+        return JSON.stringify(data.tasks ?? [])
+      } catch (error) {
+        if (!isTransientGoError(error) || exec.signal?.aborted) throw error
+        const local = [...taskCache.values()].filter(task =>
+          task.workspace_id === mapping.workspace_id &&
+          task.group_id === mapping.group_id &&
+          (!args.status || task.status === args.status))
+        return JSON.stringify(local)
+      }
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'get_task',
+    description: '读取一个任务的详情（状态、plan、doc_name、产物）。',
+    parameters: {
+      task_id: { type: 'string', required: true, description: '任务号，如 t_xxx' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      const task = await groupTask(args.task_id, mapping, exec.signal)
+      try {
+        const artifacts = await goRequest(`/internal/tasks/get?task_id=${encodeURIComponent(args.task_id)}`, { signal: exec.signal })
+        return JSON.stringify({ task, artifacts: artifacts.artifacts ?? [] })
+      } catch (error) {
+        if (isTransientGoError(error) && !exec.signal?.aborted) {
+          return JSON.stringify({ task, artifacts: [], offline: true })
+        }
+        throw error
+      }
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'update_task',
+    description: '更新本群任务台账：写入计划正文、产物文档名 doc_name、状态与结果摘要。子代理完成计划后由根会话调用（status=plan_review 时 doc_name 必填）。',
+    parameters: {
+      task_id: { type: 'string', required: true },
+      status: { type: 'string', description: '可选：plan_review / executing / succeeded / failed / cancelled' },
+      plan: { type: 'string', description: '计划正文' },
+      doc_name: { type: 'string', description: '产物文档名（逐字符保存）' },
+      result_summary: { type: 'string', description: '结果摘要' },
+      error: { type: 'string', description: '失败原因' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      requireDispatchAllowed(mapping)
+      let task
+      try {
+        task = await groupTask(args.task_id, mapping, exec.signal)
+      } catch (error) {
+        // good-review 离线且本地任务缓存缺失：允许用参数直接落暂存异步（项目恢复后补发）
+        if (isTransientGoError(error) && !exec.signal?.aborted) {
+          task = {
+            task_id: args.task_id,
+            workspace_id: mapping.workspace_id,
+            group_id: mapping.group_id,
+            project_id: mapping.project_id || '',
+            plan_version: 0,
+            doc_name: '',
+          }
+        } else {
+          throw error
+        }
+      }
+      if (args.status !== undefined && args.status !== '' && !['plan_review', 'executing', 'succeeded', 'failed', 'cancelled'].includes(args.status)) {
+        throw new Error(`不支持的状态：${args.status}`)
+      }
+      if (args.status === 'plan_review' && !((args.doc_name ?? task.doc_name ?? '').trim() !== '')) {
+        throw new Error('计划评审前必须提供 doc_name')
+      }
+      const body = {
+        task_id: task.task_id,
+        workspace_id: mapping.workspace_id,
+        group_id: mapping.group_id,
+        ...(args.status ? { status: args.status } : {}),
+        ...(args.plan ? { plan: args.plan } : {}),
+        ...(args.doc_name ? { doc_name: args.doc_name } : {}),
+        ...(args.result_summary ? { result_summary: args.result_summary } : {}),
+        ...(args.error ? { error: args.error } : {}),
+      }
+      if (args.status === 'succeeded' || args.status === 'failed' || args.status === 'cancelled') {
+        body.ended_at = Math.floor(Date.now() / 1000)
+      }
+      if (args.status === 'plan_review' && args.plan !== undefined) {
+        body.plan_version = (Number(task.plan_version) || 0) + 1
+      }
+      const synced = await goWrite('/internal/tasks/sync', {
+        method: 'POST',
+        body,
+        signal: exec.signal,
+        label: '任务台账同步',
+      })
+      const syncedTask = synced.data?.task ?? { ...task, ...body }
+      rememberTask(syncedTask)
+      const eventRes = await goWrite('/internal/tasks/event', {
+        method: 'POST',
+        body: {
+          task_id: task.task_id,
+          kind: 'plan_updated',
+          detail: JSON.stringify({ status: syncedTask?.status, doc_name: syncedTask?.doc_name }),
+        },
+        signal: exec.signal,
+        label: '任务事件',
+      })
+      const suffix = synced.queued || eventRes.queued ? '（good-review 离线，已暂存待恢复后同步）' : ''
+      return `已更新任务 ${task.task_id}：status=${syncedTask?.status ?? ''} doc_name=${syncedTask?.doc_name ?? ''}${suffix}`
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'revise_task',
+    description: '把群里的修改意见交给同一个任务子代理（仍处于计划模式）；doc_name 必须与任务记录完全一致。',
+    parameters: {
+      task_id: { type: 'string', required: true },
+      doc_name: { type: 'string', required: true, description: '必须与任务计划声明的产物文档名逐字符一致' },
+      feedback: { type: 'string', required: true },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      requireDispatchAllowed(mapping)
+      const task = await groupTask(args.task_id, mapping, exec.signal)
+      if (task.doc_name !== args.doc_name) throw new Error(`doc_name 不匹配：任务声明为 ${task.doc_name || '（空）'}`)
+      if (task.status !== 'plan_review') throw new Error(`任务状态是 ${task.status}，不在计划评审中`)
+      await sendToChild(mapping, task, `修改意见（doc_name=${args.doc_name}）：${args.feedback}`, exec.signal)
+      await goWrite('/internal/tasks/event', {
+        method: 'POST',
+        body: { task_id: args.task_id, kind: 'revision_requested', detail: JSON.stringify({ doc_name: args.doc_name }) },
+        signal: exec.signal,
+        label: '任务事件',
+      })
+      return `已把修改意见转给子代理 ${task.subagent_name || task.external_id}`
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'approve_task',
+    description: '批准执行：仅在 doc_name 与任务记录完全一致时，把任务翻到 executing 并通知同一子代理正式开始执行。',
+    parameters: {
+      task_id: { type: 'string', required: true },
+      doc_name: { type: 'string', required: true },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      requireDispatchAllowed(mapping)
+      const task = await groupTask(args.task_id, mapping, exec.signal)
+      if (task.doc_name !== args.doc_name) throw new Error(`doc_name 不匹配：任务声明为 ${task.doc_name || '（空）'}`)
+      if (task.status !== 'plan_review') throw new Error(`任务状态是 ${task.status}，不能开工`)
+      const now = Math.floor(Date.now() / 1000)
+      const approved = await goWrite('/internal/tasks/sync', {
+        method: 'POST',
+        body: {
+          task_id: args.task_id,
+          status: 'executing',
+          approved_by: mapping.requester_id || '',
+          approved_at: now,
+          started_at: now,
+        },
+        signal: exec.signal,
+        label: '任务台账同步',
+      })
+      if (approved.data?.task !== undefined) rememberTask(approved.data.task)
+      await sendToChild(mapping, task, `计划已批准，正式执行文档 ${args.doc_name}；写出的产物文件名必须严格等于 ${args.doc_name}，不得改名、加后缀或另起别名。`, exec.signal)
+      await goWrite('/internal/tasks/event', {
+        method: 'POST',
+        body: { task_id: args.task_id, kind: 'approved', detail: JSON.stringify({ doc_name: args.doc_name }) },
+        signal: exec.signal,
+        label: '任务事件',
+      })
+      return `已批准任务 ${args.task_id}，通知子代理执行 ${args.doc_name}`
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'cancel_task',
+    description: '取消一个任务（停止对应子代理），doc_name 传入时必须与任务记录一致。',
+    parameters: {
+      task_id: { type: 'string', required: true },
+      doc_name: { type: 'string', description: '可选：校验用' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const mapping = requireRootMapping(exec)
+      requireDispatchAllowed(mapping)
+      const task = await groupTask(args.task_id, mapping, exec.signal)
+      if (args.doc_name !== undefined && task.doc_name !== args.doc_name) {
+        throw new Error(`doc_name 不匹配：任务声明为 ${task.doc_name || '（空）'}`)
+      }
+      const record = activations.get(args.task_id)
+      if (record !== undefined) {
+        await record.activation.dispose()
+        activations.delete(args.task_id)
+      } else {
+        const subagents = ctx.get('subagents')
+        if (subagents?.interrupt !== undefined && task.external_id) {
+          try {
+            await subagents.interrupt(task.external_id, { kind: 'user' })
+          } catch {
+            // 子代理不在线时忽略，只回写台账状态
+          }
+        }
+      }
+      const synced = await goWrite('/internal/tasks/sync', {
+        method: 'POST',
+        body: { task_id: args.task_id, status: 'cancelled', ended_at: Math.floor(Date.now() / 1000) },
+        signal: exec.signal,
+        label: '任务取消同步',
+      })
+      if (synced.data?.task !== undefined) rememberTask(synced.data.task)
+      return `已取消任务 ${args.task_id}`
+    },
+  }), {})
+
+  // ---------- HTTP 入口 ----------
+  const port = Number.parseInt(envString('GOOD_REVIEW_PLUGIN_PORT', '19300'), 10) || 19300
+  const pluginBuild = envString('GOOD_REVIEW_PLUGIN_BUILD', '')
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (req.method === 'GET' && url.pathname === '/qq/health') {
+        sendJson(res, 200, {
+          ok: true,
+          plugin: name,
+          build: pluginBuild,
+          sandbox: envString('DSH_PERMISSION_MODE', ''),
+          queued: outbox.length,
+          sessions: [...bySession.values()].map(item => ({
+            session_id: item.session_id,
+            workspace_id: item.workspace_id,
+            group_id: item.group_id,
+            project_id: item.project_id,
+          })),
+        })
+        return
+      }
+      if (!authorized(req)) {
+        sendJson(res, 401, { error: 'unauthorized' })
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/qq/shutdown') {
+        // 主程序检测到在线插件不是最新版时调用：先应答，再结束 dsh 进程由主程序重新拉起最新插件。
+        sendJson(res, 200, { ok: true, shuttingDown: true, build: pluginBuild })
+        setTimeout(() => process.exit(0), 100)
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/qq/inbound') {
+        const body = await readBody(req)
+        const workspaceId = String(body.workspace_id ?? '').trim()
+        const groupId = String(body.group_id ?? '').trim()
+        const text = String(body.text ?? '').trim()
+        if (workspaceId === '' || groupId === '' || text === '') {
+          sendJson(res, 400, { accepted: false, error: 'workspace_id、group_id、text 必填' })
+          return
+        }
+        // 拉一次群配置/项目映射；映射信息同时用于工具与子代理上下文。
+        let settings = {}
+        try {
+          settings = await goSettings(workspaceId, groupId)
+        } catch (error) {
+          ctx.logger?.warn?.(`superagent: 读取群配置失败：${String(error?.message ?? error)}`)
+        }
+        const fallbackProjectId = String(body.project_id ?? '').trim()
+        const mapping = await ensureRootSession(workspaceId, groupId, fallbackProjectId, settings)
+        applySettingsToMapping(mapping, settings, fallbackProjectId)
+        if (mapping.session_id) await bindSessionToWorkspace(mapping, mapping.session_id)
+        if (body.dispatch_allowed !== undefined) mapping.dispatch_allowed = Boolean(body.dispatch_allowed)
+        mapping.requester_id = String(body.requester_id ?? mapping.requester_id ?? '')
+        mapping.requester_name = String(body.requester_name ?? mapping.requester_name ?? '')
+        mapping.source_message_id = String(body.source_message_id ?? '')
+        const agent = ctx.agents.get(mapping.session_id)
+        if (agent === undefined) {
+          sendJson(res, 500, { accepted: false, error: '根会话不可用' })
+          return
+        }
+        setTitle(agent, mapping)
+        const taskSummary = await activeTasksSummary(mapping)
+        const promptText = [
+          '【角色】你是本群（机器人 × QQ群）的项目任务 super agent，只服务这个群窗口。',
+          '规则：',
+          '1) 群友只看得到 send_group_message 发出的内容，你在会话里打的普通文字他们完全看不到。因此每一轮结束前，无论结论、进度还是失败说明，都必须调用 send_group_message 发到群里，一次都不许省。',
+          '2) super agent 不亲自执行系统命令：不要调用 pwsh/bash/cua_run_code 等执行工具去查电脑状态或跑命令。需要执行命令、操作电脑、查实时信息的问题，用 dispatch_task 派子代理去做。',
+          '3) #项目查询：收到后必须调用 dispatch_query(question=<原问题>) 启动一次性只读查询子代理（任务 kind=project_query、status=querying，没有计划/批准流程）；你不要自己用 MCP 或任何工具去查答案。子代理完成通知回到本会话后，把它的报告内容与来源用 send_group_message 发到群里（mention_user_id 传发起人 user_id，reply_to 传原消息 message_id），不要调用 update_task（查询任务状态由插件自动回写）。',
+          '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
+          '5) #修改任务：在【本群进行中任务】里按 doc_name 逐字符全匹配找到对应 task_id（必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
+          '6) #开始任务：同样按 doc_name 全匹配找到 task_id 后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
+          '7) 需要核对项目资料/任务时可调用 mcp__good-review__* 只读工具（必须传 workspace_id、group_id、project_id、root_session_id，取下方【会话身份】值），不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
+          '8) dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
+          '',
+          taskSummary,
+          '',
+          `【会话身份】root_session_id=${mapping.session_id}; workspace_id=${workspaceId}; group_id=${groupId}; project_id=${mapping.project_id || ''}`,
+          '',
+          `【群任务指令】command=${body.command ?? ''}`,
+          `workspace_id=${workspaceId}; group_id=${groupId}; project_id=${mapping.project_id || ''}; task_enabled=${settings.task_enabled ?? true}`,
+          `发起人：${body.requester_name ?? ''}（${body.requester_id ?? ''}） dispatch_allowed=${mapping.dispatch_allowed}`,
+          `原消息 message_id=${body.source_message_id ?? ''}`,
+          '',
+          text,
+        ].join('\n')
+        agent.followup(createUserMessage({
+          content: [{ type: 'text', text: promptText }],
+          source: { kind: 'user' },
+        }))
+        sendJson(res, 200, { accepted: true, session_id: mapping.session_id })
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/qq/cancel') {
+        const body = await readBody(req)
+        const taskId = String(body.task_id ?? '').trim()
+        const record = activations.get(taskId)
+        if (record !== undefined) {
+          await record.activation.dispose()
+          activations.delete(taskId)
+        }
+        if (taskId !== '') {
+          try {
+            await goWrite('/internal/tasks/sync', {
+              method: 'POST',
+              body: { task_id: taskId, status: 'cancelled' },
+              label: '任务取消同步',
+            })
+          } catch {
+            // 台账回写失败不阻塞取消
+          }
+        }
+        sendJson(res, 200, { ok: true })
+        return
+      }
+      sendJson(res, 404, { error: 'not found' })
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 请求处理失败：${String(error?.stack ?? error)}`)
+      sendJson(res, 500, { error: String(error?.message ?? error) })
+    }
+  })
+
+  /**
+   * 群回复兜底：根会话每轮结束时若一次都没调用 send_group_message，就把本轮最后一段
+   * 助手文本自动发到群里。模型偶尔会忘掉「必须调工具回群」的规则（qwen 系更明显），
+   * 没有兜底时结论只会留在 DSH 会话里，群友永远看不到。
+   */
+  const turnReplies = new Map()
+  function observeTurnEvent(session, event) {
+    const sessionId = session?.id
+    if (sessionId === undefined || !bySession.has(sessionId)) return
+    if (event.type === 'turn/start') {
+      turnReplies.set(sessionId, { calledSend: false, text: '' })
+      return
+    }
+    if (event.type === 'tool/call') {
+      const state = turnReplies.get(sessionId)
+      if (state === undefined) return
+      if (event.data?.name === 'send_group_message') state.calledSend = true
+      return
+    }
+    if (event.type === 'assistant/message') {
+      const state = turnReplies.get(sessionId)
+      if (state === undefined) return
+      const texts = (event.data?.message?.content ?? [])
+        .filter(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim() !== '')
+        .map(part => part.text.trim())
+      if (texts.length > 0) state.text = texts.join('\n\n').trim()
+      return
+    }
+    if (event.type === 'turn/end') {
+      const state = turnReplies.get(sessionId)
+      turnReplies.delete(sessionId)
+      const mapping = bySession.get(sessionId)
+      if (state === undefined || state.calledSend || state.text === '' || mapping === undefined) return
+      ctx.logger?.info?.(`superagent: 根会话 ${sessionId} 本轮没有调用 send_group_message，自动把结论发回群`)
+      void goWrite('/internal/qq/send', {
+        method: 'POST',
+        body: {
+          workspace_id: mapping.workspace_id,
+          group_id: mapping.group_id,
+          text: state.text,
+          ...(mapping.source_message_id ? { reply_to: mapping.source_message_id } : {}),
+        },
+        label: '群消息兜底',
+      }).catch(error => {
+        ctx.logger?.warn?.(`superagent: 群回复兜底失败：${String(error?.message ?? error)}`)
+      })
+    }
+  }
+  ctx.on?.('session/event', observeTurnEvent, { global: true })
+
+  ctx.effect(() => {
+    server.listen(port, '127.0.0.1', () => {
+      ctx.logger?.info?.(`superagent: 插件入口已监听 http://127.0.0.1:${port}（Go=${goBaseUrl()}，outbox=${outboxPath}）`)
+    })
+    startBackgroundLoop()
+    return () => {
+      closing = true
+      if (loopTimer !== null) {
+        clearInterval(loopTimer)
+        loopTimer = null
+      }
+      server.close()
+      for (const record of activations.values()) {
+        void record.activation.dispose().catch(() => {})
+      }
+      activations.clear()
+    }
+  }, 'superagent.http')
+
+  loadLocalState()
+  void restoreMappings()
+}

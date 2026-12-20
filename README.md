@@ -33,7 +33,7 @@
 - **群聊上下文感知**：基于最近的群聊记录生成上下文相关的锐评，不是无脑随机回复
 - **插件式指令扩展**：在 `prompt_system.yaml` 里加配置即可新增同类型指令变体，无需改代码
 - **群内动态添加指令**：在群里 @机器人即可动态增删自定义指令，无需重启
-- **白名单机制**：只响应指定群（QQ 官方机器人为 `group_openid`），安全可控
+- **全量接入 + 群级开关**：所有机器人账号与群的消息一律接收落库；是否推给 Agent 由管理端维护的 `group_settings`（`chat_enabled` / `task_enabled`）决定，新群默认只留档不回复，安全可控
 - **纯内网通信**：AstrBot 桥接插件通过本地 HTTP 推送事件，无需公网 IP
 - **单二进制部署**：编译为单个可执行文件，丢到服务器上就能跑
 - **人格系统**：每条指令可配 5 维人格（身份/性格/关系/情绪/系统指令），回复有性格但有边界
@@ -117,15 +117,17 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 
 ## ⚙ 配置说明
 
+> 「哪些机器人在哪些群、谁说了算」已迁到 PostgreSQL 数据库（`group_settings` / `workspace_settings` / `project_groups`），由管理端「机器人与群」「项目」页维护（接口见 `/api/projects`、`/api/group-settings`、`/api/workspace-settings`）；`config.yaml` 只保留全局运行参数。新群默认 `chat_enabled=0` / `task_enabled=0`（只留档），群内 `#启动` / `#关闭` 与面板开关写同一个字段。
+
 | 配置项                         | 说明                              | 示例值                        |
 |-----------------------------|---------------------------------|----------------------------|
 | `im.api_base`               | 所有账号默认的出站地址（实现端动作服务） | `http://127.0.0.1:6199` |
 | `im.echo_self_messages`     | 实现端是否回传机器人自己发的消息（NapCat 会，AstrBot 桥不会）；true 时回复靠回传事件入库、本地不再重复记录 | `false` |
 | `im.accounts`               | 可选：多实现端时按账号覆盖出站地址 `[{id, api_base}]`；`id` = `平台名_接收账号` | 一般不用配 |
-| `bot.allow_groups`          | 允许响应的群（QQ 官方机器人填 `group_openid`；`*` 表示全部群；支持逗号分隔字符串或 YAML 列表） | `123456,789012`            |
-| `bot.allow_workspace_accounts`    | 允许自动开通的工作空间 ID：`平台名_账号类型_接收账号`（如 `qq_official_bot_1906xxxx`；`*` 表示全部；支持 YAML 列表或逗号分隔字符串） | `["qq_official_bot_1906xxxx"]` |
-| `bot.record_only_accounts` | 只记录不回复的工作空间 ID（写法同 `allow_workspace_accounts`，但不接受 `*`）：消息照常入库、打图片标签、进群聊缓存，只是不 @ 回复、不接私聊、不主动接话；被 @ 或私聊只回一句"我是备用号，不负责回答"。主备双号时给备份号配这里 | `["qq_official_bot_1904xxxx"]` |
-| `bot.proactive_enabled`     | 主动插话：没被 @ 时也先由大模型判定要不要接话 | `false`                    |
+| `database.*`                | PostgreSQL 连接：`host` / `port` / `dbname` / `user` / `sslmode` / `schema`（可选）；密码在 `secret.yaml` 的 `database_password`（或 `GOOD_REVIEW_DATABASE_PASSWORD`）。旧 SQLite `state.db` 可用 `go run ./cmd/migrate-sqlite-to-pg` 迁移 | `127.0.0.1:5432` / `good_review` |
+| `files.root`                | 统一文件存储根目录（小型网盘）：按内容寻址落盘 `<root>/objects/<sha256 前两位>/<sha256>`；大小与 sha256 都一致即同一个文件，跨群/跨机器人只存一份；项目通过数据库里的群映射查 `local_path` | `data/files` |
+| `files.max_size_mb` / `allowed_types` / `download_timeout_sec` / `max_attempts` / `concurrency` / `scan_interval_sec` | 群文件后台下载的单文件大小上限、类型白名单、超时、重试、并发与扫描间隔 | 见 `config.yaml` 注释 |
+| `bot.proactive_enabled`     | 主动插话：没被 @ 时也先由大模型判定要不要接话（仅主号群且 `chat_enabled=1` 生效） | `false`                    |
 | `bot.proactive_cooldown_sec`| 主动发言后该群冷却秒数（期间不再判定；0=不冷却）        | `0`                        |
 | `bot.proactive_max_streak`  | 同一话题最多连续主动发言次数（0=不主动发言）              | `5`                        |
 | `bot.proactive_judge_interval_sec` | 两次判定的最小间隔（秒，0=不设；从上次判定开始计时）            | `0`                        |
@@ -162,7 +164,7 @@ AstrBot 只负责平台接入：收到消息后由桥接插件转成 OneBot 12 �
 | `pipeline.*`                | 各节点的批量/凑批/并发/重试/容量/空闲回收/排空；详见 `config/config_example.yaml` | 默认即可 |
 | `assets.*`                  | 后台补标签、消息描述预算、原图副本与台账保留；详见 `config/config_example.yaml` | 默认即可 |
 
-`pipeline` 与 `assets` 的大部分参数可以在运行时通过 `state.db` 的 `settings` 表覆盖（键为 `pipeline` / `assets`，值为同名字段 JSON），库里的值优先于 `config.yaml`，约 30 秒生效。
+`pipeline` 与 `assets` 的大部分参数可以在运行时通过 PostgreSQL 的 `settings` 表覆盖（键为 `pipeline` / `assets`，值为同名字段 JSON），库里的值优先于 `config.yaml`，约 30 秒生效。
 
 ### Web 管理面板
 
@@ -216,7 +218,7 @@ rules:
 1. `internal.reply_requirement`：@ 回复时 system prompt 里的【要求】句
 2. `internal.batch_reply_requirement`：批量回复时追加在【要求】后的批量契约；要求按【需要回复的消息】里的 id 逐条作答，不合并、不遗漏
 3. `internal.proactive_requirement`：主动接话时替代【要求】句的版本
-4. `internal.proactive_judge`：没有被 @ 时，判断“本批候选里哪些消息值得主动回复”的裁判提示词；对每条候选逐条输出 `judgements`（`id / reply / long_form / reason`，`reply` 默认 false），代码只取 `reply=true` 的进入生成，被点名的候选强制补回
+4. `internal.proactive_judge`：没有被 @ 时，判断“本批候选里哪些消息值得主动回复”的裁判提示词；只输出需要回复的候选 `judgements`（`id / reply / long_form / reason`，出现即 `reply=true`），不需要回复的不出现，被点名的候选强制补回
 5. `internal.add_persona`：`#添加人格` 生成 prompt + persona 时发给大模型的系统提示词
 6. `internal.reply_rewrite`：模型出稿后，把多条草稿发回来逐条改写成最多 N 句短句（N 见 `llm.reply_max_sentences`）的排版提示词；请求里会附上机器人身份、生成回复时用的群聊记录和每条草稿，并要求保持原回复的语气
 7. `internal.image_describe`：图片入库时生成与聊天语境无关的内容摘要（类型 / 主题 / 信息量 / 是否有文字），写入全局图库 `image_notes`，供候选列表判断是否值得看原图
@@ -276,9 +278,9 @@ good-review-master/
 │   ├── tagger.go             # 降采样 → ImageID → 查图库 → 写描述
 │   ├── image.go              # 全局图库读写
 │   └── jobs.go               # 后台补打 worker
-├── policy/                   # 策略域：群白名单 / 账号开通 / 只记录不回复（纯函数）
+├── policy/                   # 策略域：管理指令管理员 / 派活权限判定（纯函数，输入来自数据库）
 │   └── policy.go
-├── state/                    # 存储：共享 SQLite 档案，一张表一类文件
+├── state/                    # 存储：共享 PostgreSQL 档案，一张表一类文件
 │   ├── state.go              # Scope 门面 + 公共类型
 │   ├── schema.go             # 建表 + 版本迁移
 │   └── messages.go / anchors.go / directory.go / persona.go / images.go / jobs.go / ops.go
@@ -370,7 +372,7 @@ version → (无内部依赖)
 IM ingress POST /im/event/{account} → 按 {platform}_{account} 开通/加载工作空间
   → bot.AcceptEvent：去重（O(1) message_id 集合）→ 写前置的 pipeline 分区缓冲
   → 前置 sync（bot/domains.go → workspace.PrepareBatch）
-     → 白名单（policy.AllowsStream）→ 按 rune 截断 → 批量补名 → 同步入库拿 RowID
+     → 全量接收 → 按 rune 截断 → 批量补名 → 同步入库拿 RowID（file 消息段写入 message_files）
      → 择路（bot/router.go）：管理指令 → command 工作流，其余 → chat 工作流
   → chat · assets（bot/domains.go → assets.Tagger）
      → 图片降采样 → ImageID → 查全局图库 / 写描述 → 没打完的记欠条等后台补
@@ -520,7 +522,7 @@ cd tests/e2e && pnpm test
 ### 工程健壮性
 
 - **显式依赖注入，零 `init()` 副作用**：所有组件在 `main()` 自上而下构造。
-- **防御性**：白名单群、消息按 rune 截断、@检测以标准 mention 为主并用唯一昵称兜底、配置缺失自动从模板生成并退出。
+- **防御性**：群级开关默认关闭只留档、消息按 rune 截断、@检测以标准 mention 为主并用带边界的唯一昵称兜底（同群存在第二个机器人时禁用昵称兜底）、机器人发言不作触发源、配置缺失自动从模板生成并退出。
 - **可观测性**：zap + lumberjack 双输出（控制台 + 文件 20MB 轮转、30 天保留、gzip）。
 - **Web 面板**：`//go:embed` 内嵌 SPA、JWT(HS256) 鉴权、无免密模式。
 

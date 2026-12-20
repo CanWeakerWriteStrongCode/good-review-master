@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"good-review-master/config"
 	"good-review-master/conversation"
 	"good-review-master/onebot"
 )
@@ -365,83 +364,72 @@ func Test启动找不到人格就跳过加载(t *testing.T) {
 	}
 }
 
-// Test会话开关缺省回落配置 内存里没有这条会话的记录时，
-// 由 bot.agent_default_enabled 决定；显式设置过一次之后就以记录为准。
-func Test会话开关缺省回落配置(t *testing.T) {
-	on := &Router{
-		agentGate: map[string]bool{},
-		appCfg:    staticSnapshot(&config.Config{AgentDefaultEnabled: true}),
+// Test会话开关缺省关闭 没有配置行的会话默认关闭（只留档）；
+// 注入了 group_settings 时以 group_settings.chat_enabled 为唯一事实源。
+func Test会话开关缺省关闭(t *testing.T) {
+	mem := &Router{agentGate: map[string]bool{}}
+	if mem.AgentEnabled("g1") {
+		t.Fatal("内存模式下没设置过的会话应当默认关闭")
 	}
-	if !on.AgentEnabled("g1") {
-		t.Fatal("没设置过时应回落到 agent_default_enabled=true")
-	}
-	on.SetAgentEnabled("g1", false)
-	if on.AgentEnabled("g1") {
-		t.Fatal("显式关过之后不应再回落成默认值")
+	mem.SetAgentEnabled("g1", true)
+	if !mem.AgentEnabled("g1") {
+		t.Fatal("显式设置打开后才应当是开着的")
 	}
 
-	off := &Router{
-		agentGate: map[string]bool{},
-		appCfg:    staticSnapshot(&config.Config{}),
+	settings := newFakeGroupSettings()
+	r := &Router{settings: settings}
+	if r.AgentEnabled("g1") {
+		t.Fatal("未配置的群应当默认关闭")
 	}
-	if off.AgentEnabled("g1") {
-		t.Fatal("没设置过且默认关闭时应当是关着的")
+	r.SetAgentEnabled("g1", true)
+	if !r.AgentEnabled("g1") {
+		t.Fatal("#启动 后的群应当开启")
 	}
-}
-
-// fakeGateStore 记录会话开关的落库调用。
-type fakeGateStore struct {
-	saved  map[string]bool
-	called int
-}
-
-func (f *fakeGateStore) SaveGroupGate(chatID string, enabled bool) error {
-	f.called++
-	f.saved[chatID] = enabled
-	return nil
+	// 私聊默认开启普通聊天。
+	if !r.AgentEnabled("private:u9") {
+		t.Fatal("私聊应当默认开启")
+	}
 }
 
 // Test会话开关落库 #启动 / #关闭 不能只在内存里生效：
-// 注入了 store 就必须写下去，重启后恢复才认得这个群被关过。
+// 注入了 group_settings 就必须写 chat_enabled（与面板开关同一个字段）。
 func Test会话开关落库(t *testing.T) {
 	e := newSwitchTestEnv(t)
-	store := &fakeGateStore{saved: make(map[string]bool)}
-	e.router.SetAgentGateStore(store)
+	settings := newFakeGroupSettings()
+	settings.admins[e.groupID] = []string{"1"}
+	e.router.SetGroupSettings(settings)
 
 	start := gateGroupEvent(e.groupID, "@bot(u1) #启动")
 	e.router.RunInternalCommand(context.Background(), start, e.groupID, start.PlainText(), true)
-	if enabled, ok := store.saved[e.groupID]; !ok || !enabled {
-		t.Fatalf("#启动 应当落库为开，saved=%+v", store.saved)
+	if !settings.chat[e.groupID] {
+		t.Fatalf("#启动 应当把 chat_enabled 写为开，实际 %+v", settings.chat)
 	}
 
 	stop := gateGroupEvent(e.groupID, "@bot(u1) #关闭")
 	e.router.RunInternalCommand(context.Background(), stop, e.groupID, stop.PlainText(), true)
-	if enabled, ok := store.saved[e.groupID]; !ok || enabled {
-		t.Fatalf("#关闭 应当落库为关，saved=%+v", store.saved)
+	if settings.chat[e.groupID] {
+		t.Fatalf("#关闭 应当把 chat_enabled 写为关，实际 %+v", settings.chat)
 	}
-	if store.called != 2 {
-		t.Fatalf("两次指令应当各写一次库，实际 %d 次", store.called)
+	if len(settings.setCalls) != 2 {
+		t.Fatalf("两次指令应当各写一次库，实际 %d 次", len(settings.setCalls))
 	}
 }
 
-// Test恢复会话开关 启动时读回来的值直接生效，且不回写数据库
-// （回写只会白抬 settings 的自增号）。
-func Test恢复会话开关(t *testing.T) {
-	store := &fakeGateStore{saved: make(map[string]bool)}
-	r := &Router{
-		agentGate:      map[string]bool{},
-		appCfg:         staticSnapshot(&config.Config{AgentDefaultEnabled: true}),
-		agentGateStore: store,
-	}
-	r.RestoreAgentGates(map[string]bool{"g1": false, "g2": true})
+// Test群配置为唯一事实源 启动/面板写进 group_settings 的值直接生效，
+// 无需再在 Router 内存里恢复一份。
+func Test群配置为唯一事实源(t *testing.T) {
+	settings := newFakeGroupSettings()
+	settings.chat["g1"] = false
+	settings.chat["g2"] = true
+	r := &Router{settings: settings}
 
 	if r.AgentEnabled("g1") {
-		t.Fatal("恢复后 g1 应当是关着的")
+		t.Fatal("g1 应当是关着的")
 	}
 	if !r.AgentEnabled("g2") {
-		t.Fatal("恢复后 g2 应当是开着的")
+		t.Fatal("g2 应当是开着的")
 	}
-	if store.called != 0 {
-		t.Fatalf("恢复不应回写数据库，实际写了 %d 次", store.called)
+	if len(settings.setCalls) != 0 {
+		t.Fatalf("读取不应回写数据库，实际写了 %d 次", len(settings.setCalls))
 	}
 }

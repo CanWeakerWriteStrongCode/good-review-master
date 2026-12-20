@@ -1,5 +1,18 @@
 import { i18n } from '@/locale'
-import type { AccountInfo, AlertItem, GroupInfo, BotStatus, Message, WorkspaceInfo, APIResponse } from './types'
+import type {
+  AccountInfo,
+  AlertItem,
+  BotStatus,
+  GroupInfo,
+  GroupSettingView,
+  Message,
+  ProjectGroupView,
+  ProjectRequest,
+  ProjectView,
+  WorkspaceInfo,
+  WorkspaceSettingView,
+  APIResponse,
+} from './types'
 
 /** 模块级的接口报错文案同样走语言包，直接问全局实例（这里不是组件） */
 function tt(key: string, named?: Record<string, unknown>): string {
@@ -42,14 +55,9 @@ export function handleUnauthorized(): never {
   throw new Error(tt('api.unauthorized'))
 }
 
-/** 发一个 GET 并拆掉信封。非信封响应（pprof）见 diagnostics.ts。 */
-export async function request<T>(url: string): Promise<T> {
+/** 拆信封：GET / POST / PUT / DELETE 共用同一套鉴权与错误判定。 */
+function unwrapResponse<T>(res: UniApp.RequestSuccessCallbackResult | null): T {
   // 请求没到服务器（断网、超时）：没有 HTTP 响应，也就没有 msg 可弹
-  const res = await uni.request({
-    url: BASE_URL + url,
-    method: 'GET',
-    header: { ...getAuthHeader(), ...getLangHeader() },
-  }).catch(() => null)
   if (!res) {
     throw new Error(tt('api.network'))
   }
@@ -75,6 +83,31 @@ export async function request<T>(url: string): Promise<T> {
     throw new Error(body.msg || tt('api.unknown'))
   }
   return body.data
+}
+
+/** 发一个 GET 并拆掉信封。非信封响应（pprof）见 diagnostics.ts。 */
+export async function request<T>(url: string): Promise<T> {
+  const res = await uni.request({
+    url: BASE_URL + url,
+    method: 'GET',
+    header: { ...getAuthHeader(), ...getLangHeader() },
+  }).catch(() => null)
+  return unwrapResponse<T>(res)
+}
+
+/** 发一个会改数据的请求（POST / PUT / DELETE）并拆掉信封。 */
+export async function requestWithMethod<T>(
+  method: 'POST' | 'PUT' | 'DELETE',
+  url: string,
+  data?: any,
+): Promise<T> {
+  const res = await uni.request({
+    url: BASE_URL + url,
+    method,
+    header: { 'Content-Type': 'application/json', ...getAuthHeader(), ...getLangHeader() },
+    data: data === undefined ? undefined : data,
+  }).catch(() => null)
+  return unwrapResponse<T>(res)
 }
 
 export interface GroupsData {
@@ -193,4 +226,122 @@ export async function logout() {
     method: 'POST',
     header: { ...getAuthHeader(), ...getLangHeader() },
   })
+}
+
+
+// ===================== super agent 管理端：群配置 / 账号配置 / 项目 =====================
+
+export interface GroupSettingsData {
+  settings: GroupSettingView[]
+}
+
+export interface WorkspaceSettingsData {
+  settings: WorkspaceSettingView[]
+}
+
+export interface ProjectsData {
+  projects: ProjectView[]
+}
+
+export interface GroupSettingsPatch {
+  chat_enabled?: boolean
+  task_enabled?: boolean
+  command_admins?: string[]
+}
+
+export interface MapGroupRequest {
+  workspace_id: string
+  group_id: string
+  /** 不传 = 保留旧名单；传 [] = 清空；传 ["*"] = 所有人 */
+  dispatch_admins?: string[]
+}
+
+export function fetchGroupSettings(workspaceId: string): Promise<GroupSettingsData> {
+  return request<GroupSettingsData>(`/group-settings?workspace_id=${encodeURIComponent(workspaceId)}`)
+}
+
+export function updateGroupSettings(
+  workspaceId: string,
+  groupId: string,
+  patch: GroupSettingsPatch,
+): Promise<{ setting: GroupSettingView }> {
+  return requestWithMethod<{ setting: GroupSettingView }>(
+    'PUT',
+    `/group-settings/${encodeURIComponent(workspaceId)}/${encodeURIComponent(groupId)}`,
+    patch,
+  )
+}
+
+export function fetchWorkspaceSettings(): Promise<WorkspaceSettingsData> {
+  return request<WorkspaceSettingsData>('/workspace-settings')
+}
+
+export function updateWorkspaceSettings(
+  workspaceId: string,
+  recordOnly: boolean,
+): Promise<{ setting: WorkspaceSettingView }> {
+  return requestWithMethod<{ setting: WorkspaceSettingView }>(
+    'PUT',
+    `/workspace-settings/${encodeURIComponent(workspaceId)}`,
+    { record_only: recordOnly },
+  )
+}
+
+export async function fetchProjects(includeArchived = false): Promise<ProjectView[]> {
+  const data = await request<ProjectsData>(includeArchived ? '/projects?include_archived=1' : '/projects')
+  return data.projects || []
+}
+
+export interface ProjectDetailData {
+  project: ProjectView
+  groups: ProjectGroupView[]
+}
+
+export function fetchProject(projectId: string): Promise<ProjectDetailData> {
+  return request<ProjectDetailData>(`/projects/${encodeURIComponent(projectId)}`)
+}
+
+export function createProject(req: ProjectRequest): Promise<{ project: ProjectView }> {
+  return requestWithMethod<{ project: ProjectView }>('POST', '/projects', req)
+}
+
+export function updateProject(projectId: string, req: ProjectRequest): Promise<{ project: ProjectView }> {
+  return requestWithMethod<{ project: ProjectView }>(
+    'PUT',
+    `/projects/${encodeURIComponent(projectId)}`,
+    req,
+  )
+}
+
+export function archiveProject(projectId: string): Promise<{ project: ProjectView }> {
+  return requestWithMethod<{ project: ProjectView }>(
+    'POST',
+    `/projects/${encodeURIComponent(projectId)}/archive`,
+  )
+}
+
+export function deleteProject(projectId: string): Promise<{ ok: boolean }> {
+  return requestWithMethod<{ ok: boolean }>('DELETE', `/projects/${encodeURIComponent(projectId)}`)
+}
+
+export function mapProjectGroup(
+  projectId: string,
+  body: MapGroupRequest,
+): Promise<{ group: ProjectGroupView }> {
+  return requestWithMethod<{ group: ProjectGroupView }>(
+    'POST',
+    `/projects/${encodeURIComponent(projectId)}/groups`,
+    body,
+  )
+}
+
+export function unmapProjectGroup(
+  projectId: string,
+  workspaceId: string,
+  groupId: string,
+): Promise<{ ok: boolean }> {
+  return requestWithMethod<{ ok: boolean }>(
+    'DELETE',
+    `/projects/${encodeURIComponent(projectId)}/groups/${encodeURIComponent(workspaceId)}/${encodeURIComponent(groupId)}`,
+  )
 }

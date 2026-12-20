@@ -52,15 +52,9 @@ func (s *Server) accountName(account string) string {
 }
 
 // collectGroupDetails 没有工作空间时的降级路径：库句柄都拿不到，
-// 只能按配置列出群号，统计一律为空。
-func (s *Server) collectGroupDetails(cfg *config.Config) ([]GroupDetail, []AccountDetail) {
-	groupIDs := make([]string, 0, len(cfg.AllowGroups))
-	for _, id := range cfg.AllowGroups {
-		if id != "*" {
-			groupIDs = append(groupIDs, id)
-		}
-	}
-	return s.collectDetails(groupIDs, "", "", "", nil)
+// 只能按进程内已知的群列表拼，统计一律为空。
+func (s *Server) collectGroupDetails(_ *config.Config) ([]GroupDetail, []AccountDetail) {
+	return s.collectDetails(panelGroupIDs(nil), "", "", "", nil)
 }
 
 // collectWorkspaceDetails 构建某个工作空间的群列表与账号汇总。

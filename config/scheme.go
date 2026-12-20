@@ -17,6 +17,9 @@ type sections struct {
 	MCP      *mcpSection
 	Pipeline *pipelineSection
 	Assets   *assetsSection
+	Files    *filesSection
+	Harness  *harnessSection
+	Database *databaseSection
 
 	// Secret 刻意不在上面那张表里，也不由 registry() 返回：
 	// 它的来源不是 config.yaml，而是 secret.yaml + 环境变量（见 section_secret.go）。
@@ -33,11 +36,14 @@ func newSections() *sections {
 		MCP:      &mcpSection{},
 		Pipeline: &pipelineSection{},
 		Assets:   &assetsSection{},
+		Files:    &filesSection{},
+		Harness:  &harnessSection{},
+		Database: &databaseSection{},
 		Secret:   &secretSection{},
 	}
 }
 
 // registry 返回全部读 config.yaml 的域，顺序即四步曲的执行顺序。
 func (s *sections) registry() []Section {
-	return []Section{s.IM, s.Bot, s.Runtime, s.LLM, s.MCP, s.Pipeline, s.Assets}
+	return []Section{s.IM, s.Bot, s.Runtime, s.LLM, s.MCP, s.Pipeline, s.Assets, s.Files, s.Harness, s.Database}
 }

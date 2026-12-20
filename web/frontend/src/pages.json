@@ -24,6 +24,22 @@
       }
     },
     {
+      "path": "pages/group-settings/index",
+      "style": {
+        "navigationBarTitleText": "机器人与群",
+        "navigationBarBackgroundColor": "#1a1a2e",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
+      "path": "pages/projects/index",
+      "style": {
+        "navigationBarTitleText": "项目",
+        "navigationBarBackgroundColor": "#1a1a2e",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
       "path": "pages/groups/index",
       "style": {
         "navigationBarTitleText": "群列表",

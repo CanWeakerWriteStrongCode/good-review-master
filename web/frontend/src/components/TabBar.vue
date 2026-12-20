@@ -29,6 +29,8 @@ const { t } = useLocale()
 const items: TabItem[] = [
   { key: 'monitor', labelKey: 'nav.monitor', url: '/pages/monitor/index' },
   { key: 'alerts', labelKey: 'nav.alerts', url: '/pages/alerts/index' },
+  { key: 'groupSettings', labelKey: 'nav.groupSettings', url: '/pages/group-settings/index' },
+  { key: 'projects', labelKey: 'nav.projects', url: '/pages/projects/index' },
   { key: 'diagnostics', labelKey: 'nav.diagnostics', url: '/pages/diagnostics/index' },
 ]
 
@@ -40,6 +42,11 @@ const PATHS: Record<string, string> = {
     'M3 17V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM6 14l3.5-4 3 2.5L18 7',
   // 三角感叹号：报警
   alerts: 'M10.3 4.1a2 2 0 0 1 3.4 0l7.5 13a2 2 0 0 1-1.7 3H4.5a2 2 0 0 1-1.7-3l7.5-13zM12 9.5v4M12 17.2v.1',
+  // 滑杆：机器人与群配置
+  groupSettings:
+    'M4 6h16M4 12h16M4 18h16M9 3v6M15 9v6M8 15v6',
+  // 文件夹：项目
+  projects: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z',
   // 心跳线：诊断
   diagnostics: 'M3 12h3.5l2.2-5 3.1 10 2.4-6.5 1.4 1.5H21',
 }
@@ -81,12 +88,13 @@ function switchTo(item: TabItem) {
 }
 .tabbar-item {
   flex: 1;
+  min-width: 0;
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 9px 0;
+  gap: 2px;
+  padding: 6px 2px 5px;
   background: #fff;
   border: 1px solid #dde1e8;
   border-radius: 10px;
@@ -104,12 +112,14 @@ function switchTo(item: TabItem) {
   background: #3d8cbd;
 }
 .tabbar-icon {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
 }
 .tabbar-label {
-  font-size: 13px;
+  font-size: 11px;
+  line-height: 1.3;
   color: #6b7280;
+  white-space: nowrap;
 }
 .tabbar-item.active .tabbar-label {
   color: #fff;

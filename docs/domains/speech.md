@@ -33,7 +33,7 @@
 | `dispatch.go` | 薄入口：一条消息进来，命中指令就分发，没命中就走直答 |
 | `command.go` | 指令表：前缀树 + 整表原子替换 |
 | `judge.go` | 判定：这条消息冲谁来（`IsAddressed`）、要不要主动接话 |
-| `proactive.go` | 主动接话：批量裁判（逐条 `judgements`）+ 每群串行 worker + 三重限流 |
+| `proactive.go` | 主动接话：批量裁判（只列需回复的 `judgements`）+ 每群串行 worker + 三重限流 |
 | `judge_persona.go` | 判官视角的人格片：只取身份/性格/与群友的关系，拼在判官 system 最前面 |
 | `batch.go` | agent 批量编排：过滤已回复 → 批量裁判 → 批量生成 → 批量排版 → 批量交付 |
 | `generate.go` | 单条生成（面板/调试/无 RowID 兜底）：选窗 → 拼 user 消息 → 调模型 |
@@ -50,9 +50,10 @@
 
 内部指令（`Category == "internal"`）会改系统状态，默认就不该开放：
 
-- **每个群单独配管理员**（`bot.command_admins`），名单外的成员一律拒绝；没配的群 = 没人能用。管理员身份不跨群继承：群 ID 不支持通配符，只有单个群的管理员列表里写 `"*"` 才表示“这个群所有人都能控”。
+- **每个群单独配管理员**（`group_settings.command_admins`，由 workspace 注入查询函数；原 `bot.command_admins`），名单外的成员一律拒绝；没配的群 = 没人能用。管理员身份不跨群继承：群 ID 不支持通配符，只有单个群的管理员列表里写 `"*"` 才表示“这个群所有人都能控”。
 - **两个例外**：`#帮助` 对所有人开放（查看列表无副作用）；私聊直接放行（只有一个人，没必要再压权限）。
 - **只判 `internal`**：「锐评」这类功能指令（`chat_review`）不受影响。
+- **群级开关在 state.db**：`chat_enabled` / `task_enabled` / `command_admins` / `harness_session_id` 都以 `group_settings` 为唯一事实源；`#启动` / `#关闭` 写的是 `chat_enabled`，与面板开关同一个字段。新群默认 `chat_enabled=0`（普通消息只留档，不推给 Agent）；私聊默认开启。
 
 权限判定只有一份实现（`policy.CanUseCommand`），调用点只有 `RunInternalCommand`。`MatchInternalCommand` 是只读的、不判权限，它只回答“这条消息要不要在闸门里执行”，并把该指令的 `ContinueAfterRun` 一并交回拓扑。
 
@@ -119,7 +120,7 @@ sequenceDiagram
   B->>R: []AgentUnit（RowID + 触发事件 + 快照）
   R->>R: 本批最新关键字/人格 → 一份 system prompt
   R->>R: 已回复过滤（窗口 ReplyToID + messages.reply_to 兜底）
-  R->>P: 一次裁判 → 逐条判决（id / reply / long_form / reason）
+  R->>P: 一次裁判 → 只列需回复的候选（id / reply / long_form / reason）
   P-->>R: 被点名的漏选强制补回，未知 id 丢弃
   R->>G: 一次生成 → replies 列表
   G->>F: 一次排版 → 每个 id 一组短句（long_form 跳过）
@@ -171,7 +172,7 @@ sequenceDiagram
 | `_role` | 职责 + 两层规则的优先关系 | 配置 |
 | `_mechanical` | 对象、安全、时序、能力：命中就不回 | 只由配置改，角色改不动 |
 | `_vibe` | 该不该凑热闹、值不值得接 | 角色决定尺度（雌小鬼乐意拆台，教师只回应问题） |
-| `_output` | 逐条 `judgements`（`reply` 默认 false）/ long_form 口径与 JSON 形状 | 配置 |
+| `_output` | 只列需回复的 `judgements`（`reply=true`）/ long_form 口径与 JSON 形状 | 配置 |
 
 人格片里**没有** `system_prompt`（人格级输出要求）、共享规则和 `emotion`：前两个会让判官以为自己要写回复并与机械层打架，`emotion` 对"该不该开口"没有稳定影响。也就是说，人格在这里不是"以什么身份说话"，而是"这个角色在乎什么、会把哪种话接下去"。
 

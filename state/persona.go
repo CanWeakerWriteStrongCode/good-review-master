@@ -48,12 +48,16 @@ func (s *Scope) SaveGroupPersona(groupID, keyword string) {
 		keyword, s.workspaceID, groupID)
 	if res.Error == nil && res.RowsAffected == 0 {
 		// 群里一条消息都没存过：补一行。仍带 ON CONFLICT，只防并发下别人刚插过。
+		kind := "group"
+		if strings.HasPrefix(groupID, "private:") {
+			kind = "private"
+		}
 		res = s.store.db.Exec(`INSERT INTO groups
 				(workspace_id, group_id, type, persona_keyword, extra, updated_at)
-			VALUES (?, ?, CASE WHEN ? LIKE 'private:%' THEN 'private' ELSE 'group' END, ?, '{}', 0)
+			VALUES (?, ?, ?, ?, '{}', 0)
 			ON CONFLICT(workspace_id, group_id) DO UPDATE SET
 				persona_keyword = excluded.persona_keyword`,
-			s.workspaceID, groupID, groupID, keyword)
+			s.workspaceID, groupID, kind, keyword)
 	}
 	if res.Error != nil {
 		s.store.noteFailure("保存群人格", res.Error)

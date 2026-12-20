@@ -32,7 +32,7 @@ func TestParseJudgeVerdict(t *testing.T) {
 		{name: "全都不回", raw: `{"judgements": []}`},
 		{name: "代码围栏", raw: "```json\n{\"judgements\": []}\n```"},
 		{name: "前后有散文", raw: `我觉得应该回：{"judgements": [{"id": 1288, "reply": true, "long_form": true, "reason": "有人提问"}]} 完毕`, wantIDs: []int64{1288}},
-		{name: "上一版focus列表兼容", raw: `{"focus": [{"id": 1289, "long_form": false, "reason": "旧契约"}]}`, wantIDs: []int64{1289}},
+		{name: "focus列表兼容", raw: `{"focus": [{"id": 1289, "long_form": false, "reason": "值得回"}]}`, wantIDs: []int64{1289}},
 		{name: "缺judgements字段", raw: `{"reason": "没有结论"}`, wantErr: true},
 		{name: "judgements不是数组", raw: `{"judgements": "最后一条消息"}`, wantErr: true},
 		{name: "旧格式降级为单条", raw: `{"reply": true, "long_form": true, "focus": "最后一条消息", "reason": "值得回"}`, wantIDs: []int64{0}},
@@ -64,7 +64,8 @@ func TestParseJudgeVerdict(t *testing.T) {
 	}
 }
 
-// 裁判 schema 必须是逐条判决：列表形状（focus）会让小模型偏"多选"。
+// 裁判 schema 保持逐条判决：judgements 里每条仍带 reply；
+// 只通过提示词要求模型"只输出需要回复的候选、reply 一律为 true"。
 func TestJudgeSchema逐条判决(t *testing.T) {
 	schema := string(proactiveVerdictSchema)
 	for _, want := range []string{"judgements", `"reply"`, `"long_form"`} {
@@ -73,7 +74,19 @@ func TestJudgeSchema逐条判决(t *testing.T) {
 		}
 	}
 	if strings.Contains(schema, `"focus"`) {
-		t.Fatalf("裁判 schema 不应再向模型要 focus 列表：%s", schema)
+		t.Fatalf("裁判 schema 不应向模型要 focus 列表：%s", schema)
+	}
+}
+
+// 裁判的 user 消息只要求列出需要回复的候选，不再要求逐条给 reply。
+func TestBuildJudgeText只要求需回复的候选(t *testing.T) {
+	got := buildJudgeText("聊天", "bot", "u1", false,
+		[]judgeCandidate{{ID: 101}, {ID: 102, Addressed: true}}, nil)
+	if strings.Contains(got, "逐条给出 reply") {
+		t.Fatalf("不应再要求逐条 reply：%s", got)
+	}
+	if !strings.Contains(got, "只输出需要回复的候选") {
+		t.Fatalf("应要求只输出需要回复的候选：%s", got)
 	}
 }
 

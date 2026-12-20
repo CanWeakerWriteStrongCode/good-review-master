@@ -35,9 +35,9 @@ import (
 // proactiveSilenceReset 群静默超过这个时长视为新话题，连续发言计数清零。
 const proactiveSilenceReset = 5 * time.Minute
 
-// proactiveVerdictSchema 裁判输出的 JSON Schema：对每条候选逐条判决。
-// 必须是逐条 reply 布尔，而不是"挑选要回的列表"：列表形状会把小模型往"多选"带，
-// 丢失旧契约里 reply=false 的强信号（实测 4B 裁判在同一条消息上会从"不回"翻成"回"）。
+// proactiveVerdictSchema 裁判输出的 JSON Schema：逐条判决（judgements）。
+// 提示词只要求输出需要回复的候选，因此输出里的 reply 恒为 true；保留 reply 字段
+// 是为了让"要不要回"仍是显式信号，而不是靠"是否出现在列表里"隐式表达。
 // strict 模式的硬要求：所有属性都进 required、additionalProperties 必须是 false。
 var proactiveVerdictSchema = json.RawMessage(`{
   "type": "object",
@@ -48,8 +48,8 @@ var proactiveVerdictSchema = json.RawMessage(`{
         "type": "object",
         "properties": {
           "id":        {"type": "integer", "description": "候选消息的 message_id，原样复制"},
-          "reply":     {"type": "boolean", "description": "这条消息是否需要机器人回复；默认 false"},
-          "long_form": {"type": "boolean", "description": "reply=true 时，是否需要查资料或正式知识型长篇解答"},
+          "reply":     {"type": "boolean", "description": "这条消息是否需要机器人回复；出现即 true"},
+          "long_form": {"type": "boolean", "description": "是否需要查资料或正式知识型长篇解答"},
           "reason":    {"type": "string",  "description": "不超过 20 字的理由"}
         },
         "required": ["id", "reply", "long_form", "reason"],
@@ -269,6 +269,16 @@ func coolingDown(g *proactiveGroup, cfg *config.Config, now time.Time) bool {
 	return !g.lastReplyAt.IsZero() && g.lastReplyAt.Add(cfg.ProactiveCooldown).After(now)
 }
 
+// proactiveGroupAllowed 主动插话只在主号群生效：该群开启普通聊天且本 workspace
+// 映射到某个活跃项目（super agent 所在 workspace 的群）。未注入群配置时（单测）
+// 不做限制，保持纯配置开关的行为。
+func (r *Router) proactiveGroupAllowed(groupID string) bool {
+	if r.settings == nil {
+		return true
+	}
+	return r.settings.ChatEnabled(groupID) && r.settings.MappedToProject(groupID)
+}
+
 // TryProactive 是非 @ 消息的入口：先做零成本的代码门控，再异步判定+回复。
 //
 // 必须在消息已写入缓存之后调用（缓存里才有完整窗口）。
@@ -297,6 +307,11 @@ func (r *Router) tryProactive(ctx context.Context, event onebot.Event, groupID, 
 	}
 	cfg := r.appCfg()
 	if !cfg.ProactiveEnabled || groupID == "" {
+		return
+	}
+	// 机器人发言不作触发源；主动插话只在主号（映射到项目的 workspace）并且该群
+	// 开启聊天（chat_enabled=1）的群生效。
+	if isPeerRobot(cfg, event.UserID) || !r.proactiveGroupAllowed(groupID) {
 		return
 	}
 	// 定向消息：@全体、引用某人、@ 了别的群友——都属于有明确对象的对话，
@@ -615,15 +630,15 @@ func buildJudgeText(chatLog, botName, botID string, hasImage bool, candidates []
 		}
 		fmt.Fprintf(&b, "- message_id=%d（%s）\n", cand.ID, mark)
 	}
-	// 收尾句实测会显著影响判断：强调"必须回复/只输出候选"会把小模型推向 reply=true；
-	// 明确"聊天记录只作语境、拿不准就 false"才是稳定的默认不回口径。
-	b.WriteString("对上面每条候选逐条给出 reply（默认 false）；判断对象只有列出的候选，" +
-		"聊天记录只作语境；拿不准就 false。")
+	// 收尾句实测会显著影响判断：强调"必须回复/只输出候选"会把小模型推向多选；
+	// 明确"聊天记录只作语境、拿不准就不选"才是稳定的默认不回口径。
+	b.WriteString("只输出需要回复的候选（默认一个都不选，reply 一律为 true）；判断对象只有列出的候选，" +
+		"聊天记录只作语境；拿不准就不选。")
 	return b.String()
 }
 
 // parseJudgeVerdict 解析裁判输出。宽松剥围栏 + 取 JSON 区间：
-// 现行契约是 judgements 逐条判决，只把 reply=true 的筛成 focus。
+// 现行契约是 judgements 逐条判决（提示词只要求输出需要回复的候选，reply 恒 true）。
 // 兼容上一版 focus 列表（列表里都视为要回）与更早的单结论（reply 布尔）。
 // 全都不匹配时按失败处理（调用方按"只回被点名"兜底）。
 func parseJudgeVerdict(raw string) (judgeVerdict, error) {

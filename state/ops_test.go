@@ -1,13 +1,14 @@
 package state
 
 import (
-	"path/filepath"
 	"testing"
+
+	"good-review-master/internal/testutil"
 )
 
 // 报警按时间倒序返回，total 是总条数（不受 limit 影响）。
 func TestLoadAlerts按时间倒序(t *testing.T) {
-	st, err := Open(filepath.Join(t.TempDir(), FileName))
+	st, err := Open(testutil.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}

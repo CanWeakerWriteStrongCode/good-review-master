@@ -89,12 +89,14 @@ func newSwitchTestEnv(t *testing.T) *switchTestEnv {
 			CacheMissCost:    1.0,
 			MaxContextTokens: 50000,
 		},
-		// 管理指令默认对未授权用户关闭：这个环境里的操作者 UserID 固定为 "1"。
-		CommandAdmins: map[string][]string{"20001": {"1"}},
 	}
 	fake := testutil.NewFakeLLM()
 	obClient := onebot.NewClient("", nil, "") // 死地址，SendGroupMessage 仅日志
 	router := NewRouter(staticSnapshot(cfg), promptCfg, fake, obClient, nil, context.Background())
+	// 管理指令名单与群开关来自 group_settings：这个环境里的操作者 UserID 固定为 "1"。
+	settings := newFakeGroupSettings()
+	settings.admins["20001"] = []string{"1"}
+	router.SetGroupSettings(settings)
 
 	// 收尾顺序（t.Cleanup 是 LIFO，所以先登记日志、后登记排空 = 先排空、后关日志）：
 	// 必须等在途的异步任务彻底跑完再关日志文件。异步 handler 的收尾日志若晚于

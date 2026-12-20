@@ -42,6 +42,19 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// enableChat 打开某群普通聊天（group_settings.chat_enabled=1）。
+// 全量接入后新群默认 0/0 只留档，测试里要走 agent 必须先显式开启。
+func enableChat(t *testing.T, mgr *workspace.Manager, workspaceID, groupID string) {
+	t.Helper()
+	store := mgr.StateStore()
+	if store == nil {
+		t.Fatal("state.db 未打开")
+	}
+	if err := store.SetGroupAgentSwitch(workspaceID, groupID, true, false); err != nil {
+		t.Fatalf("开启群聊天失败：%v", err)
+	}
+}
+
 // Test消息走完三段流水线 验证 IM→前置 sync→assets→agent 这条主链路走通。
 func Test消息走完三段流水线(t *testing.T) {
 	dir := t.TempDir()
@@ -50,17 +63,15 @@ func Test消息走完三段流水线(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_1906"},
-		BotNickname:       "小助理",
+		BotNickname: "小助理",
 		// 直接构造的配置不走 SetDefaults，会话开关得手动打开，否则 agent 会静默。
-		AgentDefaultEnabled: true,
-		MaxCacheMsg:         100,
-		MaxMsgRune:          500,
-		LLMSendCount:        10,
-		LLMTimeout:          2 * time.Second,
-		LLMConfig:           config.LLMConf{},
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		LLMTimeout:   2 * time.Second,
+		LLMConfig:    config.LLMConf{},
 	}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	fake := testutil.NewFakeLLM()
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
@@ -69,6 +80,7 @@ func Test消息走完三段流水线(t *testing.T) {
 		t.Fatalf("workspace.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
+	enableChat(t, mgr, "qq_official_bot_1906", "g1")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -148,15 +160,12 @@ func Test图片消息在assets生成描述并入库(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_1906"},
-		BotNickname:       "小助理",
+		BotNickname: "小助理",
 		// 直接构造的配置不走 SetDefaults：会话开关关着时 assets 会跳过打标签。
-		AgentDefaultEnabled: true,
-		MaxCacheMsg:         100,
-		MaxMsgRune:          500,
-		LLMSendCount:        10,
-		LLMTimeout:          2 * time.Second,
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		LLMTimeout:   2 * time.Second,
 		Assets: config.AssetsConf{
 			MessageBudget: 5 * time.Second, TagConcurrency: 1, PromptVersion: "test",
 		},
@@ -166,6 +175,7 @@ func Test图片消息在assets生成描述并入库(t *testing.T) {
 	cfg.LLMConfig.ImageNoteTimeoutSec = 2
 	cfg.LLMConfig.ImageNoteRetries = 2
 	cfg.LLMConfig.ImageLocalDirs = []string{dir}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	fake := testutil.NewFakeLLM()
 	fake.SetStructuredReply(`{"content":"一张测试图","info_level":"low","has_text":false}`)
@@ -175,6 +185,7 @@ func Test图片消息在assets生成描述并入库(t *testing.T) {
 		t.Fatalf("workspace.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
+	enableChat(t, mgr, "qq_official_bot_1906", "g1")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -234,15 +245,13 @@ func Test只记录账号不回复但照常入缓存(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:        []string{"g1"},
-		WorkspaceAccounts:  []string{"qq_official_bot_1906"},
-		RecordOnlyAccounts: []string{"qq_official_bot_1906"},
-		BotNickname:        "小助理",
-		MaxCacheMsg:        100,
-		MaxMsgRune:         500,
-		LLMSendCount:       10,
-		LLMTimeout:         2 * time.Second,
+		BotNickname:  "小助理",
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		LLMTimeout:   2 * time.Second,
 	}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	fake := testutil.NewFakeLLM()
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
@@ -251,6 +260,10 @@ func Test只记录账号不回复但照常入缓存(t *testing.T) {
 		t.Fatalf("workspace.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
+	enableChat(t, mgr, "qq_official_bot_1906", "g1")
+	if err := mgr.StateStore().SetRecordOnly("qq_official_bot_1906", true); err != nil {
+		t.Fatalf("设置只记录账号失败：%v", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -310,17 +323,14 @@ func Test指令在聊天工作流入口终止(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_1906"},
-		BotNickname:       "小助理",
+		BotNickname: "小助理",
 		// 开关开着才能证明“没进缓存”是指令终止造成的，而不是被闸门静默了。
-		AgentDefaultEnabled: true,
-		CommandAdmins:       map[string][]string{"g1": {"u1"}},
-		MaxCacheMsg:         100,
-		MaxMsgRune:          500,
-		LLMSendCount:        10,
-		LLMTimeout:          2 * time.Second,
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		LLMTimeout:   2 * time.Second,
 	}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	fake := testutil.NewFakeLLM()
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
@@ -329,6 +339,7 @@ func Test指令在聊天工作流入口终止(t *testing.T) {
 		t.Fatalf("workspace.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
+	enableChat(t, mgr, "qq_official_bot_1906", "g1")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -417,21 +428,19 @@ func Test同一会话多条消息进同一批(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:         []string{"g1"},
-		WorkspaceAccounts:   []string{"qq_official_bot_1906"},
-		BotNickname:         "小助理",
-		AgentDefaultEnabled: true,
-		MaxCacheMsg:         100,
-		MaxMsgRune:          500,
-		LLMSendCount:        10,
-		LLMTimeout:          2 * time.Second,
-		LLMConfig:           config.LLMConf{},
+		BotNickname:  "小助理",
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		LLMTimeout:   2 * time.Second,
+		LLMConfig:    config.LLMConf{},
 		Pipeline: config.PipelineConf{
 			AgentMaxBatch:    4,
 			AgentLinger:      150 * time.Millisecond,
 			AgentConcurrency: 1,
 		},
 	}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	fake := testutil.NewFakeLLM()
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
@@ -440,6 +449,7 @@ func Test同一会话多条消息进同一批(t *testing.T) {
 		t.Fatalf("workspace.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
+	enableChat(t, mgr, "qq_official_bot_1906", "g1")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

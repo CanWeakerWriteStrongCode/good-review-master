@@ -31,7 +31,7 @@
 
 | 方法 | 干什么 |
 | --- | --- |
-| `ResolveOrCreate(platform, kind, account)` | 入站唯一入口：命中就返回，允许名单里就开通，否则 nil |
+| `ResolveOrCreate(platform, kind, account)` | 入站唯一入口：命中就返回；全量接入，任何新账号首次推送即自动开通 |
 | `ByID` / `Find` / `Default` | 按 ID 找、按平台+账号找、取默认那个 |
 | `List` / `Views` / `ViewByID` | 面板用的只读视图（ID、平台、账号、昵称、群数） |
 | `GroupName` / `MemberCount` / `NicknameUnique` | 面板展示与起名冲突检查 |
@@ -47,14 +47,12 @@ flowchart TD
   B -->|是| Z[直接返回]
   B -->|否| C{"state.db 的 workspace_profile 里有？"}
   C -->|有| D["按库里的画像恢复<br/>最近消息、人格、成员名"]
-  C -->|没有| E{"在 allow_workspace_accounts 里？<br/>（或填了 *）"}
-  E -->|是| F["建一个，写 workspace_profile"]
-  E -->|否| G["返回 nil，调用方回 404"]
+  C -->|没有| F["自动开通一个，写 workspace_profile"]
   D --> Z
   F --> Z
 ```
 
-开通名单只管"第一次"。已经在库里的工作空间重启后直接恢复，不受名单影响——把某个账号从名单里删掉，不会让它已有的数据消失，只是新账号不再自动开通。
+全量接入：不再有账号/群白名单。任何账号的首次推送都会自动登记工作空间；是否推给 Agent 由 `group_settings`（`chat_enabled` / `task_enabled`）决定，新群默认 `0/0` 只留档。`workspace_settings.record_only` 按账号控制"只记录不回复"。
 
 ## 主流程里的位置
 
@@ -85,7 +83,7 @@ sequenceDiagram
 
 ## 主备部署
 
-`record_only_accounts` 里的账号：消息照常入库、打标签、进缓存，只是不 @ 回复、不接私聊、不主动插话，被点名时回一句"我是备用号，不负责回答"。
+`workspace_settings.record_only = 1` 的账号（管理端按机器人开关，原 `bot.record_only_accounts`）：消息照常入库、打标签、进缓存，只是不 @ 回复、不接私聊、不主动插话，被点名时回一句"我是备用号，不负责回答"。
 
 缓存一直在更新，所以切换时把两个号的配置对调，备份号立刻就有完整的上下文，不需要预热。
 
@@ -95,7 +93,7 @@ sequenceDiagram
 | --- | --- |
 | 事件缺 `account_kind` 且没有可匹配的已有工作空间 | 拒绝接管（`ErrAccountKindRequired`），回 404 |
 | 平台名或账号不合规 | 拒绝，记 WARN |
-| 不在开通名单 | 返回 nil，回 404，平台自己兜底 |
+| 没有任何工作空间（纯内存运行的降级路径） | 调用方按未知工作空间处理 |
 | 工作空间已不存在（消费者里按 ID 找） | 整批跳过，记 DEBUG |
 | 关闭时还有异步写没落盘 | `Wait()` 等它们退完，再 `Close()` 关库 |
 

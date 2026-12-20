@@ -7,7 +7,7 @@ import { debugReset, debugState } from './helpers'
 // 出站地址在测试配置里是死地址，发不出去；这里只断言模型侧与缓存侧的证据。
 // 每条回复引用自己的触发消息由 speech/bot 包的集成测试覆盖。
 
-const IM_URL = 'http://127.0.0.1:18090/im/event/1906xxxx'
+const IM_URL = 'http://127.0.0.1:18091/im/event/1906xxxx'
 const SELF_ID = 'e2e-bot'
 
 function eventBody(index: number) {

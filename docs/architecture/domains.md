@@ -82,7 +82,7 @@ flowchart TB
 | `speech` | 指令路由、生成、主动插话裁决、排版、发送 | `router.go`、`generate.go`、`dispatch.go` | [domains/speech](../domains/speech.md) |
 | `workspace` | 工作空间（= 一个机器人账号）的内存态与共享库读写 | `workspace.go`、`sync.go` | [domains/workspace](../domains/workspace.md) |
 | `pipeline` | 节点契约与缓冲：`Item`、`Buffer`、`Consumer` | `contracts.go`、`buffer.go`、`consumer.go` | [domains/pipeline](../domains/pipeline.md) |
-| `policy` | 群白名单、开通名单、只记录不回复，纯函数 | `policy.go` | [domains/ingest](../domains/ingest.md) |
+| `policy` | 管理指令管理员、派活权限判定，纯函数 | `policy.go` | [domains/ingest](../domains/ingest.md) |
 | `state` | SQLite 档案：建库、所有表的读写、缓存与统计 | `state.go`、`schema.go` | [domains/state](../domains/state.md) |
 | `llm` | 模型客户端、限速、熔断、重试、结构化输出 | `llm.go`、`resilient.go` | [domains/llm](../domains/llm.md) |
 | `onebot` | OneBot 12 的出站动作客户端与消息结构 | `client.go`、`message.go`、`types.go` | [reference/im-protocol](../reference/im-protocol.md) |

@@ -6,7 +6,7 @@
 
 | 它做 | 它不做 |
 | --- | --- |
-| 校验共享 token、限制请求体积、解 JSON | 群白名单判定（`policy` 做，`bot` 调） |
+| 校验共享 token、限制请求体积、解 JSON | 群是否推给 Agent（`group_settings` 决定，`bot` 调） |
 | 按路径里的 `{account}` 找到或开通工作空间 | 消息去重（`bot.AcceptEvent` 里按 workspace+msgID 做） |
 | 把事件交给 `bot.AcceptEvent` 入前置队列，2 秒内必须返回 | 补成员名、落库、调模型、发回复 |
 
@@ -78,7 +78,7 @@ flowchart TD
 ## 相关决策
 
 - 一个账号一个工作空间，共用一份库：[ADR-0001](../adr/0001-single-shared-db.md)
-- 白名单、开通名单只有一份实现：[`policy`](../architecture/domains.md)
+- 全量接入、不再有账号/群白名单：管理端按「机器人 × 群」维护 `group_settings`（`chat_enabled` / `task_enabled`）；权限判定在 [`policy`](../architecture/domains.md)
 
 ## 代码位置
 
@@ -87,5 +87,5 @@ flowchart TD
 | `im/server.go` | 路由、token 校验、体积上限、`EventConsumer` 接口 |
 | `bot/ingest.go` | `AcceptEvent`（归属、去重、入队）与 `Run`（消费循环） |
 | `workspace/workspace.go` | `ResolveOrCreate`、`WorkspaceID`、账号类型枚举 |
-| `policy/policy.go` | `AllowsStream`、`AllowsAllStreams`、开通与只记录名单 |
+| `policy/policy.go` | `CanDispatch`（派活权限）、`CanUseCommand`（管理指令管理员）纯函数 |
 | `onebot/types.go` | `Event` 的标准字段，`Platform()` / `Kind()` / `ChatID()` |

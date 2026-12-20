@@ -138,7 +138,8 @@ for _, synced := range ws.PrepareBatch(ctx, inbounds) {
 
 | 结构 | 干什么 |
 | --- | --- |
-| `policy.AllowsStream` | 群白名单。不在名单的群，消息在这里就被跳过（不入库、不回复） |
+| 全量接入 | 不再按群/账号白名单丢消息：所有账号、所有群的消息都补名入库；是否推给 Agent 由 `group_settings` 决定 |
+| `recordMessageFiles` | 把消息里的 `file` 消息段写入 `message_files`（只记元数据；`groupfiles` worker 把全部群文件按内容寻址（大小+sha256 去重）下载到统一存储根目录，项目通过映射查 `local_path`） |
 | `GroupMsgCache.HasSeen` | 按 `(self_id, message_id)` 去重，防止同群多账号重复记一遍 |
 | `directory` | 群与成员档案：`EnsureGroupFrom` 建档、`ObserveMemberFrom` 记「这人在这群出现过」 |
 | `ResolveNames` | 每会话一次批量补名：先查内存缓存，miss 落 `members` 表 |
@@ -177,9 +178,9 @@ return WorkflowChat   // 现在只有一条工作流
 | `routeTable` / `trieNode` | `speech/command.go` | 前缀树快照，`atomic.Pointer` 整体替换；`trieMatch` 是最长前缀匹配 |
 | `Command.ContinueAfterRun` | `speech/command.go` | 执行完停不停。零值 false = 到此为止，只有 `#启动` 置 true |
 | `commandText` | `speech/command_run.go` | 按**文本段**取正文（不用渲染后的正文），尾部 `@机器人` 不会污染参数 |
-| `policy.CanUseCommand` | `policy/policy.go` | 权限唯一实现：私聊放行、群内按 `bot.command_admins` 精确匹配（列表里写 `*` = 该群所有人）、`#帮助` 例外 |
+| `policy.CanUseCommand` | `policy/policy.go` | 权限唯一实现：私聊放行、群内按 `group_settings.command_admins` 精确匹配（列表里写 `*` = 该群所有人）、`#帮助` 例外 |
 | `internal_cmd.go` / `agent_gate.go` 各 handler | `speech/` | 真正干活：切人格写 `groupPersona` + `personaStore`；`#启动` / `#关闭` 写会话开关 |
-| `state.Scope.SaveGroupGate` / `LoadGroupGates` | `state/gate.go` | 会话开关落在 `settings` 表（前缀 `group_gate:`，后接工作空间 ID 与群号），三态靠「键在不在」表达 |
+| `state.Scope.SaveGroupGate` / `LoadGroupGates` | `state/gate.go` | 群级 `chat_enabled` 落在 `group_settings` 表（唯一事实源；缺省关闭，只留档）；`GroupTaskEnabled` / `GroupCommandAdmins` 读同一行 |
 
 两次匹配（闸门里一次、执行前一次）是故意的：中间可能被别的指令改了路由表（`#删除人格` 会删关键字），第二次失配就丢弃——正文在前置已经入库了。
 

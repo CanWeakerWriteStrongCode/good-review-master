@@ -18,20 +18,24 @@ import (
 // 关于优先级：环境变量在 applyEnv 里**写进本结构体**，于是 convert 只需读本结构体，
 // 环境变量天然排在最前。
 type secretSection struct {
-	LLMAPIKey       string            `yaml:"llm_api_key"`
-	WebPassword     string            `yaml:"web_password"`
-	JWTSecret       string            `yaml:"jwt_secret"`
-	IMToken         string            `yaml:"im_token"`
-	McpBuiltinToken string            `yaml:"mcp_builtin_token"`
-	McpServerTokens map[string]string `yaml:"mcp_server_tokens"`
+	LLMAPIKey        string            `yaml:"llm_api_key"`
+	WebPassword      string            `yaml:"web_password"`
+	JWTSecret        string            `yaml:"jwt_secret"`
+	IMToken          string            `yaml:"im_token"`
+	McpBuiltinToken  string            `yaml:"mcp_builtin_token"`
+	McpServerTokens  map[string]string `yaml:"mcp_server_tokens"`
+	HarnessToken     string            `yaml:"harness_token"`
+	DatabasePassword string            `yaml:"database_password"`
 }
 
 // 环境变量名。只覆盖这三个全局值；MCP 每个服务的 token 只走文件
 // （按服务名做环境变量太容易撞名，收益也不大）。
 const (
-	envLLMAPIKey   = "GOOD_REVIEW_LLM_API_KEY"
-	envWebPassword = "GOOD_REVIEW_WEB_PASSWORD"
-	envIMToken     = "GOOD_REVIEW_IM_TOKEN"
+	envLLMAPIKey    = "GOOD_REVIEW_LLM_API_KEY"
+	envWebPassword  = "GOOD_REVIEW_WEB_PASSWORD"
+	envIMToken      = "GOOD_REVIEW_IM_TOKEN"
+	envHarnessToken = "GOOD_REVIEW_HARNESS_TOKEN"
+	envDatabasePass = "GOOD_REVIEW_DATABASE_PASSWORD"
 )
 
 func (s *secretSection) Name() string { return "secret" }
@@ -55,6 +59,12 @@ func (s *secretSection) applyEnv() {
 	if value := strings.TrimSpace(os.Getenv(envIMToken)); value != "" {
 		s.IMToken = value
 	}
+	if value := strings.TrimSpace(os.Getenv(envHarnessToken)); value != "" {
+		s.HarnessToken = value
+	}
+	if value := strings.TrimSpace(os.Getenv(envDatabasePass)); value != "" {
+		s.DatabasePassword = value
+	}
 }
 
 func (s *secretSection) SetDefaults() {
@@ -63,6 +73,8 @@ func (s *secretSection) SetDefaults() {
 	s.JWTSecret = strings.TrimSpace(s.JWTSecret)
 	s.IMToken = strings.TrimSpace(s.IMToken)
 	s.McpBuiltinToken = strings.TrimSpace(s.McpBuiltinToken)
+	s.HarnessToken = strings.TrimSpace(s.HarnessToken)
+	s.DatabasePassword = strings.TrimSpace(s.DatabasePassword)
 	for name, token := range s.McpServerTokens {
 		s.McpServerTokens[name] = strings.TrimSpace(token)
 	}

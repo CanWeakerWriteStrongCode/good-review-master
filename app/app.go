@@ -12,8 +12,11 @@ import (
 	"good-review-master/bot"
 	"good-review-master/config"
 	"good-review-master/config/store"
+	"good-review-master/groupfiles"
+	harnessmgr "good-review-master/harness"
 	"good-review-master/im"
 	"good-review-master/internal/testutil"
+	"good-review-master/knowledge"
 	"good-review-master/llm"
 	"good-review-master/logutil"
 	"good-review-master/mcpclient"
@@ -57,6 +60,9 @@ type App struct {
 	// 它们不进导出字段，因为除了本包没人该碰。
 	configInformer *store.Informer[config.Config]
 	promptObserver *store.Observer
+
+	// harness 自动启动器：harness.enabled && auto_start 且非测试模式时由 build.go 装配。
+	harness *harnessmgr.Manager
 }
 
 // Ctx 返回应用生命周期 context。
@@ -65,6 +71,11 @@ func (a *App) Ctx() context.Context { return a.ctx }
 // Start 启动消息消费、IM 事件入口、Web 管理面板与配置监听，不阻塞。
 // MCP 建连已在 New 中完成（内嵌看图的地址必须参与装配），故这里不再启动它。
 func (a *App) Start() {
+	// 任务指令桥接：workspace.Router 的 #新建任务/#项目查询/... 投给 harness 插件。
+	if a.Workspaces != nil && a.Config != nil {
+		a.Workspaces.SetTaskBridge(newHarnessTaskBridge(a.Config, a.Workspaces))
+	}
+
 	// 消费循环先起：启动时各工作空间会从共享 state.db 按 workspace_id 恢复最近消息，
 	// 这期间到达的事件在队列里等着，缓存顺序仍是"先旧后新"。
 	go a.Bot.Run(a.ctx)
@@ -76,6 +87,17 @@ func (a *App) Start() {
 			logutil.Error("IM 事件入口异常退出", "err", err)
 		}
 	}()
+
+	// 群文件后台下载：把已映射项目群的 file 消息段拉成本地副本（项目知识的事实源）。
+	if a.Workspaces != nil && a.Config != nil {
+		if store := a.Workspaces.StateStore(); store != nil {
+			if a.BuiltinMCP != nil {
+				a.BuiltinMCP.SetKnowledge(knowledge.New(store, a.Config))
+			}
+			worker := groupfiles.New(store, a.Config)
+			go worker.Run(a.ctx)
+		}
+	}
 
 	// 配置监听的 goroutine 必须挂在这个 ctx 上：它不退出就会拖住优雅关闭
 	go func() {
@@ -118,6 +140,11 @@ func (a *App) Start() {
 		}
 	}()
 	logutil.Info("Web 管理面板已启动", "addr", a.webURL)
+
+	// DeepSeek harness 自动启动：异步进行（首次可能要安装插件/npx 拉包），不阻塞主流程。
+	if a.harness != nil {
+		go a.harness.Run(a.ctx)
+	}
 }
 
 // Run 启动全部组件并阻塞，直到收到退出信号；随后完成优雅关闭。
@@ -138,6 +165,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	a.closeOnce.Do(func() {
 		// 先取消 ctx：停消费循环、取消在途 LLM 调用，并释放信号监听
 		a.stop()
+
+		// DeepSeek harness 不随主程序退出：保留运行，下次启动直接复用已有实例。
+		if a.harness != nil {
+			logutil.Info("DeepSeek harness 保持运行，等待下次启动复用")
+		}
 
 		if a.Web != nil {
 			if err := a.Web.Shutdown(ctx); err != nil {

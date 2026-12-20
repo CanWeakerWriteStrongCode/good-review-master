@@ -42,8 +42,7 @@ const baseConfig = `
 im:
   api_base: "http://127.0.0.1:6199"
 bot:
-  allow_groups: "10001,10002"
-  allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]
+  proactive_enabled: false
 runtime:
   llm_send_count: 3
   llm_timeout_sec: 20
@@ -93,12 +92,6 @@ func TestLoad基本配置(t *testing.T) {
 	}
 	if cfg.BotNickname != "" {
 		t.Errorf("BotNickname 应来自运行时，不应被配置文件填充：%q", cfg.BotNickname)
-	}
-	if len(cfg.AllowGroups) != 2 || cfg.AllowGroups[0] != "10001" {
-		t.Errorf("AllowGroups = %v", cfg.AllowGroups)
-	}
-	if len(cfg.WorkspaceAccounts) != 2 || cfg.WorkspaceAccounts[0] != "qq_official_bot_1906xxxx" {
-		t.Errorf("WorkspaceAccounts = %v", cfg.WorkspaceAccounts)
 	}
 	if cfg.IMToken != "im-token" {
 		t.Errorf("IMToken = %q", cfg.IMToken)
@@ -450,16 +443,7 @@ func configsEqual(a, b *Config) bool {
 		a.WebPort != b.WebPort || a.WebUsername != b.WebUsername ||
 		a.WebPassword != b.WebPassword || a.JWTSecret != b.JWTSecret ||
 		a.McpBuiltinToken != b.McpBuiltinToken || a.EnablePprof != b.EnablePprof ||
-		a.ShutdownDelay != b.ShutdownDelay {
-		return false
-	}
-	if strings.Join(a.AllowGroups, ",") != strings.Join(b.AllowGroups, ",") {
-		return false
-	}
-	if strings.Join(a.WorkspaceAccounts, ",") != strings.Join(b.WorkspaceAccounts, ",") {
-		return false
-	}
-	if strings.Join(a.RecordOnlyAccounts, ",") != strings.Join(b.RecordOnlyAccounts, ",") {
+		a.ShutdownDelay != b.ShutdownDelay || a.Harness != b.Harness || a.Database != b.Database {
 		return false
 	}
 	if a.ProactiveEnabled != b.ProactiveEnabled ||
@@ -514,9 +498,8 @@ func TestProactive默认值(t *testing.T) {
 // TestProactive显式配置 显式写的值要原样进 Config，images=0 表示不判图（不能被默认值覆盖）。
 func TestProactive显式配置(t *testing.T) {
 	yaml := strings.Replace(baseConfig,
-		`allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]`,
-		`allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]
-  proactive_enabled: true
+		`  proactive_enabled: false`,
+		`  proactive_enabled: true
   proactive_cooldown_sec: 30
   proactive_max_streak: 2
   proactive_judge_interval_sec: 5
@@ -538,9 +521,8 @@ func TestProactive显式配置(t *testing.T) {
 // 只有删掉那一行才会用默认值；负数非法。
 func TestProactive显式零生效(t *testing.T) {
 	yaml := strings.Replace(baseConfig,
-		`allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]`,
-		`allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]
-  proactive_enabled: true
+		`  proactive_enabled: false`,
+		`  proactive_enabled: true
   proactive_cooldown_sec: 0
   proactive_max_streak: 0
   proactive_judge_interval_sec: 0
@@ -557,160 +539,11 @@ func TestProactive显式零生效(t *testing.T) {
 	}
 
 	negative := strings.Replace(baseConfig,
-		`allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]`,
-		`allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]
+		`  proactive_enabled: false`,
+		`  proactive_enabled: true
   proactive_cooldown_sec: -1`, 1)
 	if _, err := loadWith(t, negative, ""); err == nil {
 		t.Fatal("负数应被拒绝")
-	}
-}
-
-// TestAllowGroups兼容字符串与列表 allow_groups 两种 YAML 写法都要能加载：
-// 历史逗号字符串不能失效，列表形态要按顺序保留、忽略空白项。
-func TestAllowGroups兼容字符串与列表(t *testing.T) {
-	cases := []struct {
-		name   string
-		groups string
-		want   []string
-	}{
-		{
-			name:   "逗号分隔字符串",
-			groups: "  allow_groups: \"10001, 10002\"\n",
-			want:   []string{"10001", "10002"},
-		},
-		{
-			name:   "YAML 列表",
-			groups: "  allow_groups:\n    - \"10001\"\n    - \"10002\"\n",
-			want:   []string{"10001", "10002"},
-		},
-		{
-			name:   "列表带注释与空项",
-			groups: "  allow_groups:\n    # 群 A\n    - \"10001\"\n    - \"\"\n    - \"10002\"\n",
-			want:   []string{"10001", "10002"},
-		},
-		{
-			name:   "空值",
-			groups: "  allow_groups:\n",
-			want:   nil,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := loadWith(t, "bot:\n"+tc.groups+`runtime:
-  llm_timeout_sec: 20
-  max_msg_rune: 500
-llm:
-  model_name: "m"
-`, "")
-			if err != nil {
-				t.Fatalf("加载失败：%v", err)
-			}
-			if !reflect.DeepEqual(cfg.AllowGroups, tc.want) {
-				t.Fatalf("AllowGroups = %v，期望 %v", cfg.AllowGroups, tc.want)
-			}
-		})
-	}
-}
-
-// TestAllowWorkspaceAccounts兼容字符串与列表 与 allow_groups 一样：
-// 逗号分隔字符串和 YAML 列表都要能加载，并保持声明顺序。
-func TestAllowWorkspaceAccounts兼容字符串与列表(t *testing.T) {
-	cases := []struct {
-		name     string
-		accounts string
-		want     []string
-	}{
-		{
-			name:     "逗号分隔字符串",
-			accounts: "  allow_workspace_accounts: \"qq_official_bot_a1, qq_official_bot_a2\"\n",
-			want:     []string{"qq_official_bot_a1", "qq_official_bot_a2"},
-		},
-		{
-			name:     "YAML 列表",
-			accounts: "  allow_workspace_accounts:\n    - \"qq_official_bot_a1\"\n    - \"qq_official_bot_a2\"\n",
-			want:     []string{"qq_official_bot_a1", "qq_official_bot_a2"},
-		},
-		{
-			name:     "列表带注释与空项",
-			accounts: "  allow_workspace_accounts:\n    # 账号 A\n    - \"qq_official_bot_a1\"\n    - \"\"\n    - \"qq_official_bot_a2\"\n",
-			want:     []string{"qq_official_bot_a1", "qq_official_bot_a2"},
-		},
-		{
-			name:     "空值",
-			accounts: "  allow_workspace_accounts:\n",
-			want:     []string{},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := loadWith(t, "bot:\n"+tc.accounts+`runtime:
-  llm_timeout_sec: 20
-  max_msg_rune: 500
-llm:
-  model_name: "m"
-`, "")
-			if err != nil {
-				t.Fatalf("加载失败：%v", err)
-			}
-			if !reflect.DeepEqual(cfg.WorkspaceAccounts, tc.want) {
-				t.Fatalf("WorkspaceAccounts = %v，期望 %v", cfg.WorkspaceAccounts, tc.want)
-			}
-		})
-	}
-}
-
-// TestCommandAdmins兼容列表与字符串 command_admins 是「群 ID → 管理员列表」：
-// 值支持 YAML 列表与逗号分隔字符串，群内去空白去重；不配就是空（所有群都没有管理员）。
-func TestCommandAdmins兼容列表与字符串(t *testing.T) {
-	cfg, err := loadWith(t, `bot:
-  command_admins:
-    "group-a":
-      - " user-1 "
-      - "user-2"
-      - "user-1"
-    "group-b": "user-3, user-4"
-runtime:
-  llm_timeout_sec: 20
-  max_msg_rune: 500
-llm:
-  model_name: "m"
-`, "")
-	if err != nil {
-		t.Fatalf("加载失败：%v", err)
-	}
-	want := map[string][]string{
-		"group-a": {"user-1", "user-2"},
-		"group-b": {"user-3", "user-4"},
-	}
-	if !reflect.DeepEqual(cfg.CommandAdmins, want) {
-		t.Fatalf("CommandAdmins = %v，期望 %v", cfg.CommandAdmins, want)
-	}
-
-	// 不配：所有群都没有管理员，没人能用管理指令。
-	plain, err := loadWith(t, `runtime:
-  llm_timeout_sec: 20
-  max_msg_rune: 500
-llm:
-  model_name: "m"
-`, "")
-	if err != nil {
-		t.Fatalf("加载失败：%v", err)
-	}
-	if len(plain.CommandAdmins) != 0 {
-		t.Fatalf("未配置时 CommandAdmins 应为空，实际 %v", plain.CommandAdmins)
-	}
-
-	// 群 ID 为空：几乎肯定是缩进/引号写错，拒绝启动。
-	if _, err := loadWith(t, `bot:
-  command_admins:
-    "": ["user-1"]
-runtime:
-  llm_timeout_sec: 20
-  max_msg_rune: 500
-llm:
-  model_name: "m"
-`, ""); err == nil {
-		t.Fatal("空群 ID 应被拒绝")
 	}
 }
 

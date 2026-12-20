@@ -1,6 +1,10 @@
 package state
 
-import "testing"
+import (
+	"testing"
+
+	"good-review-master/internal/testutil"
+)
 
 // Test会话开关三态 锁住「键在不在」这套语义：
 // 没写过 = 交给 bot.agent_default_enabled；写过 false = 用户明确关过。
@@ -65,16 +69,19 @@ func Test会话开关三态(t *testing.T) {
 
 // Test会话开关持久化 换一个连接重新打开：开关是群的状态，不能只活在内存里。
 func Test会话开关持久化(t *testing.T) {
-	st, scope := openTemp(t)
-	if err := scope.SaveGroupGate("g1", true); err != nil {
+	cfg := testutil.Database(t)
+	st, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := st.Scope("qq_test").SaveGroupGate("g1", true); err != nil {
 		t.Fatalf("SaveGroupGate: %v", err)
 	}
-	path := st.path
 	if err := st.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
-	reopened, err := Open(path)
+	reopened, err := Open(cfg)
 	if err != nil {
 		t.Fatalf("重新打开: %v", err)
 	}

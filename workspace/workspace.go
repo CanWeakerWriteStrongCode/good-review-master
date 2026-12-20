@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -26,7 +25,6 @@ import (
 	"good-review-master/llm"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
-	"good-review-master/policy"
 	"good-review-master/speech"
 	"good-review-master/state"
 	"good-review-master/telemetry"
@@ -127,6 +125,9 @@ type Workspace struct {
 	// 所有群是同一个值，所以只存一份（见 state.SaveSelfUserID），学到一次全群可用。
 	selfUserID string
 
+	// peerRobots 同平台其他机器人账号的 self openid（运行时派生，不落库）。
+	peerRobots func() []string
+
 	groupMu sync.RWMutex
 	groups  map[string]string // group_id -> 群名；空串表示已建档但平台没给名字
 }
@@ -159,9 +160,10 @@ type Manager struct {
 	tagger      *assets.ImageTagger
 	backfiller  *assets.Backfiller
 
-	mu   sync.RWMutex
-	list []*Workspace
-	byID map[string]*Workspace
+	mu         sync.RWMutex
+	list       []*Workspace
+	taskBridge speech.TaskBridgeFunc
+	byID       map[string]*Workspace
 }
 
 // New 从 state.db 恢复已有工作空间，之后的账号由第一条事件自动开通。
@@ -186,35 +188,35 @@ func New(appCfg config.Snapshot, systemPromptPath, customPromptPath string,
 		byID:        make(map[string]*Workspace),
 	}
 
-	// 所有工作空间共用一个 state.db（同表、按 workspace_id 隔离）。
-	// 打不开就整体降级为纯内存，不拦住启动。
-	statePath := filepath.Join(filepath.Dir(systemPromptPath), state.FileName)
-	if opened, err := state.Open(statePath); err != nil {
-		logutil.Error("打开 state.db 失败，全部工作空间降级为纯内存", "path", statePath, "err", err)
-	} else {
-		m.stateStore = opened
-		opened.Report()
+	// 所有工作空间共用一个 PostgreSQL 库（同表、按 workspace_id 隔离）。
+	// 连不上直接拦下启动：没有档案库时消息、群配置、任务与权限判定都不可用。
+	dbCfg := appCfg().Database
+	opened, err := state.Open(dbCfg)
+	if err != nil {
+		logutil.Error("连接 PostgreSQL 失败，启动中止",
+			"host", dbCfg.Host, "port", dbCfg.Port, "dbname", dbCfg.DBName, "user", dbCfg.User, "err", err)
+		return nil, fmt.Errorf("连接 PostgreSQL 失败（%s:%d/%s）：%w", dbCfg.Host, dbCfg.Port, dbCfg.DBName, err)
 	}
+	m.stateStore = opened
+	opened.Report()
 
 	// 全局 settings 表覆盖 config.yaml（库 > 文件）；只影响运行时参数。
 	m.appCfg = newSettingsOverlay(appCfg, m.stateStore, shutdownCtx).Snapshot
 
-	if m.stateStore != nil {
-		m.tagger = assets.NewImageTagger(m.appCfg, llmClient, promptCfg.ImageDescribePrompt, m.stateStore)
-		m.backfiller = assets.NewBackfiller(m.stateStore, m.tagger, func() *assets.BackfillConfig {
-			cfg := m.appCfg()
-			return &assets.BackfillConfig{
-				Enabled:      cfg.Assets.BackfillEnabled,
-				Interval:     cfg.Assets.BackfillInterval,
-				Batch:        cfg.Assets.BackfillBatch,
-				MaxAttempts:  cfg.Assets.BackfillMaxAttempts,
-				Retention:    cfg.Assets.JobRetention,
-				ClaimTimeout: cfg.Assets.BackfillClaimTimeout,
-			}
-		})
-		if shutdownCtx != nil {
-			go m.backfiller.Run(shutdownCtx)
+	m.tagger = assets.NewImageTagger(m.appCfg, llmClient, promptCfg.ImageDescribePrompt, m.stateStore)
+	m.backfiller = assets.NewBackfiller(m.stateStore, m.tagger, func() *assets.BackfillConfig {
+		cfg := m.appCfg()
+		return &assets.BackfillConfig{
+			Enabled:      cfg.Assets.BackfillEnabled,
+			Interval:     cfg.Assets.BackfillInterval,
+			Batch:        cfg.Assets.BackfillBatch,
+			MaxAttempts:  cfg.Assets.BackfillMaxAttempts,
+			Retention:    cfg.Assets.JobRetention,
+			ClaimTimeout: cfg.Assets.BackfillClaimTimeout,
 		}
+	})
+	if shutdownCtx != nil {
+		go m.backfiller.Run(shutdownCtx)
 	}
 
 	if err := m.restoreExisting(); err != nil {
@@ -262,9 +264,8 @@ func (m *Manager) restoreExisting() error {
 
 // ResolveOrCreate 按 (platform, account_kind, account) 找到或开通工作空间。
 //
-// 返回 nil 且无错误 = Go 不接管：不在 bot.allow_workspace_accounts 名单里。
-// 已有工作空间由 state.db 在启动时恢复，不受名单影响；入站层据 nil 回 404，
-// 让实现端把消息交回自己的 Agent。
+// 全量接入：任何账号的推送事件都会自动登记工作空间，不再有账号白名单。
+// 是否推给 Agent 由 state.db 的 group_settings 决定（新群默认 0/0，只留档）。
 //
 // 事件没带 account_kind 时，只按 (platform, account) 找已有工作空间；
 // 找到就沿用（兼容旧桥接），找不到返回 ErrAccountKindRequired，不猜账号类型。
@@ -292,10 +293,6 @@ func (m *Manager) ResolveOrCreate(platform, accountKind, account string) (*Works
 	defer m.mu.Unlock()
 	if ws := m.byID[id]; ws != nil {
 		return ws, nil
-	}
-	if !policy.AllowsAccount(m.appCfg(), id) {
-		telemetry.WorkspaceResolveTotal.WithLabelValues("denied").Inc()
-		return nil, nil
 	}
 
 	ws, err := m.load(id, platform, accountKind, account)
@@ -370,10 +367,13 @@ func (m *Manager) load(id, platform, accountKind, account string) (*Workspace, e
 	ws.Router = speech.NewRouter(ws.appCfg, m.prompt, m.llmClient, ws.ob, m.mcp, m.shutdownCtx)
 	ws.Router.SetStore(ws.Cache)
 	ws.Router.SetWorkspace(id)
+	if m.taskBridge != nil {
+		ws.Router.SetTaskBridge(m.taskBridge)
+	}
 	if st != nil {
 		ws.Router.SetPersonaStore(st)
-		// 会话开关（#启动/#关闭）也要落库：否则重启后每个群都回到默认状态。
-		ws.Router.SetAgentGateStore(st)
+		// 群级配置（chat_enabled / task_enabled / command_admins / 项目映射）以 state.db 为唯一事实源。
+		ws.Router.SetGroupSettings(groupSettingsAdapter{ws: ws})
 		// 机器人自己的回复也要落库：否则重启后模型只能看到用户说过的话。
 		ws.Router.SetMessageSink(st.SaveMessage)
 		// 选窗锚点也要落库：它是"上次发到哪"的位置，重启后靠它接着往后加，
@@ -389,6 +389,7 @@ func (m *Manager) load(id, platform, accountKind, account string) (*Workspace, e
 		ws.Router.SetSendLedger(sendLedger{scope: st})
 	}
 
+	ws.peerRobots = func() []string { return m.peerRobotIDs(id) }
 	ws.restore(cfg)
 	if err := st.SaveProfile(state.WorkspaceProfile{
 		Platform: platform, AccountKind: accountKind, Account: account,
@@ -461,11 +462,6 @@ func (w *Workspace) restore(cfg *config.Config) {
 		logutil.Warn("读取群人格失败", "workspace", w.ID, "err", err)
 	} else {
 		w.Router.RestorePersonas(personas)
-	}
-	if gates, err := w.State.LoadGroupGates(); err != nil {
-		logutil.Warn("读取会话开关失败", "workspace", w.ID, "err", err)
-	} else {
-		w.Router.RestoreAgentGates(gates)
 	}
 	if profile, ok, err := w.State.LoadProfile(); err != nil {
 		logutil.Warn("读取工作空间画像失败", "workspace", w.ID, "err", err)
@@ -584,6 +580,22 @@ func (m *Manager) Snapshot() config.Snapshot { return m.appCfg }
 // Tagger 返回共享的图片标签器（所有工作空间共用全局图库与模型）。
 func (m *Manager) Tagger() *assets.ImageTagger { return m.tagger }
 
+// SetTaskBridge 注入任务指令到 harness 的桥接函数；新开通的工作空间也会自动接上。
+func (m *Manager) SetTaskBridge(fn speech.TaskBridgeFunc) {
+	m.mu.Lock()
+	m.taskBridge = fn
+	existing := make([]*Workspace, 0, len(m.byID))
+	for _, ws := range m.byID {
+		existing = append(existing, ws)
+	}
+	m.mu.Unlock()
+	for _, ws := range existing {
+		if ws.Router != nil {
+			ws.Router.SetTaskBridge(fn)
+		}
+	}
+}
+
 // StateStore 返回共享档案（报警、补标签欠条等跨工作空间操作使用）。
 func (m *Manager) StateStore() *state.Store { return m.stateStore }
 
@@ -591,6 +603,9 @@ func (w *Workspace) snapshot(global *config.Config) *config.Config {
 	cp := *global
 	if name := w.Name(); name != "" {
 		cp.BotNickname = name
+	}
+	if w.peerRobots != nil {
+		cp.PeerRobots = w.peerRobots()
 	}
 	return &cp
 }
@@ -768,6 +783,92 @@ func (w *Workspace) lookupGroupName(groupID string) {
 	}()
 }
 
+// RecordOnly 该机器人账号是否「只记录不回复」（workspace_settings.record_only）。
+// 没有配置行时返回 false（正常回复）。
+func (w *Workspace) RecordOnly() bool {
+	if w.State == nil || w.State.Store() == nil {
+		return false
+	}
+	return w.State.Store().RecordOnly(w.ID)
+}
+
+// HasGroup 判断该工作空间是否已见过某个会话（群档案或内存已知）。
+func (w *Workspace) HasGroup(groupID string) bool {
+	if groupID == "" {
+		return false
+	}
+	w.groupMu.RLock()
+	_, ok := w.groups[groupID]
+	w.groupMu.RUnlock()
+	return ok
+}
+
+// groupIDs 返回已见过的会话 ID（排序后）。
+func (w *Workspace) groupIDs() []string {
+	w.groupMu.RLock()
+	out := make([]string, 0, len(w.groups))
+	for id := range w.groups {
+		out = append(out, id)
+	}
+	w.groupMu.RUnlock()
+	sort.Strings(out)
+	return out
+}
+
+// peerRobotIDs 同平台上其他工作空间学到的机器人 self openid。
+// 机器人之间的发言不作触发源：@ 命中或发送者属于 peer 时直接跳过。
+func (m *Manager) peerRobotIDs(selfID string) []string {
+	list := m.snapshot()
+	platform := ""
+	for _, ws := range list {
+		if ws.ID == selfID {
+			platform = ws.Platform
+			break
+		}
+	}
+	if platform == "" {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, ws := range list {
+		if ws.ID == selfID || ws.Platform != platform {
+			continue
+		}
+		if id := ws.SelfUserID(); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// GroupHasPeerBot 判断某个群（同平台、同 group_id）里是否存在另一个机器人账号的记录。
+// 存在第二个机器人时禁用「@昵称」兜底，只认标准 mention。
+func (m *Manager) GroupHasPeerBot(workspaceID, groupID string) bool {
+	if workspaceID == "" || groupID == "" {
+		return false
+	}
+	list := m.snapshot()
+	platform := ""
+	for _, ws := range list {
+		if ws.ID == workspaceID {
+			platform = ws.Platform
+			break
+		}
+	}
+	if platform == "" {
+		return false
+	}
+	for _, ws := range list {
+		if ws.ID == workspaceID || ws.Platform != platform {
+			continue
+		}
+		if ws.HasGroup(groupID) {
+			return true
+		}
+	}
+	return false
+}
+
 // GroupName 返回已记录的群名；没有名字（或还没查到）返回空串。
 func (w *Workspace) GroupName(groupID string) string {
 	w.groupMu.RLock()
@@ -867,7 +968,7 @@ func (m *Manager) Views() []View {
 			Platform:    ws.Platform,
 			AccountKind: ws.AccountKind,
 			Account:     ws.Account,
-			Groups:      append([]string(nil), ws.Snapshot()().AllowGroups...),
+			Groups:      ws.groupIDs(),
 			Store:       ws.Cache,
 			State:       ws.State,
 			HasState:    ws.State != nil,
@@ -976,7 +1077,7 @@ func (m *Manager) LogSummary() {
 			"account", ws.Account,
 			"nickname", ws.Name(),
 			"persistent", ws.State != nil,
-			"groups", strings.Join(ws.Snapshot()().AllowGroups, ","))
+			"groups", len(ws.groupIDs()))
 	}
 }
 

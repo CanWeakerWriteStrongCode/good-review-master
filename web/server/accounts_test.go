@@ -1,11 +1,11 @@
 package server
 
 import (
-	"path/filepath"
 	"testing"
 
 	"good-review-master/config"
 	"good-review-master/conversation"
+	"good-review-master/internal/testutil"
 	"good-review-master/state"
 	"good-review-master/workspace"
 )
@@ -64,11 +64,14 @@ func TestCollectDetails无账号时不造账号行(t *testing.T) {
 	}
 }
 
-// 没有工作空间（拿不到 state.db）时的降级路径：只按配置列群号，统计全空。
-func TestCollectGroupDetails只列配置里的群(t *testing.T) {
-	cfg := &config.Config{AllowGroups: []string{"g1", "*"}}
+// 没有工作空间（拿不到 state.db）时的降级路径：列出进程内已知会话，统计全空。
+func TestCollectGroupDetails降级只列已知会话(t *testing.T) {
+	conversation.ResetAll()
+	t.Cleanup(conversation.ResetAll)
+	conversation.GetGroupCache("g1", 10).Add(conversation.Message{GroupID: "g1", MessageID: "m1", Content: "hi"})
+
 	s := &Server{}
-	groups, accounts := s.collectGroupDetails(cfg)
+	groups, accounts := s.collectGroupDetails(nil)
 	if len(groups) != 1 || groups[0].GroupID != "g1" || groups[0].HasMessages {
 		t.Fatalf("groups = %+v", groups)
 	}
@@ -81,7 +84,7 @@ func TestCollectGroupDetails只列配置里的群(t *testing.T) {
 // bot.allow_groups 是所有账号共用的白名单，里面混着别的账号的群，
 // 直接拿来当群列表会多出「未归属账号」。
 func TestCollectWorkspaceDetails群列表以库为准(t *testing.T) {
-	st, err := state.Open(filepath.Join(t.TempDir(), state.FileName))
+	st, err := state.Open(testutil.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +116,7 @@ func TestCollectWorkspaceDetails群列表以库为准(t *testing.T) {
 // 之前 /api/workspaces/:wid/groups 返回的是当前工作空间的数字，
 // 切一次账号状态栏就从「2 个账号 | 5 个群」变成「1 个账号 | 1 个群」。
 func TestBotStatusOf汇总所有账号(t *testing.T) {
-	st, err := state.Open(filepath.Join(t.TempDir(), state.FileName))
+	st, err := state.Open(testutil.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +150,7 @@ func TestBotStatusOf汇总所有账号(t *testing.T) {
 // 群列表按最后一条消息的时间倒序：刚聊过的排最前。
 // 这个时间就是汇总查询里的 MAX(ts)，库里的 GroupOverview.LastTime 直接拿来用。
 func TestCollectWorkspaceDetails按最近消息倒序(t *testing.T) {
-	st, err := state.Open(filepath.Join(t.TempDir(), state.FileName))
+	st, err := state.Open(testutil.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +183,7 @@ func TestCollectWorkspaceDetails按最近消息倒序(t *testing.T) {
 // 全部会话列表：把两个账号的群拼成一张表，按最近消息时间倒序。
 // 卡片上要写清楚归谁监控，所以每条都带 workspace_id / workspace_name。
 func TestCollectSessions跨账号合并倒序(t *testing.T) {
-	st, err := state.Open(filepath.Join(t.TempDir(), state.FileName))
+	st, err := state.Open(testutil.Database(t))
 	if err != nil {
 		t.Fatal(err)
 	}

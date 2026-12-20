@@ -4,15 +4,15 @@ import (
 	"context"
 	"testing"
 
-	"good-review-master/config"
 	"good-review-master/onebot"
 )
 
 // TestCanUseInternalCommand 权限判定的分支：#帮助 与功能指令不受限，私聊放行，
 // 群里的名单外成员一律拒绝。
 func TestCanUseInternalCommand(t *testing.T) {
-	r := &Router{}
-	cfg := &config.Config{CommandAdmins: map[string][]string{"g1": {"u1"}}}
+	settings := newFakeGroupSettings()
+	settings.admins["g1"] = []string{"u1"}
+	r := &Router{settings: settings}
 
 	admin := &Command{Keyword: "#切换人格", Category: "internal"}
 	help := &Command{Keyword: internalKeywordHelp, Category: "internal"}
@@ -34,7 +34,7 @@ func TestCanUseInternalCommand(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := r.canUseInternalCommand(cfg, tc.route, tc.chatID, tc.userID); got != tc.want {
+			if got := r.canUseInternalCommand(tc.route, tc.chatID, tc.userID); got != tc.want {
 				t.Fatalf("canUseInternalCommand = %v，期望 %v", got, tc.want)
 			}
 		})

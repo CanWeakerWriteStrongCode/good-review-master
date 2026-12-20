@@ -11,7 +11,6 @@ import (
 	"good-review-master/conversation"
 	"good-review-master/logutil"
 	"good-review-master/pipeline"
-	"good-review-master/policy"
 	"good-review-master/speech"
 	"good-review-master/state"
 	"good-review-master/telemetry"
@@ -89,17 +88,22 @@ func (b *Bot) gate(ctx context.Context, key string, synced conversation.Synced) 
 	}
 	cfg := ws.Snapshot()()
 	// 备用号只记录：账号级策略盖过会话级，指令一条都不执行（保持改造前的语义）。
-	if policy.IsRecordOnly(cfg, ws.ID) {
+	if ws.RecordOnly() {
 		return pass
 	}
 
 	keyword, continues, matched := ws.Router.MatchInternalCommand(
-		synced.Event, synced.Message.Content, b.allowNicknameFallback(ws, cfg.BotNickname))
+		synced.Event, synced.Message.Content, b.allowNicknameFallback(ws, synced.ChatID, cfg.BotNickname))
 	if !matched {
-		return pass
+		// 普通消息：只有该群开启 chat_enabled=1 才继续推给打标签与 Agent；
+		// 未开启的新群（默认 0/0）只留档，不推给任何 Agent。
+		if ws.Router.AgentEnabled(synced.ChatID) {
+			return pass
+		}
+		return done
 	}
 	if !ws.Router.RunInternalCommand(ctx, synced.Event, synced.ChatID,
-		synced.Message.Content, b.allowNicknameFallback(ws, cfg.BotNickname)) {
+		synced.Message.Content, b.allowNicknameFallback(ws, synced.ChatID, cfg.BotNickname)) {
 		// 分流后路由表被别的指令改掉（关键字被删了）：丢弃即可，
 		// 消息正文在 sync 已经入库。
 		logutil.Warn("指令在分流后已匹配不上，已丢弃",
@@ -131,7 +135,9 @@ func (b *Bot) handleAssets(ctx context.Context, _ string, items []pipeline.Item)
 			continue
 		}
 		if ws, ok := b.workspaces.ByID(synced.WorkspaceID); ok {
-			if tagger != nil && len(synced.Message.Images) > 0 && ws.Router.AgentEnabled(synced.ChatID) {
+			// 普通聊天或任务任一开启时都照常打图片标签（任务子代理也要看图）。
+			if tagger != nil && len(synced.Message.Images) > 0 &&
+				(ws.Router.AgentEnabled(synced.ChatID) || ws.Router.TaskEnabled(synced.ChatID)) {
 				result := tagger.TagURLs(ctx, synced.Message.Images)
 				synced.Message.ImageIDs = result.ImageIDs
 				synced.Message.ImageNotes = result.ImageNotes
@@ -232,7 +238,7 @@ func (b *Bot) handleAgent(ctx context.Context, key string, items []pipeline.Item
 
 		// 只记录不回复：入库、打标签、进缓存上面都已做完，这里只处理"被点名"。
 		// 不走 FindMsgIndex 之后的任何一步，所以裁判和生成都不会跑。
-		if policy.IsRecordOnly(cfg, ws.ID) {
+		if ws.RecordOnly() {
 			if b.addressed(ws, cfg, synced) {
 				b.answerRecordOnly(ws, synced)
 			}
@@ -287,7 +293,7 @@ func (b *Bot) handleAgent(ctx context.Context, key string, items []pipeline.Item
 // 这里只负责给出"昵称兜底能不能用"这个跟部署形态有关的输入。
 func (b *Bot) addressed(ws *workspace.Workspace, cfg *config.Config, synced conversation.Synced) bool {
 	return speech.IsAddressed(synced.Event, synced.Message.Content, cfg,
-		b.allowNicknameFallback(ws, cfg.BotNickname))
+		b.allowNicknameFallback(ws, synced.ChatID, cfg.BotNickname))
 }
 
 // answerRecordOnly 备用号被点名时回一句固定话术，不调大模型、不占被动回复额度之外的东西。

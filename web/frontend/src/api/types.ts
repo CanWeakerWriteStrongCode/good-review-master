@@ -144,3 +144,67 @@ export interface DiagnosticsData {
   runtime: RuntimeInfo
   goroutines: GoroutinesInfo
 }
+
+/** 群级配置（「机器人与群」页的一行）：state.db 的 group_settings + 项目归属 */
+export interface GroupSettingView {
+  workspace_id: string
+  group_id: string
+  group_name: string
+  chat_enabled: boolean
+  task_enabled: boolean
+  command_admins: string[]
+  harness_session_id: string
+  project_id: string
+  dispatch_admins: string[]
+}
+
+/** 机器人账号级配置（record_only = 只记录不回复） */
+export interface WorkspaceSettingView {
+  workspace_id: string
+  name: string
+  record_only: boolean
+}
+
+export interface ProjectKnowledgeConfig {
+  type?: string
+  path?: string
+  base_url?: string
+  credential_ref?: string
+}
+
+export interface ProjectPublishConfig {
+  provider?: string
+  folder_token?: string
+  permission_scope?: string
+}
+
+/** 项目档案（projects 表） */
+export interface ProjectView {
+  project_id: string
+  name: string
+  description: string
+  status: string
+  knowledge: ProjectKnowledgeConfig
+  publish: ProjectPublishConfig
+  created_at: number
+  updated_at: number
+}
+
+/** 项目与群的映射（project_groups 表） */
+export interface ProjectGroupView {
+  project_id: string
+  workspace_id: string
+  group_id: string
+  dispatch_admins: string[]
+  created_at: number
+  updated_at: number
+}
+
+/** 新建 / 更新项目请求体（字段缺省 = 不修改；knowledge/publish 传 {} 表示清空） */
+export interface ProjectRequest {
+  project_id?: string
+  name?: string
+  description?: string
+  knowledge?: ProjectKnowledgeConfig
+  publish?: ProjectPublishConfig
+}

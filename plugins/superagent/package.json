@@ -1,0 +1,19 @@
+{
+  "name": "dsh-good-review-superagent",
+  "version": "0.1.0",
+  "description": "good-review super agent bridge: root session per bot×group, task/bridge tools, and MCP project knowledge.",
+  "type": "module",
+  "main": "index.js",
+  "files": ["index.js", "cordis.patch.yml"],
+  "private": true,
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-llm": "*"
+  }
+}

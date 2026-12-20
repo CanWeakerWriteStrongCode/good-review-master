@@ -7,7 +7,6 @@ import (
 	"good-review-master/conversation"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
-	"good-review-master/policy"
 	"good-review-master/telemetry"
 )
 
@@ -39,9 +38,7 @@ func (w *Workspace) PrepareBatch(ctx context.Context, events []conversation.Inbo
 		event := in.Event
 		private := event.IsPrivate()
 		chatID := event.ChatID()
-		if !private && !policy.AllowsStream(cfg, chatID) {
-			continue
-		}
+		// 全量接入：所有账号、所有群的消息都落库；是否推给 Agent 由 group_settings 决定。
 		gc := w.Cache.GetGroupCache(chatID, cfg.MaxCacheMsg)
 		if gc.HasSeen(event.Self.UserID, event.MessageID) {
 			logutil.Debug("跳过重复消息", "chat", chatID, "self", event.Self.UserID, "msgID", event.MessageID)
@@ -65,6 +62,8 @@ func (w *Workspace) PrepareBatch(ctx context.Context, events []conversation.Inbo
 		if !private {
 			w.EnsureGroupFrom(chatID, event.MessageID)
 			w.ObserveMemberFrom(chatID, event.UserID, event.MessageID)
+			// 群消息里的 file 消息段落 message_files（只记元数据；已映射项目的群由后台 worker 下载副本）。
+			w.recordMessageFiles(event, chatID)
 		}
 		for _, seg := range event.Message {
 			if seg.Type != onebot.SegmentMention {

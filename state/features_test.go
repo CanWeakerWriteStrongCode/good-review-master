@@ -1,7 +1,6 @@
 package state
 
 import (
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -9,7 +8,19 @@ import (
 	"time"
 
 	"good-review-master/conversation"
+	"good-review-master/internal/testutil"
 )
+
+// tableSeq 读某张表自增序列的当前值（pg_sequences.last_value；从未用过为 0）。
+func tableSeq(t *testing.T, st *Store, table string) int64 {
+	t.Helper()
+	var seq int64
+	if err := st.db.Raw(`SELECT COALESCE(last_value, 0) FROM pg_sequences
+		WHERE schemaname = current_schema() AND sequencename = ?`, table+"_id_seq").Scan(&seq).Error; err != nil {
+		t.Fatalf("读 %s 序列: %v", table, err)
+	}
+	return seq
+}
 
 func historyCount(t *testing.T, st *Store, table, workspaceID string) int {
 	t.Helper()
@@ -139,17 +150,14 @@ func Test重复写入不再白烧其余表的自增号(t *testing.T) {
 		"members": 1, "member_info_history": 5, "anchors": 1, "workspace_profile": 1,
 	}
 	for table, wantRows := range want {
-		var rows, seq int
+		var rows int
 		if err := st.db.Raw(`SELECT COUNT(*) FROM ` + table).Scan(&rows).Error; err != nil {
 			t.Fatalf("统计 %s: %v", table, err)
-		}
-		if err := st.db.Raw(`SELECT seq FROM sqlite_sequence WHERE name = ?`, table).Scan(&seq).Error; err != nil {
-			t.Fatalf("读 %s 序列: %v", table, err)
 		}
 		if rows != wantRows {
 			t.Fatalf("%s 应有 %d 行，实际 %d", table, wantRows, rows)
 		}
-		if seq != wantRows {
+		if seq := tableSeq(t, st, table); seq != int64(wantRows) {
 			t.Fatalf("%s 序列应等于行数 %d（没有空烧），实际 %d", table, wantRows, seq)
 		}
 	}
@@ -186,17 +194,14 @@ func Test单行写入不再白烧自增号(t *testing.T) {
 
 	want := map[string]int{"messages": 1, "send_ledger": 1, "settings": 1, "asset_tag_jobs": 1}
 	for table, wantRows := range want {
-		var rows, seq int
+		var rows int
 		if err := st.db.Raw(`SELECT COUNT(*) FROM ` + table).Scan(&rows).Error; err != nil {
 			t.Fatalf("统计 %s: %v", table, err)
-		}
-		if err := st.db.Raw(`SELECT seq FROM sqlite_sequence WHERE name = ?`, table).Scan(&seq).Error; err != nil {
-			t.Fatalf("读 %s 序列: %v", table, err)
 		}
 		if rows != wantRows {
 			t.Fatalf("%s 应有 %d 行，实际 %d", table, wantRows, rows)
 		}
-		if seq != wantRows {
+		if seq := tableSeq(t, st, table); seq != int64(wantRows) {
 			t.Fatalf("%s 序列应等于行数 %d（没有空烧），实际 %d", table, wantRows, seq)
 		}
 	}
@@ -312,15 +317,15 @@ func Test同一欠条并发只有一个进程抢到(t *testing.T) {
 }
 
 // Test两个连接抢同一批欠条每条只被领一次 模拟两个进程：它们是两个独立的数据库连接，
-// 走的是 WAL + busy_timeout 那条真实的竞争路径（单连接下测不到这个）。
+// 走的是 PostgreSQL 的真实并发路径（每个连接独立事务）。
 func Test两个连接抢同一批欠条每条只被领一次(t *testing.T) {
-	path := filepath.Join(t.TempDir(), FileName)
-	first, err := Open(path)
+	cfg := testutil.Database(t)
+	first, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Close() }()
-	second, err := Open(path)
+	second, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

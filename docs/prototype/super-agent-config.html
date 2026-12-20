@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>原型 · 机器人与群 / 项目</title>
+<style>
+  :root {
+    --ink: #16213e;
+    --ink2: #1d3557;
+    --brand: #4a9fd4;
+    --brand-dark: #3d8cbd;
+    --brand-soft: #eaf5fb;
+    --bg: #f0f2f5;
+    --card: #ffffff;
+    --line: #e3e6ec;
+    --line-soft: #eef1f5;
+    --text: #333333;
+    --muted: #6b7280;
+    --faint: #9aa3af;
+    --green: #15803d;
+    --green-bg: #e8f7ee;
+    --amber: #b45309;
+    --amber-bg: #fef3c7;
+    --red: #dc2626;
+    --red-bg: #fee2e2;
+    --purple: #6d28d9;
+    --purple-bg: #ede9fe;
+    --radius: 14px;
+    --shadow: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: #dfe3ea;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    padding: 18px 14px 48px;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* ---------- 原型说明条（不属于真实界面） ---------- */
+  .proto-bar {
+    max-width: 1120px;
+    margin: 0 auto 14px;
+    background: #fff;
+    border: 1px dashed #9fb8cc;
+    border-radius: 12px;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: #445;
+  }
+  .proto-tag {
+    background: #16213e;
+    color: #fff;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    letter-spacing: .4px;
+    font-weight: 600;
+  }
+  .proto-bar .spacer { flex: 1; }
+  .proto-switch { display: flex; gap: 6px; background: #f0f2f5; padding: 3px; border-radius: 9px; }
+  .proto-switch button {
+    border: 0; background: transparent; padding: 5px 12px; border-radius: 7px;
+    font-size: 12px; color: #556; cursor: pointer; font-family: inherit;
+  }
+  .proto-switch button.active { background: #fff; color: #16213e; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+
+  /* ---------- 模拟应用外框 ---------- */
+  .app-shell {
+    max-width: 1120px;
+    margin: 0 auto;
+    background: var(--bg);
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 18px 50px rgba(22, 33, 62, 0.22);
+    border: 1px solid rgba(22, 33, 62, 0.12);
+  }
+  .app-header {
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 55%, #1d3557 100%);
+    padding: 12px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-badge {
+    width: 32px; height: 32px; border-radius: 10px;
+    background: linear-gradient(135deg, #7ec8e3, #4a9fd4);
+    box-shadow: 0 2px 8px rgba(74, 159, 212, 0.45);
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; font-family: Georgia, 'Times New Roman', serif; font-style: italic;
+    font-weight: 700; font-size: 13px; letter-spacing: .5px;
+  }
+  .brand-name { color: #fff; font-family: Georgia, 'Times New Roman', serif; font-style: italic; font-weight: 700; font-size: 17px; letter-spacing: .6px; line-height: 1.15; }
+  .brand-sub { color: #8fa0b4; font-size: 10.5px; letter-spacing: .4px; margin-top: 2px; }
+  .header-right { display: flex; align-items: center; gap: 10px; }
+  .header-title { color: #aab; font-size: 13px; }
+  .locale-btn { border: 1px solid rgba(255,255,255,.22); color: #dbe7f3; font-size: 11px; border-radius: 7px; padding: 3px 8px; }
+
+  /* 主导航（新增两个入口） */
+  .main-nav {
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+    padding: 0 14px;
+    display: flex;
+    gap: 2px;
+    overflow-x: auto;
+  }
+  .main-nav button {
+    position: relative;
+    border: 0; background: transparent; cursor: pointer;
+    padding: 12px 14px; font-size: 13.5px; color: var(--muted);
+    font-family: inherit; white-space: nowrap;
+    border-bottom: 2px solid transparent;
+  }
+  .main-nav button:hover { color: var(--ink2); }
+  .main-nav button.active { color: var(--ink2); font-weight: 600; border-bottom-color: var(--brand); }
+  .main-nav .new-dot {
+    display: inline-block; margin-left: 6px; font-size: 10px; color: #fff; background: var(--brand);
+    border-radius: 999px; padding: 0 6px; line-height: 16px; vertical-align: 1px;
+  }
+
+  .page-root { padding: 18px 18px 28px; }
+
+  /* ---------- 通用组件 ---------- */
+  .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  .page-head h1 { margin: 0 0 4px; font-size: 19px; color: var(--ink2); letter-spacing: .2px; }
+  .page-head p { margin: 0; font-size: 12.5px; color: var(--muted); max-width: 760px; }
+  .stat-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  .stat-pill {
+    background: #fff; border: 1px solid var(--line); border-radius: 999px;
+    padding: 5px 12px; font-size: 12px; color: #556;
+    display: inline-flex; align-items: center; gap: 6px; box-shadow: var(--shadow);
+  }
+  .stat-pill b { color: var(--ink2); font-size: 13px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; background: var(--brand); }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    border-radius: 9px; border: 1px solid #d5dbe4; background: #fff; color: #334;
+    font-size: 12.5px; padding: 7px 12px; cursor: pointer; font-family: inherit;
+    transition: background .12s, border-color .12s, box-shadow .12s;
+    white-space: nowrap;
+  }
+  .btn:hover { background: #f7f9fc; border-color: #c5cedb; }
+  .btn.primary { background: var(--brand); border-color: var(--brand-dark); color: #fff; font-weight: 600; box-shadow: 0 2px 8px rgba(74,159,212,.3); }
+  .btn.primary:hover { background: var(--brand-dark); }
+  .btn.danger { color: var(--red); border-color: #f3c4c4; }
+  .btn.danger:hover { background: #fff5f5; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--brand-dark); padding-left: 6px; padding-right: 6px; }
+  .btn.ghost:hover { background: var(--brand-soft); }
+  .btn.small { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    border-radius: 999px; font-size: 11px; padding: 2px 9px; font-weight: 600; white-space: nowrap;
+  }
+  .badge.green { color: var(--green); background: var(--green-bg); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); }
+  .badge.red { color: var(--red); background: var(--red-bg); }
+  .badge.gray { color: #5b6573; background: #eef1f5; }
+  .badge.blue { color: #16689b; background: var(--brand-soft); }
+  .badge.purple { color: var(--purple); background: var(--purple-bg); }
+
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: #f3f5f8; border: 1px solid #e2e7ee; border-radius: 7px;
+    padding: 2px 8px; font-size: 12px; color: #334;
+  }
+  .chip.mono { font-size: 11.5px; }
+  .chip .x { cursor: pointer; color: var(--faint); font-size: 13px; line-height: 1; margin-left: 2px; }
+  .chip .x:hover { color: var(--red); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .muted { color: var(--muted); }
+  .faint { color: var(--faint); }
+  .small { font-size: 12px; }
+
+  /* 开关 */
+  .switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; display: inline-block; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch .track {
+    position: absolute; inset: 0; border-radius: 999px; background: #cfd5df;
+    transition: background .16s; cursor: pointer;
+  }
+  .switch .track::after {
+    content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; top: 3px; left: 3px; transition: transform .16s;
+    box-shadow: 0 1px 3px rgba(0,0,0,.22);
+  }
+  .switch input:checked + .track { background: var(--brand); }
+  .switch input:checked + .track::after { transform: translateX(18px); }
+
+  /* ---------- 机器人与群 ---------- */
+  .ws-tabs { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .ws-tab {
+    background: #fff; border: 1px solid var(--line); border-radius: 12px;
+    padding: 10px 14px; min-width: 220px; cursor: pointer; text-align: left;
+    box-shadow: var(--shadow); position: relative; font-family: inherit;
+  }
+  .ws-tab:hover { border-color: #bcd3e4; }
+  .ws-tab.active { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(74,159,212,.15); }
+  .ws-tab .ws-name { font-size: 13.5px; font-weight: 600; color: var(--ink2); display: flex; align-items: center; gap: 6px; }
+  .ws-tab .ws-id { font-size: 11px; color: var(--faint); margin-top: 3px; }
+  .ws-tab .ws-meta { font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+  .ws-tab .ws-check { position: absolute; top: 9px; right: 10px; color: var(--brand); font-size: 14px; }
+
+  .account-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 14px; margin-bottom: 12px;
+  }
+  .account-bar .info { min-width: 0; }
+  .account-bar .title { font-size: 13px; font-weight: 600; color: var(--ink2); }
+  .account-bar .desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .account-bar .right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; font-size: 12px; color: var(--muted); }
+
+  .group-list { display: flex; flex-direction: column; gap: 12px; }
+  .group-card { padding: 14px 16px; }
+  .group-card.is-off { background: #fbfcfd; }
+  .group-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .group-name-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .group-name { font-size: 14px; font-weight: 600; color: #1f2a3d; }
+  .group-id { font-size: 11.5px; color: var(--faint); margin-top: 2px; word-break: break-all; }
+  .group-head-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .switch-row {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+    padding: 10px 12px; background: #f7f9fb; border: 1px solid var(--line-soft); border-radius: 10px;
+    margin-bottom: 10px;
+  }
+  .switch-cell { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .switch-cell .label { font-size: 12.5px; font-weight: 600; color: #334; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .switch-cell .label code { font-size: 10.5px; font-weight: 400; color: var(--faint); background: #eef1f5; padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, Consolas, monospace; }
+  .switch-cell .hint { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  .meta-grid {
+    display: grid; grid-template-columns: 1.1fr 1.1fr 1fr 0.9fr; gap: 12px;
+    padding-top: 10px; border-top: 1px dashed var(--line-soft);
+  }
+  .meta-block .k { font-size: 11px; color: var(--faint); margin-bottom: 4px; letter-spacing: .2px; }
+  .meta-block .v { font-size: 12.5px; color: #334; min-height: 22px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .group-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-soft); }
+
+  .empty-state { padding: 34px 18px; text-align: center; color: var(--muted); font-size: 13px; }
+
+  /* ---------- 项目 ---------- */
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .toolbar .left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .toolbar .right { display: flex; align-items: center; gap: 8px; }
+  .fake-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; user-select: none; }
+  .fake-check input { accent-color: var(--brand); width: 14px; height: 14px; }
+
+  .project-list { display: flex; flex-direction: column; gap: 12px; }
+  .project-card { padding: 15px 16px; }
+  .project-card.archived { opacity: .78; background: #fbfcfd; }
+  .proj-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .proj-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .proj-title h2 { margin: 0; font-size: 15px; color: #1f2a3d; }
+  .proj-desc { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+  .proj-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .proj-info {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+    margin-top: 12px;
+  }
+  .info-box { background: #f7f9fb; border: 1px solid var(--line-soft); border-radius: 10px; padding: 9px 11px; }
+  .info-box .k { font-size: 11px; color: var(--faint); margin-bottom: 4px; }
+  .info-box .v { font-size: 12.5px; color: #334; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; word-break: break-all; }
+  .info-box .sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: break-all; }
+
+  .mapped-block { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line-soft); }
+  .mapped-block .k { font-size: 11px; color: var(--faint); margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; }
+  .mapped-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: #f7f9fb; border: 1px solid var(--line-soft); border-radius: 10px; padding: 8px 10px;
+    flex-wrap: wrap;
+  }
+  .mapped-row + .mapped-row { margin-top: 6px; }
+  .mapped-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .mapped-main .gname { font-size: 12.5px; font-weight: 600; color: #334; }
+  .mapped-actions { display: flex; gap: 6px; flex-shrink: 0; }
+  .no-map { font-size: 12px; color: var(--faint); padding: 4px 0; }
+
+  /* ---------- 弹窗 ---------- */
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+    display: none; align-items: flex-start; justify-content: center; z-index: 200;
+    padding: 48px 14px 24px; overflow-y: auto;
+    backdrop-filter: blur(2px);
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 520px; background: #fff; border-radius: 16px;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28); overflow: hidden;
+    animation: pop .14s ease-out;
+  }
+  .modal.wide { max-width: 600px; }
+  @keyframes pop { from { transform: translateY(8px) scale(.985); opacity: 0; } to { transform: none; opacity: 1; } }
+  .modal-head { padding: 15px 18px 12px; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .modal-head h3 { margin: 0; font-size: 15px; color: var(--ink2); }
+  .modal-head .close { border: 0; background: transparent; font-size: 20px; color: var(--faint); cursor: pointer; line-height: 1; padding: 0 2px; }
+  .modal-body { padding: 15px 18px; }
+  .modal-foot { padding: 12px 18px 15px; border-top: 1px solid var(--line-soft); display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .modal-foot .left { margin-right: auto; }
+  .field { margin-bottom: 12px; }
+  .field:last-child { margin-bottom: 0; }
+  .field > label { display: block; font-size: 12px; font-weight: 600; color: #445; margin-bottom: 5px; }
+  .field .req { color: var(--red); margin-left: 2px; }
+  .input, .select, .textarea {
+    width: 100%; border: 1px solid #d5dbe4; border-radius: 9px; padding: 8px 10px;
+    font-size: 13px; color: #222; font-family: inherit; background: #fff; outline: none;
+    transition: border-color .12s, box-shadow .12s;
+  }
+  .input:focus, .select:focus, .textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(74,159,212,.14); }
+  .textarea { resize: vertical; min-height: 62px; }
+  .input:disabled { background: #f3f5f8; color: var(--muted); }
+  .field .help { font-size: 11.5px; color: var(--faint); margin-top: 4px; }
+  .seg { display: flex; background: #f0f2f5; border-radius: 9px; padding: 3px; gap: 2px; }
+  .seg button {
+    flex: 1; border: 0; background: transparent; border-radius: 7px; padding: 6px 8px;
+    font-size: 12px; color: var(--muted); cursor: pointer; font-family: inherit;
+  }
+  .seg button.active { background: #fff; color: var(--ink2); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .modal-note { background: #f7f9fb; border: 1px solid var(--line-soft); border-radius: 9px; padding: 8px 10px; font-size: 11.5px; color: var(--muted); margin-bottom: 12px; }
+  .modal-note b { color: #445; }
+  .chip-input-wrap { display: flex; gap: 6px; }
+  .chip-input-wrap .input { flex: 1; }
+  .readonly-id { font-size: 12px; color: var(--muted); background: #f3f5f8; border-radius: 8px; padding: 6px 9px; word-break: break-all; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(12px);
+    background: #16213e; color: #fff; font-size: 12.5px; padding: 8px 14px; border-radius: 999px;
+    box-shadow: 0 8px 24px rgba(15,23,42,.3); opacity: 0; pointer-events: none; transition: all .2s; z-index: 300;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%); }
+
+  .proto-footnote {
+    max-width: 1120px; margin: 14px auto 0; font-size: 12px; color: #556;
+    background: rgba(255,255,255,.72); border: 1px solid rgba(255,255,255,.9);
+    border-radius: 12px; padding: 10px 14px; line-height: 1.7;
+  }
+  .proto-footnote b { color: #223; }
+
+  @media (max-width: 820px) {
+    body { padding: 10px 8px 32px; }
+    .page-root { padding: 14px 12px 22px; }
+    .switch-row { grid-template-columns: 1fr; }
+    .meta-grid { grid-template-columns: 1fr 1fr; }
+    .proj-info { grid-template-columns: 1fr; }
+    .form-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<div class="proto-bar">
+  <span class="proto-tag">交互原型</span>
+  <span>配置项目 · 机器人与群（示例数据，可点击切换 / 开关 / 弹窗）</span>
+  <span class="spacer"></span>
+  <div class="proto-switch">
+    <button id="protoBtnGroups" class="active" onclick="switchPage('groups')">机器人与群</button>
+    <button id="protoBtnProjects" onclick="switchPage('projects')">项目</button>
+  </div>
+</div>
+
+<div class="app-shell">
+  <!-- 真实面板顶栏样式 -->
+  <div class="app-header">
+    <div class="brand">
+      <div class="brand-badge">DM</div>
+      <div>
+        <div class="brand-name">Dolphin Mind</div>
+        <div class="brand-sub">自动化管理后台</div>
+      </div>
+    </div>
+    <div class="header-right">
+      <span class="header-title" id="headerTitle">机器人与群</span>
+      <span class="locale-btn">EN</span>
+    </div>
+  </div>
+
+  <!-- 主导航：在原 3 个入口基础上新增两个配置入口 -->
+  <div class="main-nav">
+    <button onclick="toast('原型只演示「机器人与群」「项目」两个新页面')">聊天记录</button>
+    <button onclick="toast('原型只演示「机器人与群」「项目」两个新页面')">报警</button>
+    <button id="navGroups" class="active" onclick="switchPage('groups')">机器人与群<span class="new-dot">新</span></button>
+    <button id="navProjects" onclick="switchPage('projects')">项目<span class="new-dot">新</span></button>
+    <button onclick="toast('原型只演示「机器人与群」「项目」两个新页面')">诊断</button>
+  </div>
+
+  <!-- ===================== 页面一：机器人与群 ===================== -->
+  <div class="page-root" id="pageGroups">
+    <div class="page-head">
+      <div>
+        <h1>机器人与群</h1>
+        <p>所有机器人和群的消息都会接收落库；只有打开开关的群才会推给 Agent。新群默认「普通聊天 / 任务功能」都关闭，只留档不回复。</p>
+      </div>
+    </div>
+
+    <div class="stat-pills" id="groupSummary"></div>
+
+    <!-- 机器人账号切换 -->
+    <div class="ws-tabs" id="wsTabs"></div>
+
+    <!-- 账号级配置：只记录不回复 -->
+    <div class="card account-bar">
+      <div class="info">
+        <div class="title">账号级设置：<span id="accName"></span></div>
+        <div class="desc">打开「只记录不回复」后，本账号下的所有群只入库 / 缓存 / 打标签，不回复、不主动接话；被 @ 时只回固定话术。主备双号时给备用号打开。</div>
+      </div>
+      <div class="right">
+        <span id="accRecordLabel">只记录不回复</span>
+        <label class="switch">
+          <input type="checkbox" id="recordOnlySwitch" onchange="toggleRecordOnly(this.checked)" />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="group-list" id="groupList"></div>
+  </div>
+
+  <!-- ===================== 页面二：项目 ===================== -->
+  <div class="page-root" id="pageProjects" style="display:none">
+    <div class="page-head">
+      <div>
+        <h1>项目</h1>
+        <p>项目是 super agent 的业务归属：配置知识来源与云文档发布方式，再把「机器人 × 群」关联到项目上；同一平台同一个群只能映射给一个机器人账号。</p>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="left">
+        <label class="fake-check"><input type="checkbox" id="includeArchived" onchange="renderProjects()" /> 显示已归档项目</label>
+      </div>
+      <div class="right">
+        <button class="btn primary" onclick="openProjectModal('')">＋ 新建项目</button>
+      </div>
+    </div>
+
+    <div class="project-list" id="projectList"></div>
+  </div>
+</div>
+
+<div class="proto-footnote">
+  <b>可点的交互：</b>切换机器人账号、切换「普通聊天 / 任务功能 / 只记录不回复」开关、编辑管理指令管理员、关联 / 更换 / 移出项目、新建 / 编辑 / 归档 / 删除项目。
+  <br /><b>待你确认的点：</b>① 两个新入口放在顶部主导航是否合适（是否也要进底部 TabBar）；② 群卡片信息是否偏多，移动端是否折叠「根会话」；③ 项目知识来源 / 发布配置的选项与文案是否符合预期。
+</div>
+
+<!-- ===================== 弹窗：管理指令管理员 ===================== -->
+<div class="modal-mask" id="modalAdmins">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>管理指令管理员</h3>
+      <button class="close" onclick="closeModal('modalAdmins')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-note" id="adminsGroupInfo"></div>
+      <div class="field">
+        <label>谁可以执行 <code>#启动 / #关闭 / #切换人格</code> 等管理指令</label>
+        <div class="seg" id="adminModeSeg">
+          <button type="button" id="adminModeAll" onclick="setAdminMode('all')">本群所有人（*）</button>
+          <button type="button" id="adminModeSome" onclick="setAdminMode('some')">指定成员</button>
+        </div>
+      </div>
+      <div class="field" id="adminSpecificWrap" style="display:none">
+        <label>管理员 user_id / openid</label>
+        <div class="chip-input-wrap">
+          <input class="input" id="adminInput" placeholder="输入 user_id 后回车或点添加" onkeydown="if(event.key==='Enter'){event.preventDefault();addAdminChip()}" />
+          <button class="btn" type="button" onclick="addAdminChip()">添加</button>
+        </div>
+        <div class="help">QQ 官方账号下是用户 openid；填写 QQ 号永远匹配不上。</div>
+        <div class="chips" id="adminChips" style="margin-top:8px"></div>
+      </div>
+      <div class="field">
+        <div class="help">「派活管理员」（谁能发 <code>#新建任务</code> / <code>#修改任务</code> 等任务指令）在群卡片「关联项目」里单独维护，两套名单不合并。</div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('modalAdmins')">取消</button>
+      <button class="btn primary" onclick="saveAdmins()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 弹窗：关联项目 / 派活管理员 ===================== -->
+<div class="modal-mask" id="modalMap">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="mapModalTitle">关联项目</h3>
+      <button class="close" onclick="closeModal('modalMap')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-note" id="mapGroupInfo"></div>
+      <div class="field">
+        <label>所属项目<span class="req">*</span></label>
+        <select class="select" id="mapProjectSelect"></select>
+        <div class="help">只列出活跃项目；归档项目不能映射新群。</div>
+      </div>
+      <div class="field">
+        <label>派活管理员（可留空 = 所有人都能派活）</label>
+        <div class="chip-input-wrap">
+          <input class="input" id="mapAdminInput" placeholder='输入 user_id 后回车，或输入 * 表示所有人' onkeydown="if(event.key==='Enter'){event.preventDefault();addMapAdminChip()}" />
+          <button class="btn" type="button" onclick="addMapAdminChip()">添加</button>
+        </div>
+        <div class="chips" id="mapAdminChips" style="margin-top:8px"></div>
+        <div class="help">输入 <code>*</code> 表示本群所有人都可派活 / 修改 / 批准。</div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn danger left" id="unmapBtn" style="display:none" onclick="unmapCurrentGroup()">移出项目</button>
+      <button class="btn" onclick="closeModal('modalMap')">取消</button>
+      <button class="btn primary" onclick="saveMap()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 弹窗：新建 / 编辑项目 ===================== -->
+<div class="modal-mask" id="modalProject">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h3 id="projectModalTitle">新建项目</h3>
+      <button class="close" onclick="closeModal('modalProject')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="field">
+          <label>项目 ID<span class="req">*</span></label>
+          <input class="input mono" id="pfId" placeholder="proj_7f3a91c2" />
+          <div class="help">字母、数字、下划线、短横线；新建时可留空自动生成，创建后不可修改。</div>
+        </div>
+        <div class="field">
+          <label>项目名称<span class="req">*</span></label>
+          <input class="input" id="pfName" placeholder="例如：MindLeap 产品文档" />
+        </div>
+      </div>
+      <div class="field">
+        <label>项目描述</label>
+        <textarea class="textarea" id="pfDesc" placeholder="这个项目做什么、给谁看（可选）"></textarea>
+      </div>
+
+      <div class="field">
+        <label>知识来源（knowledge）</label>
+        <div class="seg" id="knowSeg">
+          <button type="button" onclick="setKnowType('')">不配置</button>
+          <button type="button" onclick="setKnowType('local_docs')">本地文档</button>
+          <button type="button" onclick="setKnowType('rag')">RAG 服务</button>
+        </div>
+      </div>
+      <div id="knowLocalWrap" class="field" style="display:none">
+        <label>本地 docs 目录路径<span class="req">*</span></label>
+        <input class="input mono" id="pfKnowPath" placeholder="D:/repo/mindleap-docs" />
+      </div>
+      <div id="knowRagWrap" style="display:none">
+        <div class="field">
+          <label>RAG base_url<span class="req">*</span></label>
+          <input class="input mono" id="pfKnowBase" placeholder="https://rag.example.com" />
+        </div>
+        <div class="field">
+          <label>凭证引用名（credential_ref，可选）</label>
+          <input class="input mono" id="pfKnowCred" placeholder="rag_mindleap" />
+          <div class="help">只存引用名，真实密钥由服务端另行管理。</div>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top:14px">
+        <label>产物发布（publish）</label>
+        <div class="form-row">
+          <div>
+            <select class="select" id="pfProvider">
+              <option value="">不配置</option>
+              <option value="feishu_docs">飞书文档（feishu_docs）</option>
+              <option value="tencent_docs">腾讯文档（tencent_docs）</option>
+            </select>
+          </div>
+          <div>
+            <select class="select" id="pfScope">
+              <option value="tenant_readable">租户内可读（tenant_readable）</option>
+              <option value="assigned_only">仅指定成员可读（assigned_only）</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="field" id="publishTokenWrap" style="display:none">
+        <label>共享文件夹 token（folder_token）</label>
+        <input class="input mono" id="pfFolder" placeholder="fldcnXk92..." />
+        <div class="help">项目产物发布到该云文档文件夹，并按上面的权限范围设置访问权限。</div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('modalProject')">取消</button>
+      <button class="btn primary" onclick="saveProject()">保存项目</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ===================== 示例数据 =====================
+const STATE = {
+  page: 'groups',
+  wsId: 'qq_official_bot_1904466648',
+  projects: [
+    {
+      project_id: 'proj_7f3a91c2',
+      name: 'MindLeap 产品文档',
+      description: 'MindLeap 官方文档整理、评审与对外发布',
+      status: 'active',
+      knowledge: { type: 'local_docs', path: 'D:/repo/mindleap-docs' },
+      publish: { provider: 'feishu_docs', folder_token: 'fldcnXk92Mindleap', permission_scope: 'tenant_readable' },
+    },
+    {
+      project_id: 'proj_2b6d80e4',
+      name: '米哈游玩家茶话会活动',
+      description: '茶话会活动方案、群内评审与公告发布',
+      status: 'active',
+      knowledge: { type: 'rag', base_url: 'https://rag.example.com', credential_ref: 'rag_tea_group' },
+      publish: { provider: 'feishu_docs', folder_token: 'fldcnTeaParty2026', permission_scope: 'tenant_readable' },
+    },
+    {
+      project_id: 'proj_9c1e44a0',
+      name: '2026 春节活动',
+      description: '春节活动方案（已结束）',
+      status: 'archived',
+      knowledge: {},
+      publish: {},
+    },
+  ],
+  workspaces: [
+    {
+      id: 'qq_official_bot_1904466648',
+      account: '1904466648',
+      name: '给你家白饭倒可乐的大肥鱼',
+      record_only: false,
+      groups: [
+        {
+          id: '41EA1D28FFE9200ABD124E2A9C051AA9',
+          name: '基沃斯托',
+          chat: true, task: true,
+          admins: ['*'],
+          project_id: 'proj_7f3a91c2',
+          dispatch_admins: ['*'],
+          session: 'sess_live_7c2e',
+        },
+        {
+          id: '8528FBB0C8E9C1100E4716893CE6A667',
+          name: '米哈游玩家茶话会',
+          chat: true, task: false,
+          admins: ['*'],
+          project_id: 'proj_2b6d80e4',
+          dispatch_admins: ['user_9f2a', 'user_c71d'],
+          session: '',
+        },
+        {
+          id: '6CC688F97C52D41F7023256C10F66C60',
+          name: 'bgm米游交流群',
+          chat: true, task: true,
+          admins: ['*'],
+          project_id: '',
+          dispatch_admins: [],
+          session: '',
+        },
+        {
+          id: '3CA27AB8BC74E249B612899C03C23DE7',
+          name: '【官方】MindLeap交流售后003群',
+          chat: false, task: false,
+          admins: ['*'],
+          project_id: '',
+          dispatch_admins: [],
+          session: '',
+        },
+      ],
+    },
+    {
+      id: 'qq_official_bot_1906072771',
+      account: '1906072771',
+      name: '好评大师的小助理',
+      record_only: false,
+      groups: [
+        {
+          id: 'E3468C70B9F01679C13517CC588D23A1',
+          name: '米哈游玩家茶话会',
+          chat: true, task: true,
+          admins: ['*'],
+          project_id: '',
+          dispatch_admins: [],
+          session: '',
+        },
+      ],
+    },
+  ],
+};
+
+// 弹窗临时状态
+let editGroupId = null;
+let adminMode = 'all';
+let adminDraft = [];
+let mapDraftAdmins = [];
+let mapSelectedProject = '';
+let editingProjectId = null;
+let knowType = '';
+
+// ===================== 工具函数 =====================
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const shortId = (id) => (id && id.length > 18 ? id.slice(0, 8) + '…' + id.slice(-6) : id);
+const findWs = (id) => STATE.workspaces.find((w) => w.id === id);
+const findGroup = (wsId, gid) => {
+  const ws = findWs(wsId);
+  return ws ? ws.groups.find((g) => g.id === gid) : null;
+};
+const findProject = (pid) => STATE.projects.find((p) => p.project_id === pid);
+
+let toastTimer = null;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+function openModal(id) { $(id).classList.add('open'); }
+function closeModal(id) { $(id).classList.remove('open'); }
+document.querySelectorAll('.modal-mask').forEach((m) => {
+  m.addEventListener('mousedown', (e) => { if (e.target === m) m.classList.remove('open'); });
+});
+
+// ===================== 页面切换 =====================
+function switchPage(page) {
+  STATE.page = page;
+  $('pageGroups').style.display = page === 'groups' ? '' : 'none';
+  $('pageProjects').style.display = page === 'projects' ? '' : 'none';
+  $('navGroups').classList.toggle('active', page === 'groups');
+  $('navProjects').classList.toggle('active', page === 'projects');
+  $('protoBtnGroups').classList.toggle('active', page === 'groups');
+  $('protoBtnProjects').classList.toggle('active', page === 'projects');
+  $('headerTitle').textContent = page === 'groups' ? '机器人与群' : '项目';
+  if (page === 'groups') renderGroupsPage(); else renderProjects();
+}
+
+// ===================== 机器人与群 =====================
+function renderGroupsPage() {
+  const ws = findWs(STATE.wsId);
+  if (!ws) return;
+
+  const totalGroups = STATE.workspaces.reduce((n, w) => n + w.groups.length, 0);
+  const mapped = STATE.workspaces.reduce((n, w) => n + w.groups.filter((g) => g.project_id).length, 0);
+  $('groupSummary').innerHTML = `
+    <span class="stat-pill"><span class="dot"></span>机器人账号 <b>${STATE.workspaces.length}</b></span>
+    <span class="stat-pill"><span class="dot" style="background:#15803d"></span>群 <b>${totalGroups}</b></span>
+    <span class="stat-pill"><span class="dot" style="background:#6d28d9"></span>已关联项目 <b>${mapped}</b></span>
+  `;
+
+  $('wsTabs').innerHTML = STATE.workspaces.map((w) => `
+    <button class="ws-tab ${w.id === STATE.wsId ? 'active' : ''}" onclick="selectWorkspace('${w.id}')">
+      ${w.id === STATE.wsId ? '<span class="ws-check">✓</span>' : ''}
+      <div class="ws-name">${esc(w.name)}</div>
+      <div class="ws-id mono">${esc(w.id)}</div>
+      <div class="ws-meta">${w.groups.length} 个群 · ${w.groups.filter((g) => g.chat).length} 个开启普通聊天</div>
+    </button>
+  `).join('');
+
+  $('accName').textContent = ws.name;
+  $('recordOnlySwitch').checked = !!ws.record_only;
+
+  const list = ws.groups.map((g) => renderGroupCard(ws, g)).join('');
+  $('groupList').innerHTML = list || `<div class="card empty-state">这个机器人账号下还没有群。收到群消息后会自动出现在这里。</div>`;
+}
+
+function renderGroupCard(ws, g) {
+  const proj = g.project_id ? findProject(g.project_id) : null;
+  const stateBadge = g.chat
+    ? `<span class="badge green">● 正常回复</span>`
+    : (g.task ? `<span class="badge amber">仅任务指令</span>` : `<span class="badge gray">只留档</span>`);
+
+  const adminsHtml = g.admins.includes('*')
+    ? `<span class="chip">所有人 <code class="mono">*</code></span>`
+    : (g.admins.length ? g.admins.map((a) => `<span class="chip mono">${esc(a)}</span>`).join('') : `<span class="faint small">未配置（无人可执行管理指令）</span>`);
+
+  const dispatchHtml = !proj
+    ? `<span class="faint small">—</span>`
+    : (g.dispatch_admins.includes('*')
+      ? `<span class="chip">所有人 <code class="mono">*</code></span>`
+      : (g.dispatch_admins.length ? g.dispatch_admins.map((a) => `<span class="chip mono">${esc(a)}</span>`).join('') : `<span class="faint small">未限制</span>`));
+
+  const sessionHtml = g.session
+    ? `<span class="chip mono">${esc(g.session)}</span>`
+    : `<span class="faint small">未建立</span>`;
+
+  return `
+  <div class="card group-card ${g.chat || g.task ? '' : 'is-off'}">
+    <div class="group-head">
+      <div>
+        <div class="group-name-row">
+          <span class="group-name">${esc(g.name || '未命名群')}</span>
+          ${stateBadge}
+        </div>
+        <div class="group-id mono">${esc(g.id)}</div>
+      </div>
+      <div class="group-head-right">
+        <span class="small faint">群内 #启动 / #关闭 与右侧开关写同一个字段</span>
+      </div>
+    </div>
+
+    <div class="switch-row">
+      <div class="switch-cell">
+        <div>
+          <div class="label">普通聊天 <code>chat_enabled</code></div>
+          <div class="hint">@ 机器人后走聊天 Agent；关闭后消息只入库，不回复</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" ${g.chat ? 'checked' : ''} onchange="setGroupSwitch('${ws.id}','${g.id}','chat',this.checked)" />
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="switch-cell">
+        <div>
+          <div class="label">任务功能 <code>task_enabled</code></div>
+          <div class="hint">允许 #新建任务 / #修改任务 / #开始任务 等任务指令进入 super agent</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" ${g.task ? 'checked' : ''} onchange="setGroupSwitch('${ws.id}','${g.id}','task',this.checked)" />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-block">
+        <div class="k">管理指令管理员</div>
+        <div class="v">${adminsHtml}</div>
+      </div>
+      <div class="meta-block">
+        <div class="k">所属项目</div>
+        <div class="v">
+          ${proj ? `<span class="badge purple">${esc(proj.name)}</span><span class="faint small mono">${esc(proj.project_id)}</span>` : `<span class="faint small">未关联</span>`}
+        </div>
+      </div>
+      <div class="meta-block">
+        <div class="k">派活管理员</div>
+        <div class="v">${dispatchHtml}</div>
+      </div>
+      <div class="meta-block">
+        <div class="k">根会话 harness_session_id</div>
+        <div class="v">${sessionHtml}</div>
+      </div>
+    </div>
+
+    <div class="group-actions">
+      <button class="btn small" onclick="openAdminsModal('${ws.id}','${g.id}')">编辑管理指令管理员</button>
+      <button class="btn small" onclick="openMapModal('${ws.id}','${g.id}')">${proj ? '更换项目 / 派活管理员' : '关联项目'}</button>
+      ${proj ? `<button class="btn small ghost" onclick="unmapFromCard('${ws.id}','${g.id}')">移出项目</button>` : ''}
+    </div>
+  </div>`;
+}
+
+function selectWorkspace(id) {
+  STATE.wsId = id;
+  renderGroupsPage();
+}
+
+function toggleRecordOnly(checked) {
+  const ws = findWs(STATE.wsId);
+  if (!ws) return;
+  ws.record_only = checked;
+  toast(checked ? `${ws.name} 已设为「只记录不回复」` : `${ws.name} 已恢复正常回复`);
+}
+
+function setGroupSwitch(wsId, gid, field, value) {
+  const g = findGroup(wsId, gid);
+  if (!g) return;
+  g[field] = value;
+  renderGroupsPage();
+  if (field === 'chat') toast(value ? `「${g.name}」普通聊天已开启` : `「${g.name}」普通聊天已关闭（只留档）`);
+  else toast(value ? `「${g.name}」任务功能已开启` : `「${g.name}」任务功能已关闭`);
+}
+
+// ----- 管理指令管理员弹窗 -----
+function openAdminsModal(wsId, gid) {
+  const ws = findWs(wsId);
+  const g = findGroup(wsId, gid);
+  if (!g) return;
+  editGroupId = gid;
+  STATE.wsId = wsId;
+  adminDraft = g.admins.slice();
+  adminMode = adminDraft.includes('*') ? 'all' : 'some';
+  $('adminsGroupInfo').innerHTML = `<b>${esc(g.name)}</b> · ${esc(ws.name)} · <span class="mono">${esc(shortId(g.id))}</span>`;
+  renderAdminModal();
+  openModal('modalAdmins');
+}
+
+function renderAdminModal() {
+  $('adminModeAll').classList.toggle('active', adminMode === 'all');
+  $('adminModeSome').classList.toggle('active', adminMode === 'some');
+  $('adminSpecificWrap').style.display = adminMode === 'some' ? '' : 'none';
+  if (adminMode === 'all') {
+    $('adminChips').innerHTML = `<span class="chip">本群所有人（含以后进群的人） <code class="mono">*</code></span>`;
+  } else {
+    const members = adminDraft.filter((x) => x !== '*');
+    $('adminChips').innerHTML = members.length
+      ? members.map((a) => `<span class="chip mono">${esc(a)}<span class="x" onclick="removeAdminChip('${esc(a)}')">×</span></span>`).join('')
+      : `<span class="faint small">还没有成员，至少添加一个 user_id</span>`;
+  }
+}
+
+function setAdminMode(mode) {
+  adminMode = mode;
+  if (mode === 'all') {
+    adminDraft = ['*'];
+  } else {
+    adminDraft = adminDraft.filter((x) => x !== '*');
+  }
+  renderAdminModal();
+}
+
+function addAdminChip() {
+  const input = $('adminInput');
+  const v = input.value.trim();
+  if (!v) return;
+  if (!adminDraft.includes(v)) adminDraft.push(v);
+  input.value = '';
+  renderAdminModal();
+}
+
+function removeAdminChip(v) {
+  adminDraft = adminDraft.filter((x) => x !== v);
+  renderAdminModal();
+}
+
+function saveAdmins() {
+  const g = findGroup(STATE.wsId, editGroupId);
+  if (!g) return;
+  if (adminMode === 'all') {
+    g.admins = ['*'];
+  } else {
+    g.admins = adminDraft.filter((x) => x !== '*' && x.trim());
+    if (!g.admins.length) {
+      toast('指定成员模式下至少添加一个 user_id，或选择「本群所有人」');
+      return;
+    }
+  }
+  closeModal('modalAdmins');
+  renderGroupsPage();
+  toast('管理指令管理员已保存');
+}
+
+// ----- 关联项目弹窗 -----
+function openMapModal(wsId, gid) {
+  const ws = findWs(wsId);
+  const g = findGroup(wsId, gid);
+  if (!g) return;
+  editGroupId = gid;
+  STATE.wsId = wsId;
+  mapDraftAdmins = g.dispatch_admins.slice();
+  mapSelectedProject = g.project_id || '';
+  $('mapModalTitle').textContent = g.project_id ? '更换项目 / 派活管理员' : '关联项目';
+  $('mapGroupInfo').innerHTML = `<b>${esc(g.name)}</b> · ${esc(ws.name)} · <span class="mono">${esc(shortId(g.id))}</span>`;
+  const activeProjects = STATE.projects.filter((p) => p.status === 'active');
+  $('mapProjectSelect').innerHTML = `<option value="">请选择项目…</option>` + activeProjects.map((p) =>
+    `<option value="${esc(p.project_id)}" ${p.project_id === mapSelectedProject ? 'selected' : ''}>${esc(p.name)}（${esc(p.project_id)}）</option>`
+  ).join('');
+  $('unmapBtn').style.display = g.project_id ? '' : 'none';
+  renderMapChips();
+  openModal('modalMap');
+}
+
+function renderMapChips() {
+  $('mapAdminChips').innerHTML = mapDraftAdmins.length
+    ? mapDraftAdmins.map((a) => `<span class="chip mono">${esc(a)}<span class="x" onclick="removeMapAdminChip('${esc(a)}')">×</span></span>`).join('')
+    : `<span class="faint small">未配置（当前所有人都能派活）</span>`;
+}
+
+function addMapAdminChip() {
+  const input = $('mapAdminInput');
+  const v = input.value.trim();
+  if (!v) return;
+  if (v === '*') mapDraftAdmins = ['*'];
+  else if (!mapDraftAdmins.includes('*') && !mapDraftAdmins.includes(v)) mapDraftAdmins.push(v);
+  input.value = '';
+  renderMapChips();
+}
+
+function removeMapAdminChip(v) {
+  mapDraftAdmins = mapDraftAdmins.filter((x) => x !== v);
+  renderMapChips();
+}
+
+function saveMap() {
+  const pid = $('mapProjectSelect').value;
+  if (!pid) { toast('请选择一个活跃项目'); return; }
+  const g = findGroup(STATE.wsId, editGroupId);
+  if (!g) return;
+  g.project_id = pid;
+  g.dispatch_admins = mapDraftAdmins.slice();
+  closeModal('modalMap');
+  renderGroupsPage();
+  const p = findProject(pid);
+  toast(`「${g.name}」已关联到项目「${p ? p.name : pid}」`);
+}
+
+function unmapCurrentGroup() {
+  const g = findGroup(STATE.wsId, editGroupId);
+  if (!g) return;
+  g.project_id = '';
+  g.dispatch_admins = [];
+  closeModal('modalMap');
+  renderGroupsPage();
+  toast(`「${g.name}」已移出项目`);
+}
+
+function unmapFromCard(wsId, gid) {
+  const g = findGroup(wsId, gid);
+  if (!g) return;
+  g.project_id = '';
+  g.dispatch_admins = [];
+  renderGroupsPage();
+  toast(`「${g.name}」已移出项目`);
+}
+
+// ===================== 项目 =====================
+function renderProjects() {
+  const includeArchived = $('includeArchived').checked;
+  const list = STATE.projects.filter((p) => includeArchived || p.status === 'active');
+  $('projectList').innerHTML = list.length ? list.map(renderProjectCard).join('') : `<div class="card empty-state">还没有项目。点右上角「新建项目」创建第一个项目，再到「机器人与群」里把群关联过来。</div>`;
+}
+
+function knowledgeSummary(k) {
+  k = k || {};
+  if (!k.type) return `<span class="faint small">未配置</span>`;
+  if (k.type === 'local_docs') {
+    return `<span class="badge blue">本地文档</span><span class="mono small">${esc(k.path)}</span>`;
+  }
+  if (k.type === 'rag') {
+    return `<span class="badge purple">RAG 服务</span><span class="mono small">${esc(k.base_url)}</span>${k.credential_ref ? `<span class="faint small">凭证引用：${esc(k.credential_ref)}</span>` : ''}`;
+  }
+  return `<span class="mono small">${esc(k.type)}</span>`;
+}
+
+function publishSummary(pb) {
+  pb = pb || {};
+  if (!pb.provider) return `<span class="faint small">未配置</span>`;
+  const providerLabel = pb.provider === 'tencent_docs' ? '腾讯文档' : '飞书文档';
+  const scopeLabel = pb.permission_scope === 'assigned_only' ? '仅指定成员可读' : '租户内可读';
+  return `
+    <span class="badge blue">${providerLabel}</span>
+    <span class="small">文件夹 <code class="mono">${esc(pb.folder_token || '未填')}</code></span>
+    <div class="sub">权限范围：${scopeLabel}（${esc(pb.permission_scope || 'tenant_readable')}）</div>
+  `;
+}
+
+function renderProjectCard(p) {
+  const mapped = [];
+  STATE.workspaces.forEach((w) => {
+    w.groups.forEach((g) => {
+      if (g.project_id === p.project_id) mapped.push({ ws: w, g });
+    });
+  });
+
+  const mappedRows = mapped.map(({ ws, g }) => `
+    <div class="mapped-row">
+      <div class="mapped-main">
+        <span class="gname">${esc(g.name || '未命名群')}</span>
+        <span class="faint small mono">${esc(shortId(g.id))}</span>
+        <span class="badge gray">${esc(ws.name)}</span>
+        <span class="small muted">派活管理员：${g.dispatch_admins.length ? (g.dispatch_admins.includes('*') ? '所有人（*）' : g.dispatch_admins.map(esc).join(', ')) : '未限制'}</span>
+      </div>
+      <div class="mapped-actions">
+        <button class="btn small" onclick="switchToGroup('${ws.id}','${g.id}')">去配置</button>
+        <button class="btn small danger" onclick="unmapFromProject('${ws.id}','${g.id}')">移出</button>
+      </div>
+    </div>
+  `).join('');
+
+  return `
+  <div class="card project-card ${p.status === 'archived' ? 'archived' : ''}">
+    <div class="proj-head">
+      <div>
+        <div class="proj-title">
+          <h2>${esc(p.name)}</h2>
+          ${p.status === 'archived' ? '<span class="badge gray">已归档</span>' : '<span class="badge green">● 活跃</span>'}
+        </div>
+        <div class="faint small mono" style="margin-top:2px">${esc(p.project_id)}</div>
+        ${p.description ? `<p class="proj-desc">${esc(p.description)}</p>` : ''}
+      </div>
+      <div class="proj-actions">
+        <button class="btn small" onclick="openProjectModal('${esc(p.project_id)}')">编辑</button>
+        ${p.status === 'active' ? `<button class="btn small" onclick="archiveProject('${esc(p.project_id)}')">归档</button>` : ''}
+        <button class="btn small danger" onclick="deleteProject('${esc(p.project_id)}')">删除</button>
+      </div>
+    </div>
+
+    <div class="proj-info">
+      <div class="info-box">
+        <div class="k">知识来源 · knowledge</div>
+        <div class="v">${knowledgeSummary(p.knowledge)}</div>
+      </div>
+      <div class="info-box">
+        <div class="k">产物发布 · publish</div>
+        <div class="v">${publishSummary(p.publish)}</div>
+      </div>
+    </div>
+
+    <div class="mapped-block">
+      <div class="k">
+        <span>已映射群（${mapped.length}）</span>
+        ${p.status === 'active' ? `<button class="btn small ghost" onclick="openMapForProject('${esc(p.project_id)}')">＋ 关联群</button>` : ''}
+      </div>
+      ${mappedRows || `<div class="no-map">还没有群关联到这个项目。点「关联群」选择「机器人 × 群」。</div>`}
+    </div>
+  </div>`;
+}
+
+function switchToGroup(wsId, gid) {
+  STATE.wsId = wsId;
+  switchPage('groups');
+}
+
+function archiveProject(pid) {
+  const p = findProject(pid);
+  if (!p) return;
+  p.status = 'archived';
+  renderProjects();
+  toast(`项目「${p.name}」已归档（其群映射不再算活跃）`);
+}
+
+function deleteProject(pid) {
+  const p = findProject(pid);
+  if (!p) return;
+  if (!confirm(`确定删除项目「${p.name}」吗？它的群映射也会一并解除。`)) return;
+  // 解除所有群映射
+  STATE.workspaces.forEach((w) => w.groups.forEach((g) => {
+    if (g.project_id === pid) { g.project_id = ''; g.dispatch_admins = []; }
+  }));
+  STATE.projects = STATE.projects.filter((x) => x.project_id !== pid);
+  renderProjects();
+  toast(`项目「${p.name}」已删除`);
+}
+
+function unmapFromProject(wsId, gid) {
+  const g = findGroup(wsId, gid);
+  if (!g) return;
+  g.project_id = '';
+  g.dispatch_admins = [];
+  renderProjects();
+  toast(`「${g.name}」已移出项目`);
+}
+
+function openMapForProject(pid) {
+  // 简化：从没有关联项目的群里先选一个（没有就提示）
+  let target = null;
+  for (const w of STATE.workspaces) {
+    const g = w.groups.find((x) => !x.project_id);
+    if (g) { target = { ws: w, g }; break; }
+  }
+  if (!target) { toast('所有群都已经关联项目了；请到「机器人与群」里更换映射'); return; }
+  STATE.wsId = target.ws.id;
+  openMapModal(target.ws.id, target.g.id);
+  mapSelectedProject = pid;
+  $('mapProjectSelect').value = pid;
+}
+
+// ===================== 新建 / 编辑项目弹窗 =====================
+function openProjectModal(pid) {
+  editingProjectId = pid || null;
+  const p = pid ? findProject(pid) : null;
+  $('projectModalTitle').textContent = p ? '编辑项目' : '新建项目';
+  $('pfId').value = p ? p.project_id : '';
+  $('pfId').disabled = !!p;
+  $('pfId').placeholder = '留空自动生成，例如 proj_7f3a91c2';
+  $('pfName').value = p ? p.name : '';
+  $('pfDesc').value = p ? p.description : '';
+  const k = p && p.knowledge ? p.knowledge : {};
+  knowType = k.type || '';
+  $('pfKnowPath').value = k.type === 'local_docs' ? (k.path || '') : '';
+  $('pfKnowBase').value = k.type === 'rag' ? (k.base_url || '') : '';
+  $('pfKnowCred').value = k.type === 'rag' ? (k.credential_ref || '') : '';
+  const pb = p && p.publish ? p.publish : {};
+  $('pfProvider').value = pb.provider || '';
+  $('pfScope').value = pb.permission_scope || 'tenant_readable';
+  $('pfFolder').value = pb.folder_token || '';
+  syncKnowUI();
+  syncPublishUI();
+  openModal('modalProject');
+}
+
+function setKnowType(t) {
+  knowType = t;
+  syncKnowUI();
+}
+function syncKnowUI() {
+  const btns = $('knowSeg').querySelectorAll('button');
+  const types = ['', 'local_docs', 'rag'];
+  btns.forEach((b, i) => b.classList.toggle('active', types[i] === knowType));
+  $('knowLocalWrap').style.display = knowType === 'local_docs' ? '' : 'none';
+  $('knowRagWrap').style.display = knowType === 'rag' ? '' : 'none';
+}
+function syncPublishUI() {
+  $('publishTokenWrap').style.display = $('pfProvider').value ? '' : 'none';
+}
+$('pfProvider').addEventListener('change', syncPublishUI);
+
+function saveProject() {
+  const pid = $('pfId').value.trim();
+  const name = $('pfName').value.trim();
+  if (!editingProjectId && !pid) {
+    // 自动生成一个示例 id
+    $('pfId').value = 'proj_' + Math.random().toString(16).slice(2, 10);
+  }
+  const id = $('pfId').value.trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) { toast('项目 ID 只能包含字母、数字、下划线和短横线'); return; }
+  if (!name) { toast('请填写项目名称'); return; }
+
+  const knowledge = {};
+  if (knowType === 'local_docs') {
+    const path = $('pfKnowPath').value.trim();
+    if (!path) { toast('本地文档需要填写 docs 目录路径'); return; }
+    knowledge.type = 'local_docs';
+    knowledge.path = path;
+  } else if (knowType === 'rag') {
+    const base = $('pfKnowBase').value.trim();
+    if (!/^https?:\/\//.test(base)) { toast('RAG base_url 需要以 http:// 或 https:// 开头'); return; }
+    knowledge.type = 'rag';
+    knowledge.base_url = base;
+    if ($('pfKnowCred').value.trim()) knowledge.credential_ref = $('pfKnowCred').value.trim();
+  }
+
+  const provider = $('pfProvider').value;
+  let publish = {};
+  if (provider) {
+    publish.provider = provider;
+    publish.permission_scope = $('pfScope').value;
+    if ($('pfFolder').value.trim()) publish.folder_token = $('pfFolder').value.trim();
+  }
+
+  if (editingProjectId) {
+    const p = findProject(editingProjectId);
+    if (!p) { toast('项目不存在'); return; }
+    p.name = name;
+    p.description = $('pfDesc').value.trim();
+    p.knowledge = knowledge;
+    p.publish = publish;
+    toast(`项目「${name}」已保存`);
+  } else {
+    if (findProject(id)) { toast(`项目 ID ${id} 已存在`); return; }
+    STATE.projects.push({
+      project_id: id,
+      name,
+      description: $('pfDesc').value.trim(),
+      status: 'active',
+      knowledge,
+      publish,
+    });
+    toast(`项目「${name}」已创建`);
+  }
+  closeModal('modalProject');
+  renderProjects();
+}
+
+// ===================== 初始化 =====================
+renderGroupsPage();
+renderProjects();
+</script>
+</body>
+</html>

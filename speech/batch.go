@@ -136,7 +136,7 @@ func (r *Router) RunAgentBatch(ctx context.Context, groupID string, units []Agen
 	replied := r.repliedTargets(window, batchable, groupID)
 
 	now := time.Now()
-	proactiveAllowed := r.proactive.allowBatch(groupID, cfg, now)
+	proactiveAllowed := r.proactiveGroupAllowed(groupID) && r.proactive.allowBatch(groupID, cfg, now)
 	proactiveBudget := 0
 	if proactiveAllowed {
 		proactiveBudget = r.proactive.proactiveBudget(groupID, cfg, now)
@@ -378,6 +378,9 @@ func (r *Router) proactiveEligible(unit AgentUnit, cfg *config.Config) bool {
 		return false
 	}
 	if botID := event.BotID(); botID != "" && event.UserID == botID {
+		return false
+	}
+	if isPeerRobot(cfg, event.UserID) {
 		return false
 	}
 	if isPlaceholderOnly(unit.Content) && (cfg.ProactiveJudgeImages <= 0 || cfg.LLMConfig.ImageMax <= 0) {

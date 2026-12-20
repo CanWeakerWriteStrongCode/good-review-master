@@ -67,6 +67,14 @@ const (
 	// CodeMultipleWorkspaces 存在多个工作空间，这个接口必须指定是哪一个。
 	// 不指定就会把两个账号的数据混在一起，所以宁可拒绝也不猜。
 	CodeMultipleWorkspaces ErrCode = 60003
+	// CodeProjectNotFound 指定的项目不存在。
+	CodeProjectNotFound ErrCode = 60004
+	// CodeProjectInvalid 项目参数不合法（ID 格式、名称、knowledge/publish 配置等）。
+	CodeProjectInvalid ErrCode = 60005
+	// CodeProjectMapConflict 群映射冲突：同平台同一群已有其他机器人账号映射为 super agent。
+	CodeProjectMapConflict ErrCode = 60006
+	// CodeSettingsInvalid 群/账号配置参数不合法（至少给一个字段、字段格式不对等）。
+	CodeSettingsInvalid ErrCode = 60007
 )
 
 // errEntry 是一个错误码的全部静态信息。
@@ -101,6 +109,11 @@ var errTable = map[ErrCode]errEntry{
 	CodeWorkspaceNotFound:  {ID: "workspace.not_found", HTTP: 200},
 	CodeNoWorkspace:        {ID: "workspace.none", HTTP: 200},
 	CodeMultipleWorkspaces: {ID: "workspace.multiple", HTTP: 200},
+
+	CodeProjectNotFound:    {ID: "project.not_found", HTTP: 200},
+	CodeProjectInvalid:     {ID: "project.invalid", HTTP: 200},
+	CodeProjectMapConflict: {ID: "project.map_conflict", HTTP: 200},
+	CodeSettingsInvalid:    {ID: "settings.invalid", HTTP: 200},
 }
 
 // entry 取错误码的静态信息。表里漏了码时返回一份"内部错误"的兜底，

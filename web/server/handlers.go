@@ -9,7 +9,6 @@ import (
 	"good-review-master/config"
 	"good-review-master/conversation"
 	"good-review-master/logutil"
-	"good-review-master/policy"
 	"good-review-master/workspace"
 
 	"github.com/gin-gonic/gin"
@@ -62,12 +61,9 @@ type BotStatus struct {
 	AllowAllGroups bool   `json:"allow_all_groups"`
 }
 
-// panelGroupIDs 返回管理面板应展示的群列表。
-// 配置了通配符 "*" 时没有固定群号可列，只能展示已经产生缓存消息的群。
-func panelGroupIDs(cfg *config.Config) []string {
-	if !policy.AllowsAllStreams(cfg) {
-		return cfg.AllowGroups
-	}
+// panelGroupIDs 返回管理面板应展示的群列表（没有工作空间视图时的降级路径）。
+// 全量接入后没有配置白名单，只能展示已经产生过消息的群。
+func panelGroupIDs(_ *config.Config) []string {
 	ids := conversation.ListGroupIDs()
 	sort.Strings(ids)
 	return ids
@@ -111,10 +107,11 @@ func (s *Server) workspaceViews() []workspace.View {
 
 func (s *Server) botStatus(cfg *config.Config, groupCount, accountCount int) BotStatus {
 	return BotStatus{
-		BotNickname:    cfg.BotNickname,
-		GroupCount:     groupCount,
-		AccountCount:   accountCount,
-		AllowAllGroups: policy.AllowsAllStreams(cfg),
+		BotNickname:  cfg.BotNickname,
+		GroupCount:   groupCount,
+		AccountCount: accountCount,
+		// 全量接入：所有群的消息都会接收落库，是否回复由 group_settings 决定。
+		AllowAllGroups: true,
 	}
 }
 

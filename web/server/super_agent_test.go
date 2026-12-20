@@ -1,0 +1,420 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"good-review-master/config"
+	"good-review-master/internal/testutil"
+	"good-review-master/workspace"
+
+	"github.com/gin-gonic/gin"
+)
+
+type apiEnvelope struct {
+	Code int             `json:"code"`
+	Err  string          `json:"err"`
+	Msg  string          `json:"msg"`
+	Data json.RawMessage `json:"data"`
+}
+
+type adminTestEnv struct {
+	server *Server
+	mgr    *workspace.Manager
+	engine *gin.Engine
+}
+
+func newAdminTestEnv(t *testing.T) *adminTestEnv {
+	t.Helper()
+	dir := t.TempDir()
+	system := filepath.Join(dir, "prompt_system.yaml")
+	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{MaxCacheMsg: 10, Database: testutil.Database(t)}
+	snapshot := staticSnapshot(cfg)
+	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
+		testutil.NewFakeLLM(), nil, nil, context.Background())
+	if err != nil {
+		t.Fatalf("workspace.New: %v", err)
+	}
+	t.Cleanup(mgr.Close)
+
+	s := &Server{cfg: snapshot, workspaces: mgr}
+	locales := newTestLocales(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(RecoveryMiddleware(locales))
+	api := engine.Group("/api")
+	api.Use(ErrorHandler(locales))
+	api.GET("/projects", s.handleAPIProjects())
+	api.POST("/projects", s.handleAPICreateProject())
+	api.GET("/projects/:pid", s.handleAPIProject())
+	api.PUT("/projects/:pid", s.handleAPIUpdateProject())
+	api.POST("/projects/:pid/archive", s.handleAPIArchiveProject())
+	api.DELETE("/projects/:pid", s.handleAPIDeleteProject())
+	api.POST("/projects/:pid/groups", s.handleAPIMapGroup())
+	api.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
+	api.GET("/group-settings", s.handleAPIGroupSettings())
+	api.PUT("/group-settings/:wid/:gid", s.handleAPIUpdateGroupSettings())
+	api.GET("/workspace-settings", s.handleAPIWorkspaceSettings())
+	api.PUT("/workspace-settings/:wid", s.handleAPIUpdateWorkspaceSettings())
+	return &adminTestEnv{server: s, mgr: mgr, engine: engine}
+}
+
+func (e *adminTestEnv) do(t *testing.T, method, path string, body any) apiEnvelope {
+	t.Helper()
+	var reader *bytes.Reader
+	if body == nil {
+		reader = bytes.NewReader(nil)
+	} else {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	e.engine.ServeHTTP(rec, req)
+	var env apiEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("%s %s 响应不是 JSON：%s", method, path, rec.Body.String())
+	}
+	return env
+}
+
+func decodeData[T any](t *testing.T, env apiEnvelope) T {
+	t.Helper()
+	var out T
+	if err := json.Unmarshal(env.Data, &out); err != nil {
+		t.Fatalf("解析 data 失败：%v（%s）", err, string(env.Data))
+	}
+	return out
+}
+
+func Test项目管理接口增改查归档(t *testing.T) {
+	e := newAdminTestEnv(t)
+
+	env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"name":      "项目A",
+		"knowledge": map[string]any{"type": "local_docs", "path": "D:/repo/docs"},
+		"publish":   map[string]any{"folder_token": "fld-1"},
+	})
+	if env.Code != 200 {
+		t.Fatalf("创建项目失败：%+v", env)
+	}
+	created := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if created.ProjectID == "" || created.Name != "项目A" || created.Status != "active" {
+		t.Fatalf("项目创建结果不对：%+v", created)
+	}
+	if created.Knowledge.Type != "local_docs" || created.Knowledge.Path != "D:/repo/docs" {
+		t.Fatalf("knowledge 未保存：%+v", created.Knowledge)
+	}
+	// publish 未写 provider/permission_scope 时补默认值。
+	if created.Publish.Provider != "feishu_docs" || created.Publish.FolderToken != "fld-1" ||
+		created.Publish.PermissionScope != "tenant_readable" {
+		t.Fatalf("publish 默认值不对：%+v", created.Publish)
+	}
+
+	// 非法配置被拒。
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"缺项目名", map[string]any{"project_id": "proj_x"}},
+		{"非法 project_id", map[string]any{"project_id": "bad id!", "name": "X"}},
+		{"local_docs 缺 path", map[string]any{"name": "X", "knowledge": map[string]any{"type": "local_docs"}}},
+		{"rag 缺 base_url", map[string]any{"name": "X", "knowledge": map[string]any{"type": "rag"}}},
+		{"未知 knowledge 类型", map[string]any{"name": "X", "knowledge": map[string]any{"type": "wiki"}}},
+		{"未知 publish provider", map[string]any{"name": "X", "publish": map[string]any{"provider": "unknown"}}},
+		{"knowledge 不是对象", map[string]any{"name": "X", "knowledge": "not-json"}},
+	}
+	for _, tc := range cases {
+		if env := e.do(t, http.MethodPost, "/api/projects", tc.body); env.Code != int(CodeProjectInvalid) {
+			t.Fatalf("%s：期望 %d，实际 %+v", tc.name, CodeProjectInvalid, env)
+		}
+	}
+
+	// 更新只改传入的字段，knowledge/publish 保留。
+	env = e.do(t, http.MethodPut, "/api/projects/"+created.ProjectID, map[string]any{"name": "项目A改"})
+	if env.Code != 200 {
+		t.Fatalf("更新项目失败：%+v", env)
+	}
+	updated := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if updated.Name != "项目A改" || updated.Knowledge.Path != "D:/repo/docs" || updated.Publish.FolderToken != "fld-1" {
+		t.Fatalf("更新覆盖了未传字段：%+v", updated)
+	}
+
+	// 列表 + 详情。
+	env = e.do(t, http.MethodGet, "/api/projects", nil)
+	list := decodeData[struct {
+		Projects []ProjectView `json:"projects"`
+	}](t, env)
+	if len(list.Projects) != 1 || list.Projects[0].ProjectID != created.ProjectID {
+		t.Fatalf("项目列表 = %+v", list.Projects)
+	}
+	env = e.do(t, http.MethodGet, "/api/projects/"+created.ProjectID, nil)
+	detail := decodeData[struct {
+		Project ProjectView        `json:"project"`
+		Groups  []ProjectGroupView `json:"groups"`
+	}](t, env)
+	if detail.Project.ProjectID != created.ProjectID || len(detail.Groups) != 0 {
+		t.Fatalf("项目详情 = %+v", detail)
+	}
+	if env := e.do(t, http.MethodGet, "/api/projects/proj_missing", nil); env.Code != int(CodeProjectNotFound) {
+		t.Fatalf("不存在的项目应返回 %d：%+v", CodeProjectNotFound, env)
+	}
+
+	// 归档：默认列表不再包含，include_archived=1 可见。
+	if env := e.do(t, http.MethodPost, "/api/projects/"+created.ProjectID+"/archive", nil); env.Code != 200 {
+		t.Fatalf("归档失败：%+v", env)
+	}
+	list = decodeData[struct {
+		Projects []ProjectView `json:"projects"`
+	}](t, e.do(t, http.MethodGet, "/api/projects", nil))
+	if len(list.Projects) != 0 {
+		t.Fatalf("归档后默认列表应为空：%+v", list.Projects)
+	}
+	list = decodeData[struct {
+		Projects []ProjectView `json:"projects"`
+	}](t, e.do(t, http.MethodGet, "/api/projects?include_archived=1", nil))
+	if len(list.Projects) != 1 || list.Projects[0].Status != "archived" {
+		t.Fatalf("include_archived 应返回归档项目：%+v", list.Projects)
+	}
+
+	// 删除。
+	if env := e.do(t, http.MethodDelete, "/api/projects/"+created.ProjectID, nil); env.Code != 200 {
+		t.Fatalf("删除失败：%+v", env)
+	}
+	if env := e.do(t, http.MethodDelete, "/api/projects/"+created.ProjectID, nil); env.Code != int(CodeProjectNotFound) {
+		t.Fatalf("重复删除应返回 %d：%+v", CodeProjectNotFound, env)
+	}
+}
+
+func Test群映射与同物理群唯一校验(t *testing.T) {
+	e := newAdminTestEnv(t)
+	// 两个机器人账号：不同平台的唯一校验需要 workspace_profile.platform。
+	if _, err := e.mgr.ResolveOrCreate("qq", workspace.AccountKindOfficialBot, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mgr.ResolveOrCreate("qq", workspace.AccountKindOfficialBot, "b"); err != nil {
+		t.Fatal(err)
+	}
+	env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_a", "name": "项目A",
+	})
+	if env.Code != 200 {
+		t.Fatalf("创建项目失败：%+v", env)
+	}
+
+	// 映射群并规范化派活管理员名单。
+	env = e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_a", "group_id": "g1",
+		"dispatch_admins": []string{" u1 ", "u1", "", "u2"},
+	})
+	if env.Code != 200 {
+		t.Fatalf("映射群失败：%+v", env)
+	}
+	group := decodeData[struct {
+		Group ProjectGroupView `json:"group"`
+	}](t, env).Group
+	if len(group.DispatchAdmins) != 2 || group.DispatchAdmins[0] != "u1" || group.DispatchAdmins[1] != "u2" {
+		t.Fatalf("dispatch_admins 应去空去重：%+v", group)
+	}
+
+	// 同平台同一群第二个账号映射被拒。
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_b", "group_id": "g1",
+	}); env.Code != int(CodeProjectMapConflict) {
+		t.Fatalf("同物理群第二机器人映射应返回 %d：%+v", CodeProjectMapConflict, env)
+	}
+	// 不同群可以映射。
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_b", "group_id": "g2",
+	}); env.Code != 200 {
+		t.Fatalf("不同群应可映射：%+v", env)
+	}
+	// 缺参数被拒。
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_a",
+	}); env.Code != int(CodeSettingsInvalid) {
+		t.Fatalf("缺 group_id 应返回 %d：%+v", CodeSettingsInvalid, env)
+	}
+	// 项目不存在。
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_missing/groups", map[string]any{
+		"workspace_id": "qq_official_bot_a", "group_id": "g3",
+	}); env.Code != int(CodeProjectNotFound) {
+		t.Fatalf("映射到不存在的项目应返回 %d：%+v", CodeProjectNotFound, env)
+	}
+
+	// 不传 dispatch_admins：保留旧名单；传空数组：清空。
+	env = e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_a", "group_id": "g1",
+	})
+	if got := decodeData[struct {
+		Group ProjectGroupView `json:"group"`
+	}](t, env).Group; len(got.DispatchAdmins) != 2 {
+		t.Fatalf("未传名单应保留：%+v", got)
+	}
+	env = e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_a", "group_id": "g1", "dispatch_admins": []string{},
+	})
+	if got := decodeData[struct {
+		Group ProjectGroupView `json:"group"`
+	}](t, env).Group; len(got.DispatchAdmins) != 0 {
+		t.Fatalf("传空数组应清空名单：%+v", got)
+	}
+
+	// 详情带出群映射。
+	detail := decodeData[struct {
+		Groups []ProjectGroupView `json:"groups"`
+	}](t, e.do(t, http.MethodGet, "/api/projects/proj_a", nil))
+	if len(detail.Groups) != 2 {
+		t.Fatalf("项目详情应列出两个群映射：%+v", detail.Groups)
+	}
+
+	// 解除映射；重复解除报业务错误。
+	if env := e.do(t, http.MethodDelete, "/api/projects/proj_a/groups/qq_official_bot_b/g2", nil); env.Code != 200 {
+		t.Fatalf("解除映射失败：%+v", env)
+	}
+	if env := e.do(t, http.MethodDelete, "/api/projects/proj_a/groups/qq_official_bot_b/g2", nil); env.Code != int(CodeSettingsInvalid) {
+		t.Fatalf("重复解除应返回 %d：%+v", CodeSettingsInvalid, env)
+	}
+
+	// 归档项目不能映射新群。
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/archive", nil); env.Code != 200 {
+		t.Fatalf("归档失败：%+v", env)
+	}
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": "qq_official_bot_a", "group_id": "g9",
+	}); env.Code != int(CodeProjectInvalid) {
+		t.Fatalf("归档项目映射应返回 %d：%+v", CodeProjectInvalid, env)
+	}
+}
+
+func Test群配置与账号配置接口(t *testing.T) {
+	e := newAdminTestEnv(t)
+	wsA, err := e.mgr.ResolveOrCreate("qq", workspace.AccountKindOfficialBot, "a")
+	if err != nil || wsA == nil {
+		t.Fatalf("ResolveOrCreate: %v", err)
+	}
+	wsA.EnsureGroup("g1")
+	wsA.EnsureGroup("g2") // 尚未配置的群：应按默认值 0/0 出现
+
+	// 项目 + 映射，验证列表里的项目归属。
+	if env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_a", "name": "项目A",
+	}); env.Code != 200 {
+		t.Fatalf("创建项目失败：%+v", env)
+	}
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": wsA.ID, "group_id": "g1", "dispatch_admins": []string{"u1"},
+	}); env.Code != 200 {
+		t.Fatalf("映射失败：%+v", env)
+	}
+
+	// 未配置时：两个群都按默认 0/0 / 空名单展示。
+	env := e.do(t, http.MethodGet, "/api/group-settings?workspace_id="+wsA.ID, nil)
+	if env.Code != 200 {
+		t.Fatalf("读取群配置失败：%+v", env)
+	}
+	list := decodeData[struct {
+		Settings []GroupSettingView `json:"settings"`
+	}](t, env)
+	if len(list.Settings) != 2 {
+		t.Fatalf("应列出两个群：%+v", list.Settings)
+	}
+	for _, item := range list.Settings {
+		if item.ChatEnabled || item.TaskEnabled || len(item.CommandAdmins) != 0 || item.HarnessSessionID != "" {
+			t.Fatalf("新群默认应为 0/0/空：%+v", item)
+		}
+		if item.GroupID == "g1" && (item.ProjectID != "proj_a" || len(item.DispatchAdmins) != 1 || item.DispatchAdmins[0] != "u1") {
+			t.Fatalf("g1 应带出项目归属与派活管理员：%+v", item)
+		}
+	}
+
+	// 更新群配置：chat_enabled / task_enabled / command_admins；与 #启动 写同一个字段。
+	env = e.do(t, http.MethodPut, "/api/group-settings/"+wsA.ID+"/g1", map[string]any{
+		"chat_enabled": true, "task_enabled": true, "command_admins": []string{"*"},
+	})
+	if env.Code != 200 {
+		t.Fatalf("更新群配置失败：%+v", env)
+	}
+	setting := decodeData[struct {
+		Setting GroupSettingView `json:"setting"`
+	}](t, env).Setting
+	if !setting.ChatEnabled || !setting.TaskEnabled || len(setting.CommandAdmins) != 1 || setting.CommandAdmins[0] != "*" {
+		t.Fatalf("更新结果不对：%+v", setting)
+	}
+	// 落库到 group_settings（Router 读同一份）。
+	scope := wsA.State
+	if !scope.GroupChatEnabled("g1") || !scope.GroupTaskEnabled("g1") {
+		t.Fatal("群开关未写入 group_settings")
+	}
+	if admins := scope.GroupCommandAdmins("g1"); len(admins) != 1 || admins[0] != "*" {
+		t.Fatalf("command_admins 未写入：%v", admins)
+	}
+	// 部分更新：只关 chat_enabled，其他字段不动。
+	env = e.do(t, http.MethodPut, "/api/group-settings/"+wsA.ID+"/g1", map[string]any{"chat_enabled": false})
+	if env.Code != 200 {
+		t.Fatalf("部分更新失败：%+v", env)
+	}
+	if scope.GroupChatEnabled("g1") || !scope.GroupTaskEnabled("g1") || len(scope.GroupCommandAdmins("g1")) != 1 {
+		t.Fatal("部分更新影响了其他字段")
+	}
+	// 空 body 被拒。
+	if env := e.do(t, http.MethodPut, "/api/group-settings/"+wsA.ID+"/g1", map[string]any{}); env.Code != int(CodeSettingsInvalid) {
+		t.Fatalf("空更新应返回 %d：%+v", CodeSettingsInvalid, env)
+	}
+	// 缺 workspace_id / 未知账号。
+	if env := e.do(t, http.MethodGet, "/api/group-settings", nil); env.Code != int(CodeSettingsInvalid) {
+		t.Fatalf("缺 workspace_id 应返回 %d：%+v", CodeSettingsInvalid, env)
+	}
+	if env := e.do(t, http.MethodGet, "/api/group-settings?workspace_id=qq_missing", nil); env.Code != int(CodeWorkspaceNotFound) {
+		t.Fatalf("未知账号应返回 %d：%+v", CodeWorkspaceNotFound, env)
+	}
+
+	// 账号配置：默认 record_only=false，更新后生效并反射到 state.db。
+	env = e.do(t, http.MethodGet, "/api/workspace-settings", nil)
+	if env.Code != 200 {
+		t.Fatalf("读取账号配置失败：%+v", env)
+	}
+	wsList := decodeData[struct {
+		Settings []WorkspaceSettingView `json:"settings"`
+	}](t, env)
+	if len(wsList.Settings) != 1 || wsList.Settings[0].WorkspaceID != wsA.ID || wsList.Settings[0].RecordOnly {
+		t.Fatalf("账号配置列表不对：%+v", wsList.Settings)
+	}
+	env = e.do(t, http.MethodPut, "/api/workspace-settings/"+wsA.ID, map[string]any{"record_only": true})
+	if env.Code != 200 {
+		t.Fatalf("更新账号配置失败：%+v", env)
+	}
+	if !wsA.RecordOnly() {
+		t.Fatal("record_only 未写入 workspace_settings")
+	}
+	env = e.do(t, http.MethodGet, "/api/workspace-settings", nil)
+	wsList = decodeData[struct {
+		Settings []WorkspaceSettingView `json:"settings"`
+	}](t, env)
+	if !wsList.Settings[0].RecordOnly {
+		t.Fatalf("列表应反映新的 record_only：%+v", wsList.Settings)
+	}
+	if env := e.do(t, http.MethodPut, "/api/workspace-settings/"+wsA.ID, map[string]any{}); env.Code != int(CodeSettingsInvalid) {
+		t.Fatalf("缺 record_only 应返回 %d：%+v", CodeSettingsInvalid, env)
+	}
+	if env := e.do(t, http.MethodPut, "/api/workspace-settings/qq_missing", map[string]any{"record_only": true}); env.Code != int(CodeWorkspaceNotFound) {
+		t.Fatalf("未知账号应返回 %d：%+v", CodeWorkspaceNotFound, env)
+	}
+}

@@ -11,11 +11,13 @@ flowchart TB
     A1["AstrBot :6199 动作服务"]
     A2["onebot_bridge 插件"]
     G["good-review-master<br/>:18090 入站 / :17090 面板 / :9100 指标"]
-    F[("工作目录<br/>config.yaml / secret.yaml / state.db / log/")]
+    F[("工作目录<br/>config.yaml / secret.yaml / log/")]
+    PG[("PostgreSQL :5432<br/>good_review")]
     A1 --- A2
     A2 -->|推事件| G
     G -->|调动作| A1
     G --- F
+    G --- PG
   end
   subgraph "机器 B 或本机"
     M["OpenAI 兼容模型<br/>:9070/v1"]
@@ -29,9 +31,9 @@ flowchart TB
 
 | 路径 | 谁生成 | 说明 |
 | --- | --- | --- |
-| `config.yaml` | 首次运行自动生成 | 非敏感配置，可进版本库 |
-| `secret.yaml` | 首次运行自动生成，权限 0600 | API Key、面板密码、IM token，禁止进版本库 |
-| `state.db` + `-shm` / `-wal` | 自动建库 | 全部消息、档案、统计；WAL 模式 |
+| `config.yaml` | 首次运行自动生成 | 非敏感配置（含 `database` 段），可进版本库 |
+| `secret.yaml` | 首次运行自动生成，权限 0600 | API Key、面板密码、IM token、`database_password`，禁止进版本库 |
+| PostgreSQL `good_review` 库 | 首次启动自动建表 | 全部消息、档案、统计（表结构见 [domains/state](../domains/state.md)） |
 | `log/bot.log` | 运行中 | 单文件 20 MB 切割，留 30 个旧文件、最多 30 天 |
 | `web/server/static/frontend/` | 构建脚本拷进来 | 内嵌进二进制的 H5 面板 |
 | `sidecar/astrbot_plugin_onebot_bridge/` | 仓库自带 | 拷到 AstrBot 的插件目录 |
@@ -78,9 +80,9 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 四层，后面的覆盖前面的：
 
 1. `config.yaml` —— 业务参数，带完整注释，改之前先看那段注释，很多默认值是算过的。
-2. `secret.yaml` —— 密钥。不给就用环境变量兜：`GOOD_REVIEW_LLM_API_KEY`、`GOOD_REVIEW_WEB_PASSWORD`、`GOOD_REVIEW_IM_TOKEN`。
-3. 环境变量 —— 只覆盖上面三个密钥。
-4. `state.db` 的 `settings` 表 —— `pipeline`、`assets` 两段的运行时覆盖，键是段名、值是同名字段 JSON。面板改参数就是写这里。
+2. `secret.yaml` —— 密钥。不给就用环境变量兜：`GOOD_REVIEW_LLM_API_KEY`、`GOOD_REVIEW_WEB_PASSWORD`、`GOOD_REVIEW_IM_TOKEN`、`GOOD_REVIEW_HARNESS_TOKEN`、`GOOD_REVIEW_DATABASE_PASSWORD`。
+3. 环境变量 —— 只覆盖上面这些密钥。
+4. PostgreSQL 的 `settings` 表 —— `pipeline`、`assets` 两段的运行时覆盖，键是段名、值是同名字段 JSON。面板改参数就是写这里。
 
 改 `config.yaml` 不用重启：`config/store` 的监听器会换快照。少数字段要重启才生效，例如 `metrics_addr`（监听地址在启动时绑定）、`web_port`。
 
@@ -92,9 +94,11 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## 备份与重建
 
-备份：停进程后拷 `state.db`、`-shm`、`-wal` 三个文件；或者不停进程，用 `VACUUM INTO 'backup.db'` 拿一份一致的副本。
+备份：`pg_dump -U good_review -h 127.0.0.1 good_review > good_review.sql`（或按需做物理备份/快照）。
 
-重建：停进程，删掉三个文件，重启。建库只支持全新空库，旧结构的库会直接报错并提示删文件，不做原地升级（原因见 [ADR-0003](../adr/0003-no-migration-chain.md)）。
+重建：停进程，在 PostgreSQL 里执行 `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`（库的 owner），重启后自动建表。建库只支持全新空库，结构版本不一致的库会直接报错并提示重建，不做原地升级（原因见 [ADR-0003](../adr/0003-no-migration-chain.md)）。
+
+旧 SQLite `state.db` 的数据迁移：`go run ./cmd/migrate-sqlite-to-pg -source state.db -config config.yaml -secret secret.yaml`（详见 [domains/state](../domains/state.md)）。
 
 ## 排错顺序
 
@@ -105,5 +109,6 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 | 面板能开但接口 401 | 登录用的是 `web_username` + secret 里的 `web_password`；JWT 过期就重新登录 |
 | 指标抓不到 | 9100 是不是被占（启动日志会写"指标端点异常退出"）；`metrics_addr` 是不是 off |
 | 一直没回复且日志报模型超时 | `llm.breaker_failures` 打开期间调用会被立刻拒绝；`llm_rejected_total` 分 reason 看 |
-| 启动报"state.db 是旧版结构" | 删掉 `state.db` 三个文件重启 |
+| 启动报"数据库 … 是旧版结构" | 按上面的"重建"清空目标 schema 后重启 |
+| 启动日志报连接 PostgreSQL 失败 / 启动直接退出 | 检查 PostgreSQL 是否启动、`database` 段与 `secret.yaml` 的 `database_password`；连接失败会直接中止启动，不再降级为纯内存 |
 | 退出要等十秒 | 有在途生成没结束，或 `drain_timeout_sec`、`shutdown_delay_sec` 配得大 |

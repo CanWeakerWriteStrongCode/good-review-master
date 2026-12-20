@@ -85,6 +85,9 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 	engine.GET("/healthz", s.handleHealthz())
 	engine.GET("/readyz", s.handleReadyz())
 
+	// harness 插件回调的内部接口（/internal/*，Bearer harness_token，仅回环使用）
+	s.registerHarnessInternalRoutes(engine)
+
 	// API 路由
 	apiGroup := engine.Group("/api")
 	// 统一错误出口挂在最前：鉴权失败也是通过 c.Error 上报的，挂晚了就接不住。
@@ -101,6 +104,20 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 		apiGroup.GET("/alerts", s.handleAPIAlerts())
 		apiGroup.GET("/workspaces/:wid/groups", s.handleAPIWorkspaceGroups())
 		apiGroup.GET("/workspaces/:wid/groups/:gid", s.handleAPIWorkspaceMessages())
+		// 管理端「项目」页：项目 CRUD、归档、知识来源与云文档发布配置、群映射与派活管理员
+		apiGroup.GET("/projects", s.handleAPIProjects())
+		apiGroup.POST("/projects", s.handleAPICreateProject())
+		apiGroup.GET("/projects/:pid", s.handleAPIProject())
+		apiGroup.PUT("/projects/:pid", s.handleAPIUpdateProject())
+		apiGroup.POST("/projects/:pid/archive", s.handleAPIArchiveProject())
+		apiGroup.DELETE("/projects/:pid", s.handleAPIDeleteProject())
+		apiGroup.POST("/projects/:pid/groups", s.handleAPIMapGroup())
+		apiGroup.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
+		// 管理端「机器人与群」页：群级开关 / 管理指令管理员 / 根会话 / 项目归属，账号只记录开关
+		apiGroup.GET("/group-settings", s.handleAPIGroupSettings())
+		apiGroup.PUT("/group-settings/:wid/:gid", s.handleAPIUpdateGroupSettings())
+		apiGroup.GET("/workspace-settings", s.handleAPIWorkspaceSettings())
+		apiGroup.PUT("/workspace-settings/:wid", s.handleAPIUpdateWorkspaceSettings())
 		// 旧接口：仅单工作空间时保留（多工作空间下返回 400，避免两个账号的数据混排）
 		apiGroup.GET("/groups", s.handleAPIGroups())
 		apiGroup.GET("/groups/:id", s.handleAPIMessages())

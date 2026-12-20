@@ -1,0 +1,945 @@
+<template>
+  <view class="page">
+    <AppHeader :title="t('nav.projects')" />
+
+    <view class="page-head">
+      <text class="page-title">{{ t('nav.projects') }}</text>
+      <text class="page-subtitle">{{ t('projects.subtitle') }}</text>
+    </view>
+
+    <view class="toolbar">
+      <view class="fake-check" @click="includeArchived = !includeArchived">
+        <view class="check-box" :class="{ checked: includeArchived }">
+          <text v-if="includeArchived" class="check-mark">✓</text>
+        </view>
+        <text class="check-label">{{ t('projects.showArchived') }}</text>
+      </view>
+      <view class="btn primary" @click="openProjectModal('')">
+        <text>＋ {{ t('projects.newButton') }}</text>
+      </view>
+    </view>
+
+    <view class="project-list" v-if="visibleProjects.length > 0">
+      <view
+        class="card project-card"
+        v-for="p in visibleProjects"
+        :key="p.project_id"
+        :class="{ archived: p.status === 'archived' }"
+      >
+        <view class="proj-head">
+          <view class="proj-title-wrap">
+            <view class="proj-title">
+              <text class="proj-name">{{ p.name }}</text>
+              <text class="badge" :class="p.status === 'archived' ? 'badge-gray' : 'badge-green'">
+                {{ p.status === 'archived' ? t('projects.status.archived') : t('projects.status.active') }}
+              </text>
+            </view>
+            <text class="proj-id">{{ p.project_id }}</text>
+            <text class="proj-desc" v-if="p.description">{{ p.description }}</text>
+          </view>
+          <view class="proj-actions">
+            <view class="btn small" @click="openProjectModal(p.project_id)">
+              <text>{{ t('common.edit') }}</text>
+            </view>
+            <view class="btn small" v-if="p.status === 'active'" @click="archiveOne(p)">
+              <text>{{ t('projects.card.archive') }}</text>
+            </view>
+            <view class="btn small danger" @click="confirmDelete(p)">
+              <text>{{ t('common.delete') }}</text>
+            </view>
+          </view>
+        </view>
+
+        <view class="proj-info">
+          <view class="info-box">
+            <text class="info-k">{{ t('projects.knowledge.label') }}</text>
+            <view class="info-v">
+              <template v-if="p.knowledge && p.knowledge.type === 'local_docs'">
+                <text class="badge badge-blue">{{ t('projects.knowledge.localDocs') }}</text>
+                <text class="mono small">{{ p.knowledge.path }}</text>
+              </template>
+              <template v-else-if="p.knowledge && p.knowledge.type === 'rag'">
+                <text class="badge badge-purple">{{ t('projects.knowledge.rag') }}</text>
+                <text class="mono small">{{ p.knowledge.base_url }}</text>
+                <text class="faint small" v-if="p.knowledge.credential_ref">
+                  {{ t('projects.knowledge.credential', { ref: p.knowledge.credential_ref }) }}
+                </text>
+              </template>
+              <text class="faint small" v-else>{{ t('projects.knowledge.none') }}</text>
+            </view>
+          </view>
+
+          <view class="info-box">
+            <text class="info-k">{{ t('projects.publish.label') }}</text>
+            <view class="info-v">
+              <template v-if="p.publish && p.publish.provider">
+                <text class="badge badge-blue">{{ publishProviderLabel(p.publish.provider) }}</text>
+                <text class="small">
+                  {{ t('projects.publish.folder') }}
+                  <text class="mono">{{ p.publish.folder_token || t('projects.publish.folderEmpty') }}</text>
+                </text>
+                <text class="info-sub">
+                  {{ t('projects.publish.scope', { scope: publishScopeLabel(p.publish.permission_scope || '') }) }}
+                </text>
+              </template>
+              <text class="faint small" v-else>{{ t('projects.publish.none') }}</text>
+            </view>
+          </view>
+        </view>
+
+        <view class="mapped-block">
+          <view class="mapped-head">
+            <text class="mapped-k">{{ t('projects.card.mappedTitle', { count: mappedGroups(p.project_id).length }) }}</text>
+            <view class="btn small ghost" v-if="p.status === 'active'" @click="openMapModalForProject(p.project_id)">
+              <text>＋ {{ t('projects.card.mapGroup') }}</text>
+            </view>
+          </view>
+
+          <template v-if="mappedGroups(p.project_id).length > 0">
+            <view
+              class="mapped-row"
+              v-for="row in mappedGroups(p.project_id)"
+              :key="row.workspace_id + '|' + row.group_id"
+            >
+              <view class="mapped-main">
+                <text class="mapped-name">{{ row.groupName }}</text>
+                <text class="faint small mono">{{ shortId(row.group_id) }}</text>
+                <text class="badge badge-gray">{{ row.workspaceName }}</text>
+                <text class="small muted">{{ t('projects.card.dispatch', { value: dispatchText(row.dispatch_admins) }) }}</text>
+              </view>
+              <view class="mapped-actions">
+                <view class="btn small" @click="goGroupConfig(row.workspace_id)">
+                  <text>{{ t('projects.card.goConfig') }}</text>
+                </view>
+                <view class="btn small danger" @click="unmapRow(p.project_id, row)">
+                  <text>{{ t('groupSettings.group.unmap') }}</text>
+                </view>
+              </view>
+            </view>
+          </template>
+          <text class="no-map" v-else>{{ t('projects.card.noMap') }}</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="empty card" v-else-if="!store.loadingProjects">
+      <text>{{ t('projects.empty') }}</text>
+    </view>
+
+    <view class="loading" v-if="store.loadingProjects">
+      <text>{{ t('common.loading') }}</text>
+    </view>
+
+    <!-- 新建 / 编辑项目弹窗 -->
+    <view v-if="projectModalOpen" class="modal-mask" @click="closeProjectModal">
+      <view class="modal wide" @click.stop>
+        <view class="modal-head">
+          <text class="modal-title">{{ modalTitle }}</text>
+          <text class="close" @click="closeProjectModal">×</text>
+        </view>
+        <view class="modal-body">
+          <view class="form-row">
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.idLabel') }}</text>
+              <input
+                class="input mono"
+                :class="{ disabled: editingPid !== '' }"
+                :disabled="editingPid !== ''"
+                v-model="pfId"
+                :placeholder="t('projects.modal.idPlaceholder')"
+              />
+              <text class="field-help">{{ t('projects.modal.idHelp') }}</text>
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.nameLabel') }}<text class="req">*</text></text>
+              <input class="input" v-model="pfName" :placeholder="t('projects.modal.namePlaceholder')" />
+            </view>
+          </view>
+
+          <view class="field">
+            <text class="field-label">{{ t('projects.modal.descLabel') }}</text>
+            <textarea class="textarea" v-model="pfDesc" :placeholder="t('projects.modal.descPlaceholder')" />
+          </view>
+
+          <view class="field">
+            <text class="field-label">{{ t('projects.modal.knowledgeLabel') }}</text>
+            <view class="seg">
+              <view class="seg-item" :class="{ active: knowType === '' }" @click="knowType = ''">
+                <text>{{ t('projects.modal.knowNone') }}</text>
+              </view>
+              <view class="seg-item" :class="{ active: knowType === 'local_docs' }" @click="knowType = 'local_docs'">
+                <text>{{ t('projects.modal.knowLocal') }}</text>
+              </view>
+              <view class="seg-item" :class="{ active: knowType === 'rag' }" @click="knowType = 'rag'">
+                <text>{{ t('projects.modal.knowRag') }}</text>
+              </view>
+            </view>
+          </view>
+
+          <view class="field" v-if="knowType === 'local_docs'">
+            <text class="field-label">{{ t('projects.modal.localPathLabel') }}<text class="req">*</text></text>
+            <input class="input mono" v-model="pfKnowPath" :placeholder="t('projects.modal.localPathPlaceholder')" />
+          </view>
+
+          <template v-if="knowType === 'rag'">
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.ragBaseLabel') }}<text class="req">*</text></text>
+              <input class="input mono" v-model="pfKnowBase" :placeholder="t('projects.modal.ragBasePlaceholder')" />
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.ragCredLabel') }}</text>
+              <input class="input mono" v-model="pfKnowCred" :placeholder="t('projects.modal.ragCredPlaceholder')" />
+              <text class="field-help">{{ t('projects.modal.ragCredHelp') }}</text>
+            </view>
+          </template>
+
+          <view class="field" style="margin-top: 14px">
+            <text class="field-label">{{ t('projects.modal.publishLabel') }}</text>
+            <view class="form-row">
+              <picker mode="selector" :range="providerLabels" :value="providerIndex" @change="onProviderChange">
+                <view class="picker-value">{{ providerLabels[providerIndex] || providerLabels[0] }}</view>
+              </picker>
+              <picker mode="selector" :range="scopeLabels" :value="scopeIndex" @change="onScopeChange">
+                <view class="picker-value">{{ scopeLabels[scopeIndex] || scopeLabels[0] }}</view>
+              </picker>
+            </view>
+          </view>
+
+          <view class="field" v-if="publishProvider !== ''">
+            <text class="field-label">{{ t('projects.modal.folderLabel') }}</text>
+            <input class="input mono" v-model="pfFolder" :placeholder="t('projects.modal.folderPlaceholder')" />
+            <text class="field-help">{{ t('projects.modal.folderHelp') }}</text>
+          </view>
+        </view>
+        <view class="modal-foot">
+          <view class="btn" @click="closeProjectModal"><text>{{ t('common.cancel') }}</text></view>
+          <view class="btn primary" :class="{ disabled: projectSaving }" @click="saveProject">
+            <text>{{ t('projects.modal.save') }}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 关联群 / 派活管理员弹窗（从项目进入：项目固定，选账号与群） -->
+    <GroupMapModal
+      :visible="mapModalOpen"
+      mode="project"
+      :project-id="mapProjectId"
+      @close="mapModalOpen = false"
+    />
+
+    <TabBar current="projects" />
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useSuperAgentStore } from '@/stores/superAgent'
+import { useAuthStore } from '@/stores/auth'
+import { useLocale } from '@/composables/useLocale'
+import type { ProjectGroupView, ProjectRequest, ProjectView } from '@/api/types'
+import AppHeader from '@/components/AppHeader.vue'
+import TabBar from '@/components/TabBar.vue'
+import GroupMapModal from '@/components/GroupMapModal.vue'
+
+interface MappedGroupRow extends ProjectGroupView {
+  groupName: string
+  workspaceName: string
+}
+
+const store = useSuperAgentStore()
+const authStore = useAuthStore()
+const { t } = useLocale()
+
+const includeArchived = ref(false)
+const mapModalOpen = ref(false)
+const mapProjectId = ref('')
+
+const projectModalOpen = ref(false)
+const projectSaving = ref(false)
+const editingPid = ref('')
+const pfId = ref('')
+const pfName = ref('')
+const pfDesc = ref('')
+const knowType = ref<'' | 'local_docs' | 'rag'>('')
+const pfKnowPath = ref('')
+const pfKnowBase = ref('')
+const pfKnowCred = ref('')
+const publishProvider = ref<'' | 'feishu_docs' | 'tencent_docs'>('')
+const publishScope = ref<'tenant_readable' | 'assigned_only'>('tenant_readable')
+const pfFolder = ref('')
+
+const providerValues = ['', 'feishu_docs', 'tencent_docs']
+const scopeValues = ['tenant_readable', 'assigned_only']
+const providerLabels = computed(() => [
+  t('projects.modal.publishNone'),
+  t('projects.modal.publishFeishu'),
+  t('projects.modal.publishTencent'),
+])
+const scopeLabels = computed(() => [
+  t('projects.modal.scopeTenantOption'),
+  t('projects.modal.scopeAssignedOption'),
+])
+const providerIndex = computed(() => Math.max(0, providerValues.indexOf(publishProvider.value)))
+const scopeIndex = computed(() => Math.max(0, scopeValues.indexOf(publishScope.value)))
+
+const visibleProjects = computed(() =>
+  store.projects.filter((p) => includeArchived.value || p.status === 'active'),
+)
+
+const modalTitle = computed(() =>
+  editingPid.value ? t('projects.modal.editTitle') : t('projects.modal.createTitle'),
+)
+
+function notify(message: string) {
+  uni.showToast({ title: message, icon: 'none', duration: 2200 })
+}
+
+onMounted(async () => {
+  if (!authStore.isAuthenticated()) {
+    uni.reLaunch({ url: '/pages/login/index' })
+    return
+  }
+  try {
+    await store.loadProjectsPage()
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  }
+})
+
+function shortId(id: string): string {
+  return id && id.length > 18 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id
+}
+
+function publishProviderLabel(provider: string): string {
+  return provider === 'tencent_docs' ? t('projects.publish.tencent') : t('projects.publish.feishu')
+}
+
+function publishScopeLabel(scope: string): string {
+  return scope === 'assigned_only' ? t('projects.publish.scopeAssigned') : t('projects.publish.scopeTenant')
+}
+
+function dispatchText(admins: string[]): string {
+  if (admins.includes('*')) return t('projects.card.dispatchAll')
+  if (admins.length > 0) return admins.join(', ')
+  return t('projects.card.dispatchNone')
+}
+
+function mappedGroups(projectId: string): MappedGroupRow[] {
+  return (store.projectGroups[projectId] || []).map((row) => ({
+    ...row,
+    groupName: store.groupNameOf(row.workspace_id, row.group_id) || t('groupSettings.group.unnamed'),
+    workspaceName: store.workspaceNameOf(row.workspace_id),
+  }))
+}
+
+function goGroupConfig(workspaceId: string) {
+  store.selectedWorkspaceId = workspaceId
+  uni.reLaunch({ url: `/pages/group-settings/index?ws=${encodeURIComponent(workspaceId)}` })
+}
+
+function openMapModalForProject(projectId: string) {
+  mapProjectId.value = projectId
+  mapModalOpen.value = true
+}
+
+async function unmapRow(projectId: string, row: MappedGroupRow) {
+  try {
+    await store.unmapGroup(projectId, row.workspace_id, row.group_id)
+    notify(t('projects.toast.unmapped', { name: row.groupName }))
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  }
+}
+
+async function archiveOne(project: ProjectView) {
+  try {
+    await store.archiveProjectById(project.project_id)
+    notify(t('projects.toast.archived', { name: project.name }))
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  }
+}
+
+function confirmDelete(project: ProjectView) {
+  uni.showModal({
+    title: t('projects.confirmDelete.title'),
+    content: t('projects.confirmDelete.content', { name: project.name }),
+    confirmText: t('common.delete'),
+    cancelText: t('common.cancel'),
+    success: (res) => {
+      if (!res.confirm) return
+      void removeOne(project)
+    },
+  })
+}
+
+async function removeOne(project: ProjectView) {
+  try {
+    await store.removeProject(project.project_id)
+    notify(t('projects.toast.deleted', { name: project.name }))
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  }
+}
+
+function openProjectModal(projectId: string) {
+  editingPid.value = projectId
+  const p = projectId ? store.projectOf(projectId) : null
+  pfId.value = p ? p.project_id : ''
+  pfName.value = p ? p.name : ''
+  pfDesc.value = p ? p.description : ''
+  const k = (p && p.knowledge) || {}
+  knowType.value = k.type === 'local_docs' || k.type === 'rag' ? k.type : ''
+  pfKnowPath.value = k.type === 'local_docs' ? k.path || '' : ''
+  pfKnowBase.value = k.type === 'rag' ? k.base_url || '' : ''
+  pfKnowCred.value = k.type === 'rag' ? k.credential_ref || '' : ''
+  const pb = (p && p.publish) || {}
+  publishProvider.value = pb.provider === 'feishu_docs' || pb.provider === 'tencent_docs' ? pb.provider : ''
+  publishScope.value = pb.permission_scope === 'assigned_only' ? 'assigned_only' : 'tenant_readable'
+  pfFolder.value = pb.folder_token || ''
+  projectModalOpen.value = true
+}
+
+function closeProjectModal() {
+  projectModalOpen.value = false
+}
+
+function onProviderChange(e: any) {
+  const idx = Number(e?.detail?.value ?? 0)
+  const value = providerValues[idx] || ''
+  publishProvider.value = value === 'feishu_docs' || value === 'tencent_docs' ? value : ''
+}
+
+function onScopeChange(e: any) {
+  const idx = Number(e?.detail?.value ?? 0)
+  publishScope.value = scopeValues[idx] === 'assigned_only' ? 'assigned_only' : 'tenant_readable'
+}
+
+async function saveProject() {
+  if (projectSaving.value) return
+  const editing = editingPid.value
+  if (editing && !store.projectOf(editing)) {
+    notify(t('projects.modal.errProjectMissing'))
+    return
+  }
+  const name = pfName.value.trim()
+  if (!name) {
+    notify(t('projects.modal.errNameRequired'))
+    return
+  }
+
+  const req: ProjectRequest = {
+    name,
+    description: pfDesc.value.trim(),
+    knowledge: {},
+    publish: {},
+  }
+
+  if (knowType.value === 'local_docs') {
+    const path = pfKnowPath.value.trim()
+    if (!path) {
+      notify(t('projects.modal.errPathRequired'))
+      return
+    }
+    req.knowledge = { type: 'local_docs', path }
+  } else if (knowType.value === 'rag') {
+    const base = pfKnowBase.value.trim()
+    if (!/^https?:\/\//.test(base)) {
+      notify(t('projects.modal.errBaseRequired'))
+      return
+    }
+    req.knowledge = { type: 'rag', base_url: base }
+    const cred = pfKnowCred.value.trim()
+    if (cred) req.knowledge.credential_ref = cred
+  }
+
+  if (publishProvider.value !== '') {
+    req.publish = {
+      provider: publishProvider.value,
+      permission_scope: publishScope.value,
+      folder_token: pfFolder.value.trim(),
+    }
+  }
+
+  if (!editing) {
+    const id = pfId.value.trim()
+    if (id) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+        notify(t('projects.modal.errBadId'))
+        return
+      }
+      if (store.projectOf(id)) {
+        notify(t('projects.toast.idExists', { id }))
+        return
+      }
+      req.project_id = id
+    }
+  }
+
+  projectSaving.value = true
+  try {
+    await store.saveProject(editing || null, req)
+    projectModalOpen.value = false
+    if (editing) notify(t('projects.toast.saved', { name }))
+    else notify(t('projects.toast.created', { name }))
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  } finally {
+    projectSaving.value = false
+  }
+}
+</script>
+
+<style scoped>
+.page {
+  min-height: 100vh;
+  padding: 12px;
+  padding-bottom: calc(86px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+.page-head {
+  margin-bottom: 12px;
+}
+.page-title {
+  display: block;
+  font-size: 19px;
+  font-weight: 700;
+  color: #1d3557;
+  letter-spacing: 0.2px;
+}
+.page-subtitle {
+  display: block;
+  font-size: 12.5px;
+  color: #6b7280;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.fake-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.check-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid #c5cedb;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.check-box.checked {
+  background: #4a9fd4;
+  border-color: #3d8cbd;
+}
+.check-mark {
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 700;
+}
+.check-label {
+  font-size: 12.5px;
+  color: #6b7280;
+}
+.project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.card {
+  background: #fff;
+  border: 1px solid #e3e6ec;
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.06);
+}
+.project-card {
+  padding: 14px;
+}
+.project-card.archived {
+  opacity: 0.82;
+  background: #fbfcfd;
+}
+.proj-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.proj-title-wrap {
+  min-width: 0;
+  flex: 1;
+}
+.proj-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.proj-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1f2a3d;
+  word-break: break-all;
+}
+.proj-id {
+  display: block;
+  font-size: 11.5px;
+  color: #9aa3af;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.proj-desc {
+  display: block;
+  font-size: 12.5px;
+  color: #6b7280;
+  margin-top: 5px;
+  line-height: 1.6;
+}
+.proj-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 2px 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge-green {
+  color: #15803d;
+  background: #e8f7ee;
+}
+.badge-gray {
+  color: #5b6573;
+  background: #eef1f5;
+}
+.badge-blue {
+  color: #16689b;
+  background: #eaf5fb;
+}
+.badge-purple {
+  color: #6d28d9;
+  background: #ede9fe;
+}
+.proj-info {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.info-box {
+  background: #f7f9fb;
+  border: 1px solid #eef1f5;
+  border-radius: 10px;
+  padding: 9px 11px;
+  min-width: 0;
+}
+.info-k {
+  display: block;
+  font-size: 11px;
+  color: #9aa3af;
+  margin-bottom: 4px;
+}
+.info-v {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #334;
+  word-break: break-all;
+}
+.info-sub {
+  display: block;
+  width: 100%;
+  font-size: 11.5px;
+  color: #6b7280;
+  margin-top: 2px;
+}
+.mapped-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #eef1f5;
+}
+.mapped-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mapped-k {
+  font-size: 11px;
+  color: #9aa3af;
+}
+.mapped-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #f7f9fb;
+  border: 1px solid #eef1f5;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.mapped-row + .mapped-row {
+  margin-top: 6px;
+}
+.mapped-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.mapped-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334;
+  word-break: break-all;
+}
+.mapped-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.no-map {
+  display: block;
+  font-size: 12px;
+  color: #9aa3af;
+  padding: 4px 0;
+  line-height: 1.6;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  border: 1px solid #d5dbe4;
+  background: #fff;
+  color: #334;
+  font-size: 12.5px;
+  padding: 7px 12px;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+.btn.small {
+  padding: 5px 9px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.btn.primary {
+  background: #4a9fd4;
+  border-color: #3d8cbd;
+  color: #fff;
+  font-weight: 600;
+}
+.btn.danger {
+  color: #dc2626;
+  border-color: #f3c4c4;
+}
+.btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: #3d8cbd;
+}
+.btn.disabled {
+  opacity: 0.55;
+}
+.empty {
+  padding: 34px 18px;
+  text-align: center;
+  color: #6b7280;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.loading {
+  text-align: center;
+  color: #6b7280;
+  font-size: 13px;
+  padding: 18px 0;
+}
+.faint {
+  color: #9aa3af;
+}
+.small {
+  font-size: 12px;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.modal-mask {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 900;
+  background: rgba(15, 23, 42, 0.46);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 36px 14px 24px;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.modal {
+  width: 100%;
+  max-width: 520px;
+  background: #fff;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+}
+.modal.wide {
+  max-width: 600px;
+}
+.modal-head {
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid #eef1f5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.modal-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #1d3557;
+}
+.close {
+  font-size: 22px;
+  color: #9aa3af;
+  line-height: 1;
+  padding: 0 2px;
+}
+.modal-body {
+  padding: 14px 16px;
+}
+.modal-foot {
+  padding: 12px 16px 14px;
+  border-top: 1px solid #eef1f5;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.field {
+  margin-bottom: 12px;
+}
+.field:last-child {
+  margin-bottom: 0;
+}
+.field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #445;
+  margin-bottom: 5px;
+}
+.req {
+  color: #dc2626;
+  margin-left: 2px;
+}
+.field-help {
+  display: block;
+  font-size: 11.5px;
+  color: #9aa3af;
+  margin-top: 4px;
+  line-height: 1.5;
+}
+.input {
+  width: 100%;
+  border: 1px solid #d5dbe4;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: #222;
+  background: #fff;
+  box-sizing: border-box;
+  height: 36px;
+}
+.input.disabled {
+  background: #f3f5f8;
+  color: #6b7280;
+}
+.textarea {
+  width: 100%;
+  border: 1px solid #d5dbe4;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: #222;
+  background: #fff;
+  box-sizing: border-box;
+  min-height: 62px;
+  line-height: 1.5;
+}
+.picker-value {
+  border: 1px solid #d5dbe4;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: #222;
+  background: #fff;
+  min-height: 20px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  word-break: break-all;
+}
+.seg {
+  display: flex;
+  background: #f0f2f5;
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+}
+.seg-item {
+  flex: 1;
+  text-align: center;
+  border-radius: 7px;
+  padding: 6px 4px;
+  font-size: 12px;
+  color: #6b7280;
+}
+.seg-item.active {
+  background: #fff;
+  color: #1d3557;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+@media (max-width: 820px) {
+  .proj-info {
+    grid-template-columns: 1fr;
+  }
+  .form-row {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

@@ -5,14 +5,12 @@
 im:
   api_base: "http://127.0.0.1:1"
 bot:
-  allow_groups: "10001,10002"
-  allow_workspace_accounts: ["qq_official_bot_1906xxxx"]
 runtime:
   llm_send_count: 3   # 小重置窗口：便于缓存成本用例用少量消息触发重置/扩展
   llm_timeout_sec: 20
   max_msg_rune: 500
   max_cache_msg: 6200
-  im_listen_addr: "127.0.0.1:18090"   # 避开 Windows 保留端口段（8059-8158）
+  im_listen_addr: "127.0.0.1:18091"   # 避开主程序默认 18090 与 Windows 保留端口段（8059-8158）
   web_port: 9090
   web_username: "admin"
   enable_pprof: true   # 诊断用例要打 /api/debug/pprof/*，必须开
@@ -29,3 +27,12 @@ llm:
 pipeline:
   agent_max_batch: 10
   agent_linger_ms: 500
+
+# PostgreSQL 测试库：使用独立库 good_review_test 的 e2e schema（prep.mjs 每轮重建该 schema）。
+database:
+  host: "127.0.0.1"
+  port: 5432
+  dbname: "good_review_test"
+  user: "good_review"
+  sslmode: "disable"
+  schema: "e2e"

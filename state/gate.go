@@ -1,68 +1,89 @@
 package state
 
-// gate.go：会话级的 Agent 开关（#启动 / #关闭）。
+// gate.go：群级配置（group_settings）的 Scope 入口。
 //
-// 存在 settings 表里，不是 groups 的一列：
+// group_settings 是「机器人 × 群」的唯一事实源：
 //
-//   - 加列要 bump schemaVersion，而 migrate() 只支持全新库（ADR-0003），
-//     代价是让用户删掉整个 state.db —— 历史消息一起没。
-//   - settings 表的 key 本来就是开放集合，任何版本的库里都有这张表。
-//   - 它不会被 ApplyRuntimeSettings 误读：那里只认 "pipeline" / "assets" 两个键，
-//     多出来的键原样忽略。
+//	chat_enabled     普通 @ 聊天是否推给 Agent（#启动 / #关闭 与面板开关写同一个字段）
+//	task_enabled     是否允许任务指令（任务路径的准入）
+//	command_admins   管理指令管理员名单（原 bot.command_admins）
+//	harness_session  super agent 根会话 id
 //
-// 为什么不用 groups.extra：SaveGroupInfo 会用事件里解析出的 extra 整体覆盖那一列，
-// 开关写进去迟早被下一次群名同步冲掉。
-//
-// 三态靠"键在不在"表达：没有这个键 = 从未显式设置过，交给
-// bot.agent_default_enabled 决定；有键 = 用户明确 #启动 或 #关闭 过。
+// 没有行 = 从未配置过：按默认值 chat_enabled=0 / task_enabled=0 / command_admins=[] 处理
+// （只留档，不推给任何 Agent）。新群默认静默，管理端显式开启或群内 #启动 才生效。
 
-import (
-	"encoding/json"
-	"strings"
-)
-
-// gateKeyPrefix 所有会话开关共用一个前缀，便于一次扫出本工作空间的全部开关。
-const gateKeyPrefix = "group_gate:"
-
-func groupGateKey(workspaceID, chatID string) string {
-	return gateKeyPrefix + workspaceID + "|" + chatID
-}
-
-// SaveGroupGate 记录某会话的开关。写入走 SaveSetting（先 UPDATE 再 INSERT）。
+// SaveGroupGate 记录某会话的 chat_enabled（#启动 / #关闭）。
 func (s *Scope) SaveGroupGate(chatID string, enabled bool) error {
 	if s == nil || s.store == nil || s.store.closed.Load() || chatID == "" {
 		return nil
 	}
-	return s.store.SaveSetting(groupGateKey(s.workspaceID, chatID), enabled)
+	return s.store.SetGroupChatEnabled(s.workspaceID, chatID, enabled)
 }
 
-// LoadGroupGates 返回本工作空间所有显式设置过的会话开关（chatID → 开关）。
-// 一条都没设置过时返回空 map，不是错误。
-//
-// 只按前缀扫本工作空间：同一个 state.db 里可能有多个账号，
-// 不按 workspace_id 过滤会把别人的开关读到自己的群里。
+// LoadGroupGates 返回本工作空间所有已配置会话的 chat_enabled（chatID → 开关）。
+// 没有任何配置行时返回空 map，不是错误。
 func (s *Scope) LoadGroupGates() (map[string]bool, error) {
 	if s == nil || s.store == nil || s.store.closed.Load() {
 		return nil, nil
 	}
-	prefix := gateKeyPrefix + s.workspaceID + "|"
-	var rows []Setting
-	if err := s.store.db.Where("key LIKE ?", prefix+"%").Find(&rows).Error; err != nil {
+	rows, err := s.store.ListGroupSettings(s.workspaceID)
+	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		chatID := strings.TrimPrefix(row.Key, prefix)
-		if chatID == "" {
+		if row.GroupID == "" {
 			continue
 		}
-		var enabled bool
-		if err := json.Unmarshal([]byte(row.Value), &enabled); err != nil {
-			// 值坏了就当没设置过：宁可回落到配置默认值，也不要把群卡在打不开的状态。
-			s.store.noteFailure("解析会话开关", err)
-			continue
-		}
-		out[chatID] = enabled
+		out[row.GroupID] = row.ChatEnabled != 0
 	}
 	return out, nil
+}
+
+// GroupSettingsFor 读某会话的群配置行；不存在返回 ok=false。
+func (s *Scope) GroupSettingsFor(chatID string) (GroupSettings, bool) {
+	if s == nil || s.store == nil || s.store.closed.Load() || chatID == "" {
+		return GroupSettings{}, false
+	}
+	row, ok, err := s.store.GroupSettingsOf(s.workspaceID, chatID)
+	if err != nil || !ok {
+		return GroupSettings{}, false
+	}
+	return row, true
+}
+
+// GroupChatEnabled 判断某会话是否开启普通聊天（缺省关闭）。
+func (s *Scope) GroupChatEnabled(chatID string) bool {
+	if s == nil || s.store == nil || s.store.closed.Load() || chatID == "" {
+		return false
+	}
+	row, ok, err := s.store.GroupSettingsOf(s.workspaceID, chatID)
+	if err != nil || !ok {
+		return false
+	}
+	return row.ChatEnabled != 0
+}
+
+// GroupTaskEnabled 判断某会话是否开启任务功能（缺省关闭）。
+func (s *Scope) GroupTaskEnabled(chatID string) bool {
+	if s == nil || s.store == nil || s.store.closed.Load() || chatID == "" {
+		return false
+	}
+	row, ok, err := s.store.GroupSettingsOf(s.workspaceID, chatID)
+	if err != nil || !ok {
+		return false
+	}
+	return row.TaskEnabled != 0
+}
+
+// GroupCommandAdmins 读取某会话的管理指令管理员名单；没配返回 nil（fail-closed）。
+func (s *Scope) GroupCommandAdmins(chatID string) []string {
+	if s == nil || s.store == nil || s.store.closed.Load() || chatID == "" {
+		return nil
+	}
+	row, ok, err := s.store.GroupSettingsOf(s.workspaceID, chatID)
+	if err != nil || !ok {
+		return nil
+	}
+	return row.CommandAdminsList()
 }

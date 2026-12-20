@@ -1,0 +1,16 @@
+# 把 superagent 插件插进 harness 的 profile，并挂上 good-review 的项目知识 MCP。
+# 配置全部从启动环境读取（start_harness 脚本负责注入，不写死密钥）：
+#   GOOD_REVIEW_URL / GOOD_REVIEW_HARNESS_TOKEN / GOOD_REVIEW_PLUGIN_PORT /
+#   GOOD_REVIEW_SESSION_CWD / GOOD_REVIEW_MCP_URL / GOOD_REVIEW_MCP_TOKEN
+- insert:
+    - id: superagent
+      name: dsh-good-review-superagent
+
+    - id: mcp-good-review
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: good-review
+        transport: streamable-http
+        url: !!js 'process.env.GOOD_REVIEW_MCP_URL || "http://127.0.0.1:19100/mcp"'
+        headers:
+          Authorization: !!js '`Bearer ${process.env.GOOD_REVIEW_MCP_TOKEN || ""}`'

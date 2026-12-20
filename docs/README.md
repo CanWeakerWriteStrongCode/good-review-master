@@ -20,6 +20,7 @@
 | 搞清某处为什么这样写 | [adr/](adr/) 按主题翻 |
 | 对接 OneBot 12、查字段含义 | [reference/im-protocol.md](reference/im-protocol.md) |
 | 了解某项改造当时怎么设计、依据是什么 | [design/](design/) 按主题翻（和 adr/ 成对） |
+| 看某项改造准备怎么做、分几步 | [plan/](plan/) 按主题翻 |
 | 看指标、跑测试 | [ops/monitoring.md](ops/monitoring.md)、[ops/testing.md](ops/testing.md) |
 
 ## 目录
@@ -34,6 +35,7 @@ docs/
 ├── domains/          每个域一篇：职责、数据、主流程、失败模式
 ├── adr/              每个决策一篇：当时的选择、代价、被否的方案
 ├── design/           每个提案一篇：拍板前的测算、方案、被否的版本
+├── plan/             每项改造一份：分阶段改法、风险、待决项
 ├── reference/        查表用的：协议字段、动作清单
 └── ops/              运维手册：指标、测试
 ```

@@ -69,6 +69,7 @@ func (r *Router) registerInternalCommands() {
 		Handler: r.handleAgentStart, ContinueAfterRun: true})
 	r.register(Command{Keyword: keywordAgentStop, Help: helpAgentStop, Category: "internal",
 		Handler: r.handleAgentStop})
+	r.registerTaskCommands()
 	r.register(Command{Keyword: internalKeywordHelp, Help: helpHelp, Category: "internal", Handler: r.handleListCommands})
 }
 

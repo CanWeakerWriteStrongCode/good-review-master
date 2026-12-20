@@ -22,11 +22,10 @@ func syncTestWorkspace(t *testing.T) (*Manager, *Workspace) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_1906"},
-		MaxCacheMsg:       100,
-		MaxMsgRune:        500,
-		LLMSendCount:      10,
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		Database:     testutil.Database(t),
 	}
 	mgr, err := New(func() *config.Config { return cfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), testutil.NewFakeLLM(), nil, nil, context.Background())
@@ -124,7 +123,7 @@ func TestPrepareBatch批量补名并同步入库(t *testing.T) {
 	}
 }
 
-func TestPrepareBatch过滤重复与白名单外群(t *testing.T) {
+func TestPrepareBatch去重且全量接入(t *testing.T) {
 	_, ws := syncTestWorkspace(t)
 	event := syncEvent("m1", "u1", "你好")
 	synced := ws.PrepareBatch(context.Background(), []conversation.Inbound{
@@ -135,9 +134,49 @@ func TestPrepareBatch过滤重复与白名单外群(t *testing.T) {
 		t.Fatalf("同一批重复消息应只保留一条，实际 %d", len(synced))
 	}
 
+	// 全量接入：没有群白名单，任意新群的推送消息都要照常补名入库。
 	other := syncEvent("m2", "u1", "别的群")
 	other.GroupID = "g2"
-	if got := ws.PrepareBatch(context.Background(), []conversation.Inbound{{WorkspaceID: ws.ID, Event: other}}); len(got) != 0 {
-		t.Fatalf("白名单外的群应被过滤，实际 %+v", got)
+	if got := ws.PrepareBatch(context.Background(), []conversation.Inbound{{WorkspaceID: ws.ID, Event: other}}); len(got) != 1 {
+		t.Fatalf("新群消息应照常入库，实际 %+v", got)
+	}
+	msgs, err := ws.State.LoadRecent(10)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("两个群的消息都应落库，实际 %+v, %v", msgs, err)
+	}
+}
+
+// Test群文件消息段写入message_files sync 解析 file 消息段落 message_files（只记元数据）。
+func Test群文件消息段写入message_files(t *testing.T) {
+	_, ws := syncTestWorkspace(t)
+	seg := onebot.FileSegment("方案.md", "https://example.com/a")
+	seg.Data["size"] = float64(123)
+	seg.Data["file_id"] = "pf-1"
+	event := syncEvent("m1", "u1", "看看这个")
+	event.Message = append(event.Message, seg)
+	event.Sender = &onebot.Sender{UserID: "u1", Nickname: "张三"}
+
+	if got := ws.PrepareBatch(context.Background(), []conversation.Inbound{{WorkspaceID: ws.ID, Event: event}}); len(got) != 1 {
+		t.Fatalf("带文件的消息应照常入库，实际 %+v", got)
+	}
+	store := ws.State.Store()
+	files, err := store.ListMessageFiles(ws.ID, "g1", "", 10)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("ListMessageFiles = %+v, %v", files, err)
+	}
+	f := files[0]
+	if f.FileName != "方案.md" || f.SourceURL != "https://example.com/a" ||
+		f.Size != 123 || f.SenderID != "u1" || f.SenderName != "张三" ||
+		f.MessageID != "m1" || f.PlatformFileID != "pf-1" || f.TS != 100 {
+		t.Fatalf("群文件元数据不对：%+v", f)
+	}
+	if f.Status != state.FileStatusPending || f.LocalPath != "" {
+		t.Fatalf("入站后应为 pending 且未落盘：%+v", f)
+	}
+
+	// 同一消息重复入站：幂等，不新增行。
+	ws.PrepareBatch(context.Background(), []conversation.Inbound{{WorkspaceID: ws.ID, Event: event}})
+	if again, _ := store.ListMessageFiles(ws.ID, "g1", "", 10); len(again) != 1 {
+		t.Fatalf("重复入站不应新增群文件行：%+v", again)
 	}
 }

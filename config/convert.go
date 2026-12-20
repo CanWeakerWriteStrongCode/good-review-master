@@ -28,17 +28,11 @@ func assemble(sections *sections) *Config {
 	servers := resolveMCPServers(sections.MCP.AcceptedServers(), secret)
 
 	return &Config{
-		IMToken:            imToken,
-		IMAPIBase:          strings.TrimRight(strings.TrimSpace(sections.IM.APIBase), "/"),
-		IMAccounts:         convertIMAccounts(sections.IM.Accounts),
-		EchoSelfMessages:   sections.IM.EchoSelfMessages,
-		BotNickname:        "",
-		AllowGroups:        parseCommaList(sections.Bot.AllowGroups.String()),
-		WorkspaceAccounts:  convertWorkspaceAccounts([]string(sections.Bot.AllowWorkspaceAccounts)),
-		RecordOnlyAccounts: convertWorkspaceAccounts([]string(sections.Bot.RecordOnlyAccounts)),
-		CommandAdmins:      convertCommandAdmins(sections.Bot.CommandAdmins),
-		// SetDefaults 保证非 nil，这里直接解引用。
-		AgentDefaultEnabled: *sections.Bot.AgentDefaultEnabled,
+		IMToken:          imToken,
+		IMAPIBase:        strings.TrimRight(strings.TrimSpace(sections.IM.APIBase), "/"),
+		IMAccounts:       convertIMAccounts(sections.IM.Accounts),
+		EchoSelfMessages: sections.IM.EchoSelfMessages,
+		BotNickname:      "",
 
 		ProactiveEnabled:      sections.Bot.ProactiveEnabled,
 		ProactiveCooldown:     time.Duration(*sections.Bot.ProactiveCooldownSec) * time.Second,
@@ -58,6 +52,7 @@ func assemble(sections *sections) *Config {
 		WebPassword:           webPassword,
 		JWTSecret:             jwtSecret,
 		McpBuiltinToken:       builtinToken,
+		HarnessToken:          strings.TrimSpace(secret.HarnessToken),
 		CorsOrigins:           sections.Runtime.CorsOriginList(),
 		EnablePprof:           sections.Runtime.EnablePprof,
 		ShutdownDelay:         time.Duration(sections.Runtime.ShutdownDelaySec) * time.Second,
@@ -102,6 +97,9 @@ func assemble(sections *sections) *Config {
 		},
 		Pipeline: sections.Pipeline.convert(),
 		Assets:   sections.Assets.convert(),
+		Files:    sections.Files.convert(),
+		Harness:  sections.Harness.convert(),
+		Database: sections.Database.convert(secret.DatabasePassword),
 	}
 }
 
@@ -113,30 +111,6 @@ func convertIMAccounts(entries []imAccountSection) []IMAccount {
 			ID:      strings.TrimSpace(entry.ID),
 			APIBase: strings.TrimRight(strings.TrimSpace(entry.APIBase), "/"),
 		})
-	}
-	return out
-}
-
-// convertWorkspaceAccounts 去掉空项并保持声明顺序（面板/日志按它读）。
-func convertWorkspaceAccounts(entries []string) []string {
-	out := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry = strings.TrimSpace(entry); entry != "" {
-			out = append(out, entry)
-		}
-	}
-	return out
-}
-
-// convertCommandAdmins 复制一份群管理员名单，避免运行时与解析结构共享底层数组。
-// 去空与去重已在 Validate 做过，这里只做复制。
-func convertCommandAdmins(admins map[string][]string) map[string][]string {
-	if len(admins) == 0 {
-		return nil
-	}
-	out := make(map[string][]string, len(admins))
-	for groupID, users := range admins {
-		out[groupID] = append([]string(nil), users...)
 	}
 	return out
 }

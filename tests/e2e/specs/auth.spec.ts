@@ -45,7 +45,8 @@ test('status：无 token 401，有 token 返回机器人信息', async ({ reques
   const body = await res.json()
   expect(body.code).toBe(200)
   expect(typeof body.data.bot_nickname).toBe('string')
-  expect(body.data.allow_all_groups).toBe(false)
+  // 全量接入后不再有群白名单：所有群消息都会接收落库，是否回复由 group_settings 决定。
+  expect(body.data.allow_all_groups).toBe(true)
   // group_count 是库里有记录的群数，跟着群列表走；这里不写死数字，
   // 只验证两个接口算的是同一件事。
   const groupsRes = await request.get('/api/groups', { headers: { Authorization: `Bearer ${token}` } })

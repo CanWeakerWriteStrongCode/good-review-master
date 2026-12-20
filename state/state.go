@@ -1,11 +1,11 @@
-// Package state 是本程序的本地档案（SQLite）。
+// Package state 是本程序的档案库（PostgreSQL）。
 //
-// 所有工作空间共用同一个 state.db，靠每张表的 workspace_id 列隔离。
+// 所有工作空间共用同一个库，靠每张表的 workspace_id 列隔离。
 // 消息与身份信息同步写：一条消息处理完成（Ack）之前必须已经落库，
 // 不再保留“写队列满了就丢库写”的旧语义。读路径优先走 Ristretto 缓存，miss 再回源。
 //
-// 失败模式刻意是“降级”：打不开或写失败只记日志，调用方继续用内存缓存。
-// 档案丢了大不了没有历史，不能让一次磁盘满把回复也一起弄没。
+// 启动时连接失败直接返回错误，由调用方中止启动；运行期的读/写失败才降级：
+// 只记日志，调用方继续用内存缓存。档案丢了大不了没有历史，不能让一次数据库抖动把回复也一起弄没。
 //
 // 按表拆文件，一个文件一类数据：
 //
@@ -25,14 +25,17 @@ package state
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync/atomic"
 
+	"good-review-master/config"
 	"good-review-master/kv"
 	"good-review-master/logutil"
 
-	"github.com/glebarez/sqlite"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -44,12 +47,17 @@ const (
 
 	// kvBudget 是进程内缓存的近似内存预算。
 	kvBudget = 64 << 20
+
+	// maxOpenConns / maxIdleConns PostgreSQL 连接池大小。
+	// 写路径仍按业务键用 ON CONFLICT 幂等，多连接并发安全。
+	maxOpenConns = 8
+	maxIdleConns = 4
 )
 
-// Store 共享的 SQLite 档案。Scope 负责补上 workspace_id。
+// Store 共享的 PostgreSQL 档案库。Scope 负责补上 workspace_id。
 type Store struct {
 	db   *gorm.DB
-	path string
+	path string // 仅用于日志的库标识（host:port/dbname，不含密码）
 	kv   kv.KV
 
 	closed   atomic.Bool
@@ -72,43 +80,84 @@ func (s *Scope) Store() *Store {
 	return s.store
 }
 
-// Open 打开（必要时创建）指定路径的 state.db。
-func Open(path string) (*Store, error) {
-	if err := ensureFile(path); err != nil {
-		return nil, err
-	}
-
-	dsn := "file:" + filepath.ToSlash(path) +
-		"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+// Open 连接 PostgreSQL 并按当前 schema 建表（空库）。
+func Open(cfg config.DatabaseConf) (*Store, error) {
+	dsn := buildDSN(cfg)
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("打开 %s 失败：%w", path, err)
+		return nil, fmt.Errorf("连接 PostgreSQL 失败：%w", err)
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
-		return nil, fmt.Errorf("获取 %s 的连接失败：%w", path, err)
+		return nil, fmt.Errorf("获取 PostgreSQL 的连接失败：%w", err)
 	}
-	// 单进程单连接：WAL 下多写并发只会换来 database is locked，不会更快。
-	sqlDB.SetMaxOpenConns(1)
-	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetMaxOpenConns(maxOpenConns)
+	sqlDB.SetMaxIdleConns(maxIdleConns)
 	if err := sqlDB.Ping(); err != nil {
 		_ = sqlDB.Close()
-		return nil, fmt.Errorf("连接 %s 失败：%w", path, err)
+		return nil, fmt.Errorf("连接 PostgreSQL 失败：%w", err)
 	}
-	if err := migrate(db, path); err != nil {
+	where := databaseLabel(cfg)
+	if err := migrate(db, where); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
 
-	store := &Store{db: db, path: path, kv: kv.Noop{}}
+	store := &Store{db: db, path: where, kv: kv.Noop{}}
 	if cache, err := kv.NewRistretto(kvBudget); err != nil {
 		logutil.Warn("初始化 Ristretto 缓存失败，退化为每次回源", "err", err)
 	} else {
 		store.kv = cache
 	}
 	return store, nil
+}
+
+// buildDSN 拼 PostgreSQL 连接串。search_path 走启动参数，连接池里每个连接都生效。
+func buildDSN(cfg config.DatabaseConf) string {
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := cfg.Port
+	if port <= 0 {
+		port = 5432
+	}
+	sslMode := strings.TrimSpace(cfg.SSLMode)
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	u := &url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(strings.TrimSpace(cfg.User), cfg.Password),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
+		Path:   "/" + strings.TrimSpace(cfg.DBName),
+	}
+	q := u.Query()
+	q.Set("sslmode", sslMode)
+	if schema := strings.TrimSpace(cfg.Schema); schema != "" {
+		q.Set("search_path", schema)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// databaseLabel 日志里显示的库标识：host:port/dbname[.schema]，绝不包含密码。
+func databaseLabel(cfg config.DatabaseConf) string {
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := cfg.Port
+	if port <= 0 {
+		port = 5432
+	}
+	label := fmt.Sprintf("%s/%s", net.JoinHostPort(host, strconv.Itoa(port)), strings.TrimSpace(cfg.DBName))
+	if schema := strings.TrimSpace(cfg.Schema); schema != "" {
+		label += "." + schema
+	}
+	return label
 }
 
 // Scope 返回某个工作空间的视图。Store 为 nil 时返回 nil，调用方方法可安全空调用。
@@ -129,17 +178,17 @@ func (s *Store) KV() kv.KV {
 
 func (s *Store) noteFailure(action string, err error) {
 	if n := s.failures.Add(1); n%100 == 1 {
-		logutil.Error("state.db "+action+"失败，继续用内存缓存", "err", err, "path", s.path, "failures", n)
+		logutil.Error("数据库"+action+"失败，继续用内存缓存", "err", err, "db", s.path, "failures", n)
 	}
 }
 
-// Report 统计消息条数与库文件体积（含 WAL），超阈值时用 warn 提示人工清理。
+// Report 统计消息条数与库体积，超阈值时用 warn 提示人工清理。
 func (s *Store) Report() {
 	if s == nil {
 		return
 	}
 	rows, size := s.Stats()
-	logutil.Info("本地档案统计", "path", s.path, "messages", rows, "db_bytes", size)
+	logutil.Info("档案库统计", "db", s.path, "messages", rows, "db_bytes", size)
 
 	perWorkspace, err := s.countByWorkspace()
 	if err != nil {
@@ -150,9 +199,9 @@ func (s *Store) Report() {
 		}
 	}
 	if rows > warnRows || size > warnBytes {
-		logutil.Warn("state.db 数据偏多，确认是否需要清理",
-			"path", s.path, "messages", rows, "db_bytes", size,
-			"提示", "停服后删除 state.db（含 -wal/-shm）重建，或手工 DELETE + VACUUM")
+		logutil.Warn("档案库数据偏多，确认是否需要清理",
+			"db", s.path, "messages", rows, "db_bytes", size,
+			"提示", "确认无用的历史数据后按 workspace_id 手工 DELETE 或清理旧表")
 	}
 }
 
@@ -174,7 +223,7 @@ func (s *Store) countByWorkspace() (map[string]int64, error) {
 	return out, rows.Err()
 }
 
-// Stats 返回库里的消息总条数与库文件体积（含 -wal）。
+// Stats 返回库里的消息总条数与数据库占用字节数。
 func (s *Store) Stats() (rows int64, bytes int64) {
 	if s == nil {
 		return 0, 0
@@ -182,10 +231,8 @@ func (s *Store) Stats() (rows int64, bytes int64) {
 	if err := s.db.Raw(`SELECT COUNT(*) FROM messages`).Scan(&rows).Error; err != nil {
 		s.noteFailure("统计消息条数", err)
 	}
-	for _, suffix := range []string{"", "-wal"} {
-		if info, err := os.Stat(s.path + suffix); err == nil {
-			bytes += info.Size()
-		}
+	if err := s.db.Raw(`SELECT pg_database_size(current_database())`).Scan(&bytes).Error; err != nil {
+		s.noteFailure("统计数据库体积", err)
 	}
 	return rows, bytes
 }

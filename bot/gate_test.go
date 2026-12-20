@@ -57,20 +57,16 @@ func newGateTestEnv(t *testing.T, mutate func(*config.Config)) *gateTestEnv {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_1906"},
-		BotNickname:       "小助理",
-		// 直接构造的配置不走 SetDefaults：默认关着，#启动 才有东西可开。
-		AgentDefaultEnabled: false,
-		CommandAdmins:       map[string][]string{"g1": {"u1"}},
-		MaxCacheMsg:         100,
-		MaxMsgRune:          500,
-		LLMSendCount:        10,
-		LLMTimeout:          2 * time.Second,
+		BotNickname:  "小助理",
+		MaxCacheMsg:  100,
+		MaxMsgRune:   500,
+		LLMSendCount: 10,
+		LLMTimeout:   2 * time.Second,
 	}
 	if mutate != nil {
 		mutate(cfg)
 	}
+	cfg.Database = testutil.Database(t)
 	snapshot := func() *config.Config { return cfg }
 	fake := testutil.NewFakeLLM()
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
@@ -79,6 +75,14 @@ func newGateTestEnv(t *testing.T, mutate func(*config.Config)) *gateTestEnv {
 		t.Fatalf("workspace.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
+
+	// 群级配置在 state.db 的 group_settings：新群默认 0/0 只留档，
+	// 测试里按用例需要显式打开 chat_enabled 并配置管理指令管理员。
+	// mutate 非 nil 表示本用例要求普通聊天默认开启。
+	if store := mgr.StateStore(); store != nil {
+		_ = store.SetGroupAgentSwitch("qq_official_bot_1906", "g1", mutate != nil, false)
+		_ = store.SetGroupCommandAdmins("qq_official_bot_1906", "g1", []string{"u1"})
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -233,7 +237,7 @@ func Test人格名写在前面也能启动(t *testing.T) {
 // Test切换人格之后这句话也由新人格回 #切换人格 从终止型改成继续型：
 // 指令先发字符画，紧接着 agent 用刚换上的人格回这句话。
 func Test切换人格之后这句话也由新人格回(t *testing.T) {
-	e := newGateTestEnv(t, func(cfg *config.Config) { cfg.AgentDefaultEnabled = true })
+	e := newGateTestEnv(t, func(cfg *config.Config) {})
 
 	e.send(t, "m1", "#切换人格 锐评下")
 
@@ -276,7 +280,7 @@ func Test关着的群里切人格不回应但会说明(t *testing.T) {
 // Test关闭指令只回执不往下走 #关闭 是终止型指令：
 // 开关关上，这条消息不进打标签/生成，也不调模型——回执由指令自己发。
 func Test关闭指令只回执不往下走(t *testing.T) {
-	e := newGateTestEnv(t, func(cfg *config.Config) { cfg.AgentDefaultEnabled = true })
+	e := newGateTestEnv(t, func(cfg *config.Config) {})
 
 	e.send(t, "m1", "#关闭！")
 
@@ -304,15 +308,30 @@ func Test关闭指令只回执不往下走(t *testing.T) {
 	}
 }
 
-// Test会话关着时静默入库 开关关掉之后照常入库（历史不能丢），
-// 但一句都不回：群里已经让它闭嘴了，再回一句"我关着"正是该停的噪音。
+// Test会话关着时静默入库 未开启 chat_enabled 的群（默认 0/0）消息照常落库（历史不能丢），
+// 但不推给任何 Agent、一句都不回。
 func Test会话关着时静默入库(t *testing.T) {
 	e := newGateTestEnv(t, nil)
 
 	e.send(t, "m1", "你好")
 
-	e.waitCached(t, "m1")
+	ws := e.workspace(t)
+	deadline := time.Now().Add(3 * time.Second)
+	var stored []conversation.Message
+	for time.Now().Before(deadline) {
+		stored, _ = ws.State.LoadRecent(10)
+		if len(stored) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(stored) != 1 || stored[0].MessageID != "m1" {
+		t.Fatalf("未开启的群消息也应照常落库：%+v", stored)
+	}
 	time.Sleep(200 * time.Millisecond)
+	if msgs := ws.Cache.GetGroupCache(e.group, 100).GetAll(); len(msgs) != 0 {
+		t.Fatalf("未开启的群不应推给 Agent（进缓存）：%+v", msgs)
+	}
 	if calls := e.fake.Calls(); len(calls) != 0 {
 		t.Fatalf("会话关着时不应调用大模型，实际 %d 次", len(calls))
 	}

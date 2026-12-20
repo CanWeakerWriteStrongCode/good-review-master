@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -13,24 +12,14 @@ import (
 // 消费者仍然写 cfg.BotNickname，一行都不用改。
 // 这不只是图省事：mcpclient / router / web/server 的测试都直接构造这个结构体的字面量。
 type Config struct {
-	IMToken            string      // OneBot 12 接入共享 token（入站校验 + 出站 Bearer）
-	IMAPIBase          string      // 所有账号默认的出站根地址
-	IMAccounts         []IMAccount // 可选的按账号覆盖；api_base 为空表示沿用 IMAPIBase
-	EchoSelfMessages   bool        // 实现端会把机器人自己发的消息回传为事件时置 true：本地不再重复记录回复
-	BotNickname        string      // 运行时设置（get_self_info 结果），不来自配置文件
-	AllowGroups        []string    // 群白名单；含 "*" 表示全部群
-	WorkspaceAccounts  []string    // 允许自动开通的工作空间 ID；含 "*" 表示全部
-	RecordOnlyAccounts []string    // 只记录不回复的工作空间 ID；空表示全部都正常回复
-
-	// CommandAdmins 各群的管理员 user_id：只有名单里的人能执行 # 开头的管理指令。
-	// 键是群 ID（QQ 官方账号下是群 openid），值是允许的 user_id 列表。
-	// 空表示所有群都没有管理员：没人能执行管理指令（#帮助 与私聊除外）。
-	CommandAdmins map[string][]string
-
-	// AgentDefaultEnabled 会话没有显式 #启动 / #关闭 过时，打标签与 Agent 是否运行。
-	// 这是会话策略（不是性能参数），所以跟 command_admins 一起放在 bot 段。
-	// 默认 true：与改造前行为一致；配成 false 则新群默认静默，要 #启动 才回复。
-	AgentDefaultEnabled bool
+	IMToken          string      // OneBot 12 接入共享 token（入站校验 + 出站 Bearer）
+	IMAPIBase        string      // 所有账号默认的出站根地址
+	IMAccounts       []IMAccount // 可选的按账号覆盖；api_base 为空表示沿用 IMAPIBase
+	EchoSelfMessages bool        // 实现端会把机器人自己发的消息回传为事件时置 true：本地不再重复记录回复
+	BotNickname      string      // 运行时设置（get_self_info 结果），不来自配置文件
+	// PeerRobots 同一平台上其他机器人账号的 self openid（运行时派生，不来自配置文件）。
+	// 机器人之间的发言不作触发源：@ 命中或发送者是 peer 时直接跳过。
+	PeerRobots []string
 
 	// 主动插话（非 @ 时由大模型裁决）。全局一份，所有工作空间共用。
 	ProactiveEnabled      bool
@@ -51,6 +40,7 @@ type Config struct {
 	WebPassword           string        // Web 管理面板登录密码
 	JWTSecret             string        // JWT 签名密钥；未配置时回退为 WebPassword
 	McpBuiltinToken       string        // 内嵌 MCP 服务端鉴权 Bearer token（空=仅本机、不校验）
+	HarnessToken          string        // harness 插件回调 Go 内部接口的 Bearer token（secret.yaml 的 harness_token）
 	CorsOrigins           []string      // 允许跨域访问管理面板的来源白名单；空=仅同源
 	EnablePprof           bool          // 是否在已鉴权的 /api/debug/pprof/ 下开放 net/http/pprof
 	ShutdownDelay         time.Duration // 优雅关闭时「先置 not-ready、等一会儿、再停监听」的等待时长；0=不等待
@@ -60,6 +50,42 @@ type Config struct {
 	MCPConfig             MCPConf
 	Pipeline              PipelineConf
 	Assets                AssetsConf
+	Files                 FilesConf
+	Harness               HarnessConf
+	Database              DatabaseConf
+}
+
+// DatabaseConf PostgreSQL 连接信息（密码来自 secret.yaml / 环境变量）。
+type DatabaseConf struct {
+	Host     string
+	Port     int
+	DBName   string
+	User     string
+	Password string
+	SSLMode  string
+	Schema   string // 可选 search_path；空 = public
+}
+
+// HarnessConf 与 DeepSeek harness 对接的配置。
+type HarnessConf struct {
+	Enabled       bool   // 是否启用 harness 对接（固定端口 MCP 项目知识工具 + /internal 接口）
+	AutoStart     bool   // 启动主程序时自动安装插件并拉起 harness
+	Profile       string // 启动的 dsh profile 名（默认 web）
+	AgentPreset   string // 根会话/子代理使用的 agent preset（默认 minimal）
+	MCPListenAddr string // 内嵌 MCP 固定监听地址（如 127.0.0.1:19100）
+	PluginURL     string // harness 插件回环入口（如 http://127.0.0.1:19300）
+	SandboxMode   string // 注入 DSH_PERMISSION_MODE 的会话沙箱模式（默认 danger-full-access）
+}
+
+// FilesConf 群文件本地存储与后台下载参数。
+type FilesConf struct {
+	StorageRoot        string   // 文件存储根目录（相对路径按工作目录解析）；统一网盘目录，不按项目分目录
+	MaxSizeBytes       int64    // 单文件大小上限（字节）；超过不下载
+	AllowedTypes       []string // 允许下载的扩展名白名单（小写、不带点）；含 "*" 表示不限
+	DownloadTimeoutSec int      // 单文件下载超时（秒）
+	MaxAttempts        int      // 下载失败最多尝试次数（含首次）
+	Concurrency        int      // 同时下载的文件数
+	ScanIntervalSec    int      // 后台扫描间隔（秒）
 }
 
 // PipelineConf 三段流水线的批量、并发、容量与关停参数。
@@ -180,19 +206,4 @@ func (cfg *Config) Validate() error {
 			"（本程序没有免密模式）", cfg.WebPort)
 	}
 	return nil
-}
-
-// RecordOnlyAccountsStr 返回逗号分隔的只记录账号（用于启动日志）
-func (cfg *Config) RecordOnlyAccountsStr() string {
-	return strings.Join(cfg.RecordOnlyAccounts, ",")
-}
-
-// WorkspaceAccountsStr 返回逗号分隔的工作空间白名单（用于日志输出）
-func (cfg *Config) WorkspaceAccountsStr() string {
-	return strings.Join(cfg.WorkspaceAccounts, ",")
-}
-
-// AllowGroupsStr 返回逗号分隔的群号字符串（用于日志输出）
-func (cfg *Config) AllowGroupsStr() string {
-	return strings.Join(cfg.AllowGroups, ",")
 }

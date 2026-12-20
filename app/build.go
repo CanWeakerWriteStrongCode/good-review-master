@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"good-review-master/config"
+	harnessmgr "good-review-master/harness"
 	"good-review-master/internal/testutil"
 	"good-review-master/llm"
 	"good-review-master/logutil"
@@ -81,6 +83,37 @@ func New(opts Options) (*App, error) {
 	application.ctx = lifecycleCtx
 	application.stop = stop
 	application.FakeLLM = fakeLLM
+
+	// DeepSeek harness 自动启动：启动主程序时自动装插件、注入 API key/MCP/token 并拉起 dsh。
+	// 测试模式不拉起真实 harness，避免单元测试/Playwright 被外部进程拖累。
+	if loaded.Harness.Enabled && loaded.Harness.AutoStart && !opts.TestMode {
+		workDir, _ := os.Getwd()
+		exeDir := ""
+		if exe, err := os.Executable(); err == nil {
+			exeDir = filepath.Dir(exe)
+		}
+		if workDir == "" {
+			workDir = exeDir
+		}
+		application.harness = harnessmgr.New(harnessmgr.Options{
+			Enabled:         true,
+			AutoStart:       true,
+			Profile:         loaded.Harness.Profile,
+			WorkDir:         workDir,
+			ExeDir:          exeDir,
+			PluginURL:       loaded.Harness.PluginURL,
+			WebPort:         loaded.WebPort,
+			MCPListenAddr:   loaded.Harness.MCPListenAddr,
+			HarnessToken:    loaded.HarnessToken,
+			McpToken:        loaded.McpBuiltinToken,
+			APIKey:          loaded.LLMConfig.APIKey,
+			APIBase:         loaded.LLMConfig.APIBase,
+			ModelName:       loaded.LLMConfig.ModelName,
+			ReasoningEffort: loaded.LLMConfig.ReasoningEffort,
+			AgentPreset:     loaded.Harness.AgentPreset,
+			SandboxMode:     loaded.Harness.SandboxMode,
+		})
+	}
 
 	// 可观测性：注册表随依赖图一起建好了，追踪是全局状态（otel.SetTracerProvider），
 	// 带副作用且失败要降级，所以留在这一层。
@@ -168,11 +201,6 @@ func logStartup(application *App) {
 	for _, account := range cfg.IMAccounts {
 		logutil.Info("出站账号覆盖：" + account.ID + " → " + account.APIBase)
 	}
-	logutil.Info("允许响应群（全局）：" + cfg.AllowGroupsStr())
-	logutil.Info("允许自动开通的工作空间：" + cfg.WorkspaceAccountsStr())
-	if recordOnly := cfg.RecordOnlyAccountsStr(); recordOnly != "" {
-		logutil.Info("只记录不回复的工作空间：" + recordOnly)
-	}
 	logutil.Info("IM 事件入口：" + cfg.IMListenAddr + "/im/event/{account}")
 	if application.Workspaces != nil {
 		application.Workspaces.LogSummary()
@@ -225,6 +253,9 @@ func warnRestartOnlyChanges(previous, next *config.Config) {
 	}
 	if previous.IMAPIBase != next.IMAPIBase || !sameIMAccounts(previous.IMAccounts, next.IMAccounts) {
 		logutil.Warn("im.api_base 或 im.accounts 已变化，但需要重启才能生效（OneBot 客户端在启动时已按当时的地址构造）")
+	}
+	if previous.Harness != next.Harness {
+		logutil.Warn("harness 配置已变化，但需要重启才能生效（harness 子进程在启动时拉起与注入）")
 	}
 }
 

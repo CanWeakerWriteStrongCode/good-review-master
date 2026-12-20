@@ -167,10 +167,15 @@ func (b *Bot) commandConfig() pipeline.ConsumerConfig {
 	}
 }
 
-// allowNicknameFallback 昵称兜底只在昵称唯一归属一个工作空间时可信。
-// "@昵称" 算不算点名由 speech.IsAddressed 判断，这里只回答"能不能用昵称"。
-func (b *Bot) allowNicknameFallback(ws *workspace.Workspace, nickname string) bool {
+// allowNicknameFallback 昵称兜底只在可信时使用：
+//   - 同一个群里存在第二个机器人账号时直接禁用（只认标准 mention），
+//     否则「@好评大师2」可能被「好评大师」当成点名；
+//   - 其余情况要求昵称唯一归属一个工作空间（多账号重名时 @昵称 分不清是哪个号）。
+func (b *Bot) allowNicknameFallback(ws *workspace.Workspace, groupID, nickname string) bool {
 	if nickname == "" {
+		return false
+	}
+	if ws != nil && b.workspaces.GroupHasPeerBot(ws.ID, groupID) {
 		return false
 	}
 	return len(b.workspaces.List()) == 1 || b.workspaces.NicknameUnique(nickname)

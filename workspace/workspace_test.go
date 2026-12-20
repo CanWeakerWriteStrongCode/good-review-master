@@ -15,10 +15,23 @@ import (
 
 	"good-review-master/config"
 	"good-review-master/conversation"
+	"good-review-master/internal/testutil"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
 	"good-review-master/state"
 )
+
+// testConfig 给测试配置挂上隔离的 PostgreSQL 测试 schema（调用方未显式指定时）。
+func testConfig(t *testing.T, cfg *config.Config) *config.Config {
+	t.Helper()
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	if cfg.Database.DBName == "" {
+		cfg.Database = testutil.Database(t)
+	}
+	return cfg
+}
 
 // TestMain 把 cwd 切到临时目录：logutil 默认把日志写到 cwd/log，
 // 不隔离就会在仓库里留下 workspace/log/bot.log。
@@ -47,6 +60,7 @@ func TestMain(m *testing.M) {
 func testManager(t *testing.T, cfg *config.Config) *Manager {
 	t.Helper()
 	dir := t.TempDir()
+	cfg = testConfig(t, cfg)
 	system := filepath.Join(dir, "prompt_system.yaml")
 	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -60,8 +74,29 @@ func testManager(t *testing.T, cfg *config.Config) *Manager {
 	return manager
 }
 
-func allowedConfig(accounts ...string) *config.Config {
-	return &config.Config{AllowGroups: []string{"g1"}, WorkspaceAccounts: accounts}
+func allowedConfig(_ ...string) *config.Config {
+	return &config.Config{}
+}
+
+// Test数据库连不上时启动失败 锁住 fail-fast：数据库不可用时 New 必须返回错误，
+// 不再静默降级为纯内存继续跑。
+func Test数据库连不上时启动失败(t *testing.T) {
+	dir := t.TempDir()
+	system := filepath.Join(dir, "prompt_system.yaml")
+	if err := os.WriteFile(system, []byte("cmd: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Database: config.DatabaseConf{
+		Host: "127.0.0.1", Port: 1, User: "nobody", DBName: "nodb", SSLMode: "disable",
+	}}
+	m, err := New(func() *config.Config { return cfg }, system,
+		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
+	if err == nil {
+		if m != nil {
+			m.Close()
+		}
+		t.Fatal("数据库连不上时 New 应返回错误中止启动")
+	}
 }
 
 func TestWorkspaceID(t *testing.T) {
@@ -92,7 +127,7 @@ func TestWorkspaceID(t *testing.T) {
 	}
 }
 
-func TestResolveOrCreate按名单开通(t *testing.T) {
+func TestResolveOrCreate全量自动开通(t *testing.T) {
 	m := testManager(t, allowedConfig("qq_official_bot_1906xxxx"))
 
 	ws, err := m.ResolveOrCreate("qq", AccountKindOfficialBot, "1906xxxx")
@@ -112,9 +147,13 @@ func TestResolveOrCreate按名单开通(t *testing.T) {
 		t.Fatalf("同一账号应复用同一个工作空间")
 	}
 
-	denied, err := m.ResolveOrCreate("qq", AccountKindOfficialBot, "9999")
-	if err != nil || denied != nil {
-		t.Fatalf("不在名单里的账号应返回 nil（不接管），得到 %v, %v", denied, err)
+	// 全量接入：不在任何名单里的新账号也会自动登记工作空间（不再有账号白名单）。
+	opened, err := m.ResolveOrCreate("qq", AccountKindOfficialBot, "9999")
+	if err != nil || opened == nil {
+		t.Fatalf("新账号应自动开通，得到 %v, %v", opened, err)
+	}
+	if opened.ID != "qq_official_bot_9999" {
+		t.Fatalf("自动开通的工作空间 ID = %q", opened.ID)
 	}
 }
 
@@ -164,7 +203,9 @@ func Test档案里的工作空间无需名单(t *testing.T) {
 	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	dbCfg := testutil.Database(t)
 	newManager := func(cfg *config.Config) *Manager {
+		cfg.Database = dbCfg
 		m, err := New(func() *config.Config { return cfg }, system,
 			filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 		if err != nil {
@@ -193,7 +234,8 @@ func Test启动恢复时跳过不完整档案(t *testing.T) {
 	if err := os.WriteFile(system, []byte("cmd: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	first, err := New(func() *config.Config { return &config.Config{} }, system,
+	firstCfg := testConfig(t, &config.Config{})
+	first, err := New(func() *config.Config { return firstCfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -207,7 +249,7 @@ func Test启动恢复时跳过不完整档案(t *testing.T) {
 	}
 	first.Close()
 
-	m, err := New(func() *config.Config { return &config.Config{} }, system,
+	m, err := New(func() *config.Config { return firstCfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
 		t.Fatalf("不完整档案不该让启动失败：%v", err)
@@ -309,10 +351,10 @@ func Test多账号共用一个档案库(t *testing.T) {
 	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	dbCfg := testutil.Database(t)
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a", "qq_official_bot_b"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
+		Database:    dbCfg,
 	}
 
 	m, err := New(func() *config.Config { return cfg }, system,
@@ -329,9 +371,6 @@ func Test多账号共用一个档案库(t *testing.T) {
 		t.Fatalf("ResolveOrCreate(b) = %v, %v", wsB, err)
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "state.db")); err != nil {
-		t.Fatalf("档案库应位于工作目录：%v", err)
-	}
 	if _, err := os.Stat(filepath.Join(dir, "workspaces")); !os.IsNotExist(err) {
 		t.Fatalf("不应再创建工作空间目录：%v", err)
 	}
@@ -341,7 +380,7 @@ func Test多账号共用一个档案库(t *testing.T) {
 	m.Close()
 
 	// 名单为空：只可能从档案恢复，不能再靠"目录存在"兜底。
-	cfg = &config.Config{AllowGroups: []string{"g1"}, MaxCacheMsg: 10}
+	cfg = &config.Config{MaxCacheMsg: 10, Database: dbCfg}
 	m2, err := New(func() *config.Config { return cfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
@@ -370,10 +409,9 @@ func Test群档案与成员随消息入库(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	newManager := func() *Manager {
 		m, err := New(func() *config.Config { return cfg }, system,
 			filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
@@ -423,7 +461,8 @@ func TestWorkspace入站时核对昵称改名(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := state.Open(filepath.Join(dir, state.FileName))
+	dbCfg := testutil.Database(t)
+	store, err := state.Open(dbCfg)
 	if err != nil {
 		t.Fatalf("打开 state.db：%v", err)
 	}
@@ -464,7 +503,8 @@ func TestWorkspace入站时核对昵称改名(t *testing.T) {
 	defer server.Close()
 
 	obClient := onebot.NewClient(server.URL, nil, "").For("qq_official_bot_100")
-	m, err := New(func() *config.Config { return &config.Config{} }, system,
+	mCfg := &config.Config{Database: dbCfg}
+	m, err := New(func() *config.Config { return mCfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, obClient, nil, context.Background())
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -530,7 +570,8 @@ func TestWorkspace成员名先写members再镜像meta(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := state.Open(filepath.Join(dir, state.FileName))
+	dbCfg := testutil.Database(t)
+	store, err := state.Open(dbCfg)
 	if err != nil {
 		t.Fatalf("打开 state.db：%v", err)
 	}
@@ -563,7 +604,8 @@ func TestWorkspace成员名先写members再镜像meta(t *testing.T) {
 	defer server.Close()
 
 	obClient := onebot.NewClient(server.URL, nil, "").For("qq_official_bot_100")
-	m, err := New(func() *config.Config { return &config.Config{} }, system,
+	mCfg := &config.Config{Database: dbCfg}
+	m, err := New(func() *config.Config { return mCfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, obClient, nil, context.Background())
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -617,10 +659,9 @@ func TestLearnMemberName消息自带名字(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	newManager := func() *Manager {
 		m, err := New(func() *config.Config { return cfg }, system,
 			filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
@@ -666,10 +707,9 @@ func TestResolveNames内存优先查库兜底(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	m, err := New(func() *config.Config { return cfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
@@ -716,10 +756,9 @@ func Test重启恢复历史消息昵称(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	newManager := func() *Manager {
 		m, err := New(func() *config.Config { return cfg }, system,
 			filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
@@ -763,10 +802,9 @@ func Test历史消息里的占位在学到名字后回填(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	m, err := New(func() *config.Config { return cfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
@@ -883,10 +921,9 @@ func TestLearnIdentity回填机器人消息(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	m, err := New(func() *config.Config { return cfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
@@ -934,10 +971,9 @@ func TestResetAll忘记已学到的身份(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{
-		AllowGroups:       []string{"g1"},
-		WorkspaceAccounts: []string{"qq_official_bot_a"},
-		MaxCacheMsg:       10,
+		MaxCacheMsg: 10,
 	}
+	cfg = testConfig(t, cfg)
 	m, err := New(func() *config.Config { return cfg }, system,
 		filepath.Join(dir, "prompt_custom.yaml"), nil, nil, nil, context.Background())
 	if err != nil {
@@ -965,5 +1001,41 @@ func TestResetAll忘记已学到的身份(t *testing.T) {
 	waitSenderID(t, ws, "g1", "bot-9", "openid-self")
 	if got, _ := ws.State.LoadSelfUserID(); got != "openid-self" {
 		t.Fatalf("重置后重新学到的身份应再次落库，实际 %q", got)
+	}
+}
+
+// Test机器人与同群第二机器人守卫 peer 集合按同平台其他账号的 self openid 组成；
+// 同平台同一 group_id 出现第二个机器人时 GroupHasPeerBot 为真（禁用昵称兜底）。
+func Test机器人与同群第二机器人守卫(t *testing.T) {
+	m := testManager(t, allowedConfig())
+	wsA, err := m.ResolveOrCreate("qq", AccountKindOfficialBot, "a")
+	if err != nil || wsA == nil {
+		t.Fatalf("ResolveOrCreate(a): %v, %v", wsA, err)
+	}
+	wsB, err := m.ResolveOrCreate("qq", AccountKindOfficialBot, "b")
+	if err != nil || wsB == nil {
+		t.Fatalf("ResolveOrCreate(b): %v, %v", wsB, err)
+	}
+	wsA.LearnIdentity("bot-a-openid")
+	wsB.LearnIdentity("bot-b-openid")
+
+	peers := wsA.Snapshot()().PeerRobots
+	if len(peers) != 1 || peers[0] != "bot-b-openid" {
+		t.Fatalf("账号 A 的 peer 集合 = %v，期望只有账号 B 的 openid", peers)
+	}
+	if peersB := wsB.Snapshot()().PeerRobots; len(peersB) != 1 || peersB[0] != "bot-a-openid" {
+		t.Fatalf("账号 B 的 peer 集合 = %v", peersB)
+	}
+
+	wsA.EnsureGroup("g1")
+	if m.GroupHasPeerBot(wsA.ID, "g1") {
+		t.Fatal("只有账号 A 见过 g1 时不应判为同群第二机器人")
+	}
+	wsB.EnsureGroup("g1")
+	if !m.GroupHasPeerBot(wsA.ID, "g1") || !m.GroupHasPeerBot(wsB.ID, "g1") {
+		t.Fatal("两个账号都见过 g1 时应禁用昵称兜底")
+	}
+	if m.GroupHasPeerBot(wsA.ID, "g2") {
+		t.Fatal("没有 peer 的群不应误判")
 	}
 }

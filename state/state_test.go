@@ -2,12 +2,13 @@ package state
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"good-review-master/config"
 	"good-review-master/conversation"
+	"good-review-master/internal/testutil"
 	"good-review-master/logutil"
 )
 
@@ -37,7 +38,7 @@ func TestMain(m *testing.M) {
 
 func openTemp(t *testing.T) (*Store, *Scope) {
 	t.Helper()
-	st, err := Open(filepath.Join(t.TempDir(), FileName))
+	st, err := Open(testutil.Database(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -52,8 +53,8 @@ func waitQueue(t *testing.T, st *Store) {
 }
 
 func Test消息持久化与按群截断(t *testing.T) {
-	dir := t.TempDir()
-	st, err := Open(filepath.Join(dir, FileName))
+	cfg := testutil.Database(t)
+	st, err := Open(cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -82,7 +83,7 @@ func Test消息持久化与按群截断(t *testing.T) {
 	}
 	_ = st.Close()
 
-	st, err = Open(filepath.Join(dir, FileName))
+	st, err = Open(cfg)
 	if err != nil {
 		t.Fatalf("重新打开: %v", err)
 	}
@@ -141,8 +142,8 @@ func Test工作空间隔离(t *testing.T) {
 }
 
 func Test锚点成员人格与元信息(t *testing.T) {
-	dir := t.TempDir()
-	st, err := Open(filepath.Join(dir, FileName))
+	cfg := testutil.Database(t)
+	st, err := Open(cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -159,7 +160,7 @@ func Test锚点成员人格与元信息(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	st, err = Open(filepath.Join(dir, FileName))
+	st, err = Open(cfg)
 	if err != nil {
 		t.Fatalf("重新打开: %v", err)
 	}
@@ -207,16 +208,18 @@ func Test关闭后不panic(t *testing.T) {
 	// 关闭后再写：必须静默丢弃，不能往已关闭的 channel 发送而 panic
 	scope.SaveMessage(conversation.Message{MessageID: "1", GroupID: "g"})
 	scope.SaveAnchor("g", conversation.LLMAnchor{Start: "1"})
-	if filepath.Base(st.path) != FileName {
-		t.Fatalf("path = %s", st.path)
+	if st.path == "" {
+		t.Fatalf("path 不应为空")
 	}
 }
 
-func TestOpen路径是目录时返回错误(t *testing.T) {
-	// 这种情况下 sqlite 无法打开；调用方据此降级为纯内存。
-	dir := t.TempDir()
-	if _, err := Open(dir); err == nil {
-		t.Fatal("路径是目录时应返回错误")
+func TestOpen连接失败时返回错误(t *testing.T) {
+	// 启动阶段连不上必须返回错误，由调用方中止启动（不再降级为纯内存）。
+	_, err := Open(config.DatabaseConf{
+		Host: "127.0.0.1", Port: 1, User: "nobody", DBName: "nodb", SSLMode: "disable",
+	})
+	if err == nil {
+		t.Fatal("连接失败时应返回错误")
 	}
 }
 
@@ -534,22 +537,28 @@ func TestLookupMemberShortIDs短ID(t *testing.T) {
 	}
 }
 
-// assertAutoincrementID 断言表里有 id INTEGER PRIMARY KEY AUTOINCREMENT。
+// assertAutoincrementID 断言表里有 id BIGSERIAL 主键（主键 + nextval 默认值）。
 func assertAutoincrementID(t *testing.T, st *Store, table string) {
 	t.Helper()
-	var pk int
-	if err := st.db.Raw(`SELECT pk FROM pragma_table_info(?) WHERE name = 'id'`, table).Scan(&pk).Error; err != nil {
-		t.Fatalf("读 %s 表结构失败：%v", table, err)
+	var pkCount int64
+	if err := st.db.Raw(`SELECT COUNT(*)
+		FROM information_schema.table_constraints tc
+		JOIN information_schema.key_column_usage kcu
+		  ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+		WHERE tc.table_schema = current_schema() AND tc.table_name = ?
+		  AND tc.constraint_type = 'PRIMARY KEY' AND kcu.column_name = 'id'`, table).Scan(&pkCount).Error; err != nil {
+		t.Fatalf("读 %s 主键信息失败：%v", table, err)
 	}
-	if pk == 0 {
+	if pkCount == 0 {
 		t.Fatalf("%s 没有 id 主键", table)
 	}
-	var ddl string
-	if err := st.db.Raw(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&ddl).Error; err != nil {
-		t.Fatalf("读 %s 建表语句失败：%v", table, err)
+	var columnDefault string
+	if err := st.db.Raw(`SELECT COALESCE(column_default, '') FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'id'`, table).Scan(&columnDefault).Error; err != nil {
+		t.Fatalf("读 %s id 默认值失败：%v", table, err)
 	}
-	if !strings.Contains(ddl, "AUTOINCREMENT") {
-		t.Fatalf("%s 的 id 不是自增：%s", table, ddl)
+	if !strings.HasPrefix(columnDefault, "nextval(") {
+		t.Fatalf("%s 的 id 不是自增：default=%q", table, columnDefault)
 	}
 }
 

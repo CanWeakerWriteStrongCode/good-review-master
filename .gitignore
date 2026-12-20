@@ -49,3 +49,9 @@ state.db-shm
 
 # AstrBot 运行时数据（误提交过，Good-Review 不读取）
 /data/
+
+# 本地 AI 工作记忆与日志（不进版本库）
+/.workbuddy/
+/.workbuddy-ai/
+# 根目录临时编译产物（如 migrate-sqlite-to-pg.exe）
+/*.exe

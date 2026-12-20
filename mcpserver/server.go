@@ -28,9 +28,10 @@ const toolDescriptionText = "查看图片内容。传入 url 调用本工具。�
 // 【未来外开放口】对外暴露需参数化监听地址/固定端口 + view_image 下载域名白名单（防 SSRF） + 建议反代 TLS；
 // 当前定位为 loopback 自用，start 固定绑 127.0.0.1:0。
 type Server struct {
-	fetcher Fetcher
-	token   string
-	handler http.Handler
+	fetcher   Fetcher
+	token     string
+	knowledge Knowledge
+	handler   http.Handler
 
 	mu       sync.Mutex
 	httpSrv  *http.Server
@@ -39,17 +40,23 @@ type Server struct {
 
 // New 构造内嵌 MCP 服务端。fetcher 传 nil 时用默认下载器。
 func New(fetcher Fetcher, token string) *Server {
+	return NewWithKnowledge(fetcher, token, nil)
+}
+
+// NewWithKnowledge 构造内嵌 MCP 服务端并挂上项目知识工具（与 view_image 同端点）。
+func NewWithKnowledge(fetcher Fetcher, token string, knowledge Knowledge) *Server {
 	if fetcher == nil {
 		fetcher = DefaultFetcher()
 	}
-	s := &Server{fetcher: fetcher, token: token}
+	s := &Server{fetcher: fetcher, token: token, knowledge: knowledge}
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "builtin", Version: "0.1.0"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "good-review", Version: "0.1.0"}, nil)
 	server.AddTool(&mcp.Tool{
 		Name:        ToolName,
 		Description: toolDescriptionText,
 		InputSchema: json.RawMessage(toolSchema),
 	}, s.handleViewImage)
+	s.registerKnowledgeTools(server)
 
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 	s.handler = streamable
@@ -63,7 +70,16 @@ func (s *Server) Handler() http.Handler {
 
 // Start 在 127.0.0.1 的随机端口启动 HTTP 服务，返回实际地址（http://127.0.0.1:port/mcp）。
 func (s *Server) Start() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	return s.StartAt("")
+}
+
+// StartAt 在指定监听地址启动（空则 127.0.0.1:0 随机端口）；
+// harness 通过固定地址连内嵌 MCP 读项目知识，所以对接时传 harness.mcp_listen_addr。
+func (s *Server) StartAt(addr string) (string, error) {
+	if strings.TrimSpace(addr) == "" {
+		addr = "127.0.0.1:0"
+	}
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return "", err
 	}
@@ -78,6 +94,14 @@ func (s *Server) Start() (string, error) {
 		}
 	}()
 	return s.baseAddr + "/mcp", nil
+}
+
+// SetKnowledge 在启动后注入项目知识后端（app 在拿到 workspaces 的 state store 后调用）。
+// 工具始终注册，未注入时调用会返回"项目知识服务未启用"。
+func (s *Server) SetKnowledge(k Knowledge) {
+	s.mu.Lock()
+	s.knowledge = k
+	s.mu.Unlock()
 }
 
 // Addr 返回启动后的 /mcp 地址（未启动返回空）。
@@ -103,6 +127,12 @@ func (s *Server) Close() error {
 
 // handleViewImage 执行 view_image：下载 url → 返回 ImageContent。
 // 失败时返回文本错误给模型看（模型可换图或放弃），不向上抛。
+func (s *Server) getKnowledge() Knowledge {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.knowledge
+}
+
 func (s *Server) handleViewImage(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args struct {
 		URL string `json:"url"`

@@ -1,0 +1,768 @@
+package server
+
+// super_agent.go：管理端「项目」「机器人与群」页的后端接口。
+//
+// 数据来源全部是 state.db：
+//   - projects / project_groups：项目 CRUD、归档、知识来源（knowledge）、
+//     云文档发布配置（publish）、群映射与派活管理员（dispatch_admins）；
+//   - group_settings：每个「机器人 × 群」的 chat_enabled / task_enabled /
+//     command_admins / harness_session_id（#启动 / #关闭 写同一个字段）；
+//   - workspace_settings：每个机器人账号的 record_only。
+//
+// 约定沿用面板其它接口：业务失败走 fail(c, code, args)，由 ErrorHandler 统一翻译。
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+
+	"good-review-master/logutil"
+	"good-review-master/state"
+
+	"github.com/gin-gonic/gin"
+)
+
+var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// ProjectView 面板上的项目。
+type ProjectView struct {
+	ProjectID   string                       `json:"project_id"`
+	Name        string                       `json:"name"`
+	Description string                       `json:"description"`
+	Status      string                       `json:"status"`
+	Knowledge   state.ProjectKnowledgeConfig `json:"knowledge"`
+	Publish     state.ProjectPublishConfig   `json:"publish"`
+	CreatedAt   int64                        `json:"created_at"`
+	UpdatedAt   int64                        `json:"updated_at"`
+}
+
+// ProjectGroupView 项目下的群映射与派活管理员。
+type ProjectGroupView struct {
+	ProjectID      string   `json:"project_id"`
+	WorkspaceID    string   `json:"workspace_id"`
+	GroupID        string   `json:"group_id"`
+	DispatchAdmins []string `json:"dispatch_admins"`
+	CreatedAt      int64    `json:"created_at"`
+	UpdatedAt      int64    `json:"updated_at"`
+}
+
+// GroupSettingView 「机器人与群」页的一行：群级开关、管理员、根会话与项目归属。
+type GroupSettingView struct {
+	WorkspaceID      string   `json:"workspace_id"`
+	GroupID          string   `json:"group_id"`
+	GroupName        string   `json:"group_name"`
+	ChatEnabled      bool     `json:"chat_enabled"`
+	TaskEnabled      bool     `json:"task_enabled"`
+	CommandAdmins    []string `json:"command_admins"`
+	HarnessSessionID string   `json:"harness_session_id"`
+	ProjectID        string   `json:"project_id"`
+	DispatchAdmins   []string `json:"dispatch_admins"`
+}
+
+// WorkspaceSettingView 账号级配置（record_only）。
+type WorkspaceSettingView struct {
+	WorkspaceID string `json:"workspace_id"`
+	Name        string `json:"name"`
+	RecordOnly  bool   `json:"record_only"`
+}
+
+type projectRequest struct {
+	ProjectID   *string         `json:"project_id"`
+	Name        *string         `json:"name"`
+	Description *string         `json:"description"`
+	Knowledge   json.RawMessage `json:"knowledge"`
+	Publish     json.RawMessage `json:"publish"`
+}
+
+func viewProject(p state.Project) ProjectView {
+	return ProjectView{
+		ProjectID:   p.ProjectID,
+		Name:        p.Name,
+		Description: p.Description,
+		Status:      p.Status,
+		Knowledge:   p.KnowledgeConfig(),
+		Publish:     p.PublishConfig(),
+		CreatedAt:   p.CreatedAt,
+		UpdatedAt:   p.UpdatedAt,
+	}
+}
+
+func viewProjectGroup(g state.ProjectGroup) ProjectGroupView {
+	return ProjectGroupView{
+		ProjectID:      g.ProjectID,
+		WorkspaceID:    g.WorkspaceID,
+		GroupID:        g.GroupID,
+		DispatchAdmins: nonNilStrings(g.DispatchAdminsList()),
+		CreatedAt:      g.CreatedAt,
+		UpdatedAt:      g.UpdatedAt,
+	}
+}
+
+func nonNilStrings(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return items
+}
+
+// normalizeList 去空白、去空项、去重；返回值恒非 nil（显式清空名单用空切片表达）。
+func normalizeList(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if _, dup := seen[item]; dup {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
+func newProjectID() string {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return "proj_" + hex.EncodeToString([]byte("fallback"))[:8]
+	}
+	return "proj_" + hex.EncodeToString(buf)
+}
+
+// canonicalJSONObject 解析请求里的 JSON 字段：既接受对象也接受内含 JSON 的字符串。
+// present=false 表示请求没有携带这个字段（update 时保留原值）。
+func canonicalJSONObject(raw json.RawMessage) (string, bool, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", false, nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var inner string
+		if err := json.Unmarshal(raw, &inner); err != nil {
+			return "", false, fmt.Errorf("不是合法的 JSON")
+		}
+		trimmed = strings.TrimSpace(inner)
+		if trimmed == "" {
+			return "", false, nil
+		}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return "", false, fmt.Errorf("必须是 JSON 对象")
+	}
+	compact, err := json.Marshal(obj)
+	if err != nil {
+		return "", false, err
+	}
+	return string(compact), true, nil
+}
+
+func normalizeKnowledge(raw string) (string, error) {
+	cfg := state.ProjectKnowledgeConfig{}
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return "", fmt.Errorf("knowledge 必须是 JSON 对象")
+		}
+	}
+	cfg.Type = strings.TrimSpace(cfg.Type)
+	cfg.Path = strings.TrimSpace(cfg.Path)
+	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
+	cfg.CredentialRef = strings.TrimSpace(cfg.CredentialRef)
+	switch cfg.Type {
+	case "":
+		if cfg.Path != "" || cfg.BaseURL != "" || cfg.CredentialRef != "" {
+			return "", fmt.Errorf("knowledge.type 为空时不能配置 path / base_url / credential_ref")
+		}
+	case "local_docs":
+		if cfg.Path == "" {
+			return "", fmt.Errorf("local_docs 需要配置 path（本地 docs 目录）")
+		}
+		if cfg.BaseURL != "" || cfg.CredentialRef != "" {
+			return "", fmt.Errorf("local_docs 不需要 base_url / credential_ref")
+		}
+	case "rag":
+		if cfg.BaseURL == "" {
+			return "", fmt.Errorf("rag 需要配置 base_url")
+		}
+		if !strings.HasPrefix(cfg.BaseURL, "http://") && !strings.HasPrefix(cfg.BaseURL, "https://") {
+			return "", fmt.Errorf("rag.base_url 必须以 http:// 或 https:// 开头")
+		}
+		if cfg.Path != "" {
+			return "", fmt.Errorf("rag 不需要 path")
+		}
+	default:
+		return "", fmt.Errorf("不支持的 knowledge.type：%s（可选 local_docs / rag）", cfg.Type)
+	}
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(payload), nil
+}
+
+func normalizePublish(raw string) (string, error) {
+	cfg := state.ProjectPublishConfig{}
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return "", fmt.Errorf("publish 必须是 JSON 对象")
+		}
+	}
+	cfg.Provider = strings.TrimSpace(cfg.Provider)
+	cfg.FolderToken = strings.TrimSpace(cfg.FolderToken)
+	cfg.PermissionScope = strings.TrimSpace(cfg.PermissionScope)
+	if cfg.Provider == "" && cfg.FolderToken == "" && cfg.PermissionScope == "" {
+		return "{}", nil
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = "feishu_docs"
+	}
+	switch cfg.Provider {
+	case "feishu_docs", "tencent_docs":
+	default:
+		return "", fmt.Errorf("不支持的 publish.provider：%s（v1 默认 feishu_docs）", cfg.Provider)
+	}
+	if cfg.PermissionScope == "" {
+		cfg.PermissionScope = "tenant_readable"
+	}
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(payload), nil
+}
+
+// mergeProjectRequest 把请求字段合到项目上并校验；返回不合法的原因（空串 = 合法）。
+func mergeProjectRequest(out state.Project, req projectRequest) (state.Project, string) {
+	if req.Name != nil {
+		out.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Description != nil {
+		out.Description = strings.TrimSpace(*req.Description)
+	}
+	if req.Knowledge != nil {
+		raw, present, err := canonicalJSONObject(req.Knowledge)
+		if err != nil {
+			return out, "knowledge " + err.Error()
+		}
+		if present {
+			normalized, err := normalizeKnowledge(raw)
+			if err != nil {
+				return out, err.Error()
+			}
+			out.Knowledge = normalized
+		}
+	}
+	if out.Knowledge == "" {
+		out.Knowledge = "{}"
+	}
+	if req.Publish != nil {
+		raw, present, err := canonicalJSONObject(req.Publish)
+		if err != nil {
+			return out, "publish " + err.Error()
+		}
+		if present {
+			normalized, err := normalizePublish(raw)
+			if err != nil {
+				return out, err.Error()
+			}
+			out.Publish = normalized
+		}
+	}
+	if out.Publish == "" {
+		out.Publish = "{}"
+	}
+	if out.Name == "" {
+		return out, "项目名不能为空"
+	}
+	return out, ""
+}
+
+// handleAPIProjects 列出项目；?include_archived=1 时连归档的一起返回。
+func (s *Server) handleAPIProjects() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		includeArchived := c.Query("include_archived") == "1"
+		projects, err := store.ListProjects(includeArchived)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		views := make([]ProjectView, 0, len(projects))
+		for _, p := range projects {
+			views = append(views, viewProject(p))
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"projects": views}})
+	}
+}
+
+// handleAPICreateProject 新建项目；project_id 缺省自动生成，已存在则更新。
+func (s *Server) handleAPICreateProject() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		var req projectRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, CodeBadJSON, nil)
+			return
+		}
+		projectID := ""
+		if req.ProjectID != nil {
+			projectID = strings.TrimSpace(*req.ProjectID)
+		}
+		if projectID == "" {
+			projectID = newProjectID()
+			for {
+				if _, exists, _ := store.GetProject(projectID); !exists {
+					break
+				}
+				projectID = newProjectID()
+			}
+		}
+		if !projectIDPattern.MatchString(projectID) {
+			fail(c, CodeProjectInvalid, map[string]any{
+				"Reason": "project_id 只能包含字母、数字、下划线和短横线（最多 64 字符）",
+			})
+			return
+		}
+		existing, ok, err := store.GetProject(projectID)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		p := state.Project{ProjectID: projectID, Status: state.ProjectStatusActive}
+		if ok {
+			p = existing
+		}
+		p, reason := mergeProjectRequest(p, req)
+		if reason != "" {
+			fail(c, CodeProjectInvalid, map[string]any{"Reason": reason})
+			return
+		}
+		saved, err := store.SaveProject(p)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"project": viewProject(saved)}})
+	}
+}
+
+// handleAPIProject 返回项目详情与群映射列表。
+func (s *Server) handleAPIProject() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		project, ok, err := store.GetProject(c.Param("pid"))
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		if !ok {
+			fail(c, CodeProjectNotFound, nil)
+			return
+		}
+		rows, err := store.ListProjectGroups(project.ProjectID)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		groups := make([]ProjectGroupView, 0, len(rows))
+		for _, row := range rows {
+			groups = append(groups, viewProjectGroup(row))
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{
+			"project": viewProject(project),
+			"groups":  groups,
+		}})
+	}
+}
+
+// handleAPIUpdateProject 部分更新项目（name / description / knowledge / publish）。
+func (s *Server) handleAPIUpdateProject() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		project, ok, err := store.GetProject(c.Param("pid"))
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		if !ok {
+			fail(c, CodeProjectNotFound, nil)
+			return
+		}
+		var req projectRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, CodeBadJSON, nil)
+			return
+		}
+		project, reason := mergeProjectRequest(project, req)
+		if reason != "" {
+			fail(c, CodeProjectInvalid, map[string]any{"Reason": reason})
+			return
+		}
+		saved, err := store.SaveProject(project)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"project": viewProject(saved)}})
+	}
+}
+
+// handleAPIArchiveProject 归档项目（归档后其群映射不再算活跃）。
+func (s *Server) handleAPIArchiveProject() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		pid := c.Param("pid")
+		if err := store.ArchiveProject(pid); err != nil {
+			if errors.Is(err, state.ErrProjectNotFound) {
+				fail(c, CodeProjectNotFound, nil)
+				return
+			}
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		project, _, err := store.GetProject(pid)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"project": viewProject(project)}})
+	}
+}
+
+// handleAPIDeleteProject 删除项目及其群映射。
+func (s *Server) handleAPIDeleteProject() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		pid := c.Param("pid")
+		if _, ok, err := store.GetProject(pid); err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		} else if !ok {
+			fail(c, CodeProjectNotFound, nil)
+			return
+		}
+		if err := store.DeleteProject(pid); err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"ok": true}})
+	}
+}
+
+// handleAPIMapGroup 把 (workspace_id, group_id) 映射到项目并设置派活管理员。
+// dispatch_admins 不传（null/缺失）时保留旧名单；传 [] 表示清空。
+func (s *Server) handleAPIMapGroup() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		var body struct {
+			WorkspaceID    string    `json:"workspace_id"`
+			GroupID        string    `json:"group_id"`
+			DispatchAdmins *[]string `json:"dispatch_admins"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			fail(c, CodeBadJSON, nil)
+			return
+		}
+		wid := strings.TrimSpace(body.WorkspaceID)
+		gid := strings.TrimSpace(body.GroupID)
+		if wid == "" || gid == "" {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "workspace_id 与 group_id 不能为空"})
+			return
+		}
+		var admins []string
+		if body.DispatchAdmins != nil {
+			admins = normalizeList(*body.DispatchAdmins)
+		}
+		row, err := store.MapGroup(c.Param("pid"), wid, gid, admins)
+		if err != nil {
+			switch {
+			case errors.Is(err, state.ErrProjectNotFound):
+				fail(c, CodeProjectNotFound, nil)
+			case errors.Is(err, state.ErrProjectArchived):
+				fail(c, CodeProjectInvalid, map[string]any{"Reason": "项目已归档，不能映射新群"})
+			case errors.Is(err, state.ErrGroupMappedByPeer):
+				fail(c, CodeProjectMapConflict, map[string]any{"Reason": err.Error()})
+			default:
+				failWrap(c, CodeInternal, err, nil)
+			}
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"group": viewProjectGroup(row)}})
+	}
+}
+
+// handleAPIUnmapGroup 解除群映射。
+func (s *Server) handleAPIUnmapGroup() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		wid, gid := c.Param("wid"), c.Param("gid")
+		if err := store.UnmapGroup(wid, gid); err != nil {
+			if errors.Is(err, state.ErrProjectGroupAbsent) {
+				fail(c, CodeSettingsInvalid, map[string]any{"Reason": "群映射不存在"})
+				return
+			}
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"ok": true}})
+	}
+}
+
+// groupSettingViewFor 拼某群的完整设置视图（含默认值与项目归属）。
+func (s *Server) groupSettingViewFor(store *state.Store, wid, gid string) GroupSettingView {
+	view := GroupSettingView{
+		WorkspaceID:    wid,
+		GroupID:        gid,
+		CommandAdmins:  []string{},
+		DispatchAdmins: []string{},
+	}
+	if row, ok, err := store.GroupSettingsOf(wid, gid); err == nil && ok {
+		view.ChatEnabled = row.ChatEnabled != 0
+		view.TaskEnabled = row.TaskEnabled != 0
+		view.CommandAdmins = nonNilStrings(row.CommandAdminsList())
+		view.HarnessSessionID = row.HarnessSessionID
+	}
+	if pg, ok, err := store.ProjectOfGroup(wid, gid); err == nil && ok {
+		view.ProjectID = pg.ProjectID
+		view.DispatchAdmins = nonNilStrings(pg.DispatchAdminsList())
+	}
+	if ws, ok := s.workspaceView(wid); ok {
+		if ws.State != nil {
+			view.GroupName = ws.State.GroupName(gid)
+		}
+	}
+	return view
+}
+
+// handleAPIGroupSettings 列出某机器人账号下所有群的配置（含尚未配置的群，按默认值 0/0 展示）。
+func (s *Server) handleAPIGroupSettings() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		wid := strings.TrimSpace(c.Query("workspace_id"))
+		if wid == "" {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "缺少 workspace_id"})
+			return
+		}
+		groupSet := make(map[string]struct{})
+		if s.workspaces != nil {
+			view, ok := s.workspaceView(wid)
+			if !ok {
+				fail(c, CodeWorkspaceNotFound, nil)
+				return
+			}
+			for _, gid := range view.Groups {
+				groupSet[gid] = struct{}{}
+			}
+		}
+		rows, err := store.ListGroupSettings(wid)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		for _, row := range rows {
+			groupSet[row.GroupID] = struct{}{}
+		}
+		mappings, err := store.ListProjectGroups("")
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		for _, pg := range mappings {
+			if pg.WorkspaceID == wid {
+				groupSet[pg.GroupID] = struct{}{}
+			}
+		}
+		ids := make([]string, 0, len(groupSet))
+		for gid := range groupSet {
+			ids = append(ids, gid)
+		}
+		sort.Strings(ids)
+		out := make([]GroupSettingView, 0, len(ids))
+		for _, gid := range ids {
+			out = append(out, s.groupSettingViewFor(store, wid, gid))
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"settings": out}})
+	}
+}
+
+// handleAPIUpdateGroupSettings 部分更新群级配置：
+// chat_enabled（与 #启动/#关闭 同一个字段）/ task_enabled / command_admins。
+func (s *Server) handleAPIUpdateGroupSettings() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		wid := strings.TrimSpace(c.Param("wid"))
+		gid := strings.TrimSpace(c.Param("gid"))
+		if wid == "" || gid == "" {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "workspace_id 与 group_id 不能为空"})
+			return
+		}
+		var body struct {
+			ChatEnabled   *bool     `json:"chat_enabled"`
+			TaskEnabled   *bool     `json:"task_enabled"`
+			CommandAdmins *[]string `json:"command_admins"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			fail(c, CodeBadJSON, nil)
+			return
+		}
+		if body.ChatEnabled == nil && body.TaskEnabled == nil && body.CommandAdmins == nil {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "至少提供 chat_enabled / task_enabled / command_admins 之一"})
+			return
+		}
+		if body.ChatEnabled != nil {
+			if err := store.SetGroupChatEnabled(wid, gid, *body.ChatEnabled); err != nil {
+				failWrap(c, CodeInternal, err, nil)
+				return
+			}
+		}
+		if body.TaskEnabled != nil {
+			if err := store.SetGroupTaskEnabled(wid, gid, *body.TaskEnabled); err != nil {
+				failWrap(c, CodeInternal, err, nil)
+				return
+			}
+		}
+		if body.CommandAdmins != nil {
+			if err := store.SetGroupCommandAdmins(wid, gid, normalizeList(*body.CommandAdmins)); err != nil {
+				failWrap(c, CodeInternal, err, nil)
+				return
+			}
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{
+			"setting": s.groupSettingViewFor(store, wid, gid),
+		}})
+	}
+}
+
+// handleAPIWorkspaceSettings 列出全部机器人账号的配置（含尚未配置的账号，默认 record_only=false）。
+func (s *Server) handleAPIWorkspaceSettings() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		rows, err := store.ListWorkspaceSettings()
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		names := make(map[string]string)
+		for _, view := range s.workspaceViews() {
+			names[view.ID] = view.Name
+		}
+		byID := make(map[string]WorkspaceSettingView, len(rows)+len(names))
+		for id, name := range names {
+			byID[id] = WorkspaceSettingView{WorkspaceID: id, Name: name}
+		}
+		for _, row := range rows {
+			item := byID[row.WorkspaceID]
+			item.WorkspaceID = row.WorkspaceID
+			if item.Name == "" {
+				item.Name = names[row.WorkspaceID]
+			}
+			item.RecordOnly = row.RecordOnly != 0
+			byID[row.WorkspaceID] = item
+		}
+		ids := make([]string, 0, len(byID))
+		for id := range byID {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		out := make([]WorkspaceSettingView, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, byID[id])
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"settings": out}})
+	}
+}
+
+// handleAPIUpdateWorkspaceSettings 设置账号级 record_only（只记录不回复）。
+func (s *Server) handleAPIUpdateWorkspaceSettings() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		wid := strings.TrimSpace(c.Param("wid"))
+		if wid == "" {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "缺少 workspace_id"})
+			return
+		}
+		if s.workspaces != nil {
+			if _, ok := s.workspaceView(wid); !ok {
+				fail(c, CodeWorkspaceNotFound, nil)
+				return
+			}
+		}
+		var body struct {
+			RecordOnly *bool `json:"record_only"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			fail(c, CodeBadJSON, nil)
+			return
+		}
+		if body.RecordOnly == nil {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "缺少 record_only"})
+			return
+		}
+		if err := store.SetRecordOnly(wid, *body.RecordOnly); err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		view := WorkspaceSettingView{WorkspaceID: wid, RecordOnly: *body.RecordOnly}
+		if ws, ok := s.workspaceView(wid); ok {
+			view.Name = ws.Name
+		}
+		logutil.InfoCtx(c.Request.Context(), "账号只记录开关已更新", "workspace", wid, "record_only", *body.RecordOnly)
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"setting": view}})
+	}
+}

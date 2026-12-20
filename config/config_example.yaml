@@ -1,42 +1,16 @@
-# 本文件只放**非敏感**配置。密钥（API Key / 登录密码 / 各种 token）只写在同目录的
+﻿# 本文件只放**非敏感**配置。密钥（API Key / 登录密码 / 各种 token）只写在同目录的
 # secret.yaml（首次运行会自动从模板创建，权限 0600、不进版本库）。
 # 环境变量 GOOD_REVIEW_LLM_API_KEY / GOOD_REVIEW_WEB_PASSWORD / GOOD_REVIEW_IM_TOKEN
 # 优先于 secret.yaml。
 
 # ===== 机器人配置 =====
+# 「哪些机器人在哪些群、谁说了算」已经迁到 PostgreSQL 数据库（group_settings /
+# workspace_settings / project_groups），由管理端「机器人与群」「项目」页维护：
+#   - 所有账号、所有群的消息全量接收落库；
+#   - 新群默认 chat_enabled=0 / task_enabled=0（只留档，不推给任何 Agent）；
+#   - 群内 #启动 / #关闭 与面板的 chat_enabled 开关写同一个字段。
+# 这里只保留全局运行参数。
 bot:
-  # 允许响应的群白名单。QQ 官方机器人填 group_openid（长字符串）。
-  # 支持两种写法：逗号分隔字符串，或 YAML 列表（逐项也可写注释）。
-  # 填 "*" 表示所有群都响应（注意：任意群都能触发大模型调用，成本不可控）。
-  # 第一次收到群消息时桥接插件日志会打印 group_id，复制过来即可。
-  # 注意：QQ 官方的 group_openid 是「按机器人分配」的，同一个物理群在不同账号眼里
-  # 是两个完全不同的 ID。多账号部署时，每个账号都要把自己看到的那个 ID 写进来，
-  # 否则会出现「@ 了 A，A 因为不在白名单里直接丢弃，B 反而接话」的情况。
-  allow_groups: "123456,789012"
-  # 允许自动开通的工作空间 ID（完整 ID = 平台名_账号类型_接收账号），填 "*" 表示全部。
-  # 支持两种写法：逗号分隔字符串，或 YAML 列表（逐项也可写注释）。
-  # 空列表 = 不自动开通（安全默认）；已记录在 state.db 里的工作空间不受名单影响，重启会直接恢复。
-  # QQ 官方机器人：平台 qq，类型 official_bot，账号填 AppID，所以是 qq_official_bot_<AppID>。
-  allow_workspace_accounts: ["qq_official_bot_1906xxxx", "qq_official_bot_1904xxxx"]
-  # 只记录不回复的账号（写法和上面一样，不接受 "*"）：消息照常入库、打图片标签、
-  # 进群聊缓存，只是不 @ 回复、不接私聊、不主动接话；被 @ 或私聊时只回一句「我是备用号，不负责回答」。
-  # 主备双号时给备份号配这里：缓存一直在更新，把两个号调换一下就能接管。
-  record_only_accounts: []
-  # 管理指令管理员：每个群单独配，列出允许执行 # 开头管理指令（#启动、#切换人格、#删除人格…）的 user_id。
-  # 没列出的群 = 该群没有管理员 = 没人能执行管理指令（#帮助 与私聊不受限）。
-  # 某个群的管理员列表里写 "*" = 该群所有人都能控；群里只写 "*"，不写具体 user_id 即可。
-  # 通配只到“成员”这一层：群 ID 本身仍要逐个列出（不提供“所有群都放开”的开关）。
-  # 只作用于 Category == internal 的管理指令；「锐评」这类功能指令不受影响。
-  # user_id 取日志里的 user_id 字段，群 ID 取日志里的 group 字段——
-  # QQ 官方账号下两者都是 openid，填 QQ 号/群号永远匹配不上。
-  # 写法：列表或逗号分隔字符串都行。
-  command_admins:
-    "group-openid-1": ["user-openid-1", "user-openid-2"]
-    # 也支持逗号分隔："group-openid-2": "user-openid-1,user-openid-2"
-  # 会话没有显式 #启动 / #关闭 过时，打标签与 Agent 是否运行。
-  # 一个开关同时管两件事（打标签只为 Agent 看得见图），"开/关"按会话记在 state.db。
-  # 默认 true：与改造前行为一致；配成 false 则新群默认静默，要 #启动 才回复。
-  agent_default_enabled: true
   # 主动插话：没被 @ 时也先让大模型判断"要不要接话"。默认关闭。
   # 关闭时行为与改造前完全一致（只响应 @/昵称）。全局一份，所有账号共用。
   # 冷却/上限只约束主动路径，不影响 @ 回复。
@@ -203,7 +177,7 @@ llm:
 
 # ===== 各节点的流水线参数（前置 sync → 聊天：assets → agent；指令：command） =====
 # 旋钮规则：不写 = 用默认值（下面填的就是默认值）；显式写 0 按注释含义生效；负数启动失败。
-# 大部分参数可以在运行时通过 state.db 的 settings 表覆盖（键为 "pipeline"，值为同名字段 JSON），
+# 大部分参数可以在运行时通过 PostgreSQL 的 settings 表覆盖（键为 "pipeline"，值为同名字段 JSON），
 # 库里的覆盖优先于本文件；批量/并发/容量不允许运行时改 0。
 pipeline:
   # 名字里的 concurrency 是「这个节点池子里有几个协程」：启动时按这里起好，之后不再变，改了要重启进程。
@@ -211,7 +185,7 @@ pipeline:
   # sync（前置：补名 + 入库）：一次取几条、凑批最多等多久、同时几个会话在跑、失败重试几次
   sync_batch: 20
   sync_linger_ms: 20              # 0 = 不等，来一条处理一条
-  sync_concurrency: 8              # 纯库操作，但 state.db 只开 1 个连接，再高只是排队
+  sync_concurrency: 8              # 纯库操作；PostgreSQL 连接池已足够，再高意义不大
   sync_retries: 3                 # 0 = 不重试，直接进问题件
   # assets（图片打标签）：一批消息一起打标签，便于统一限流
   asset_batch: 4
@@ -255,6 +229,27 @@ assets:
   tag_concurrency: 3
   # 写进图库记录的提示词版本；换描述提示词时改它，便于按版本重刷
   prompt_version: "1"
+
+# ===== 群文件本地存储（小型网盘） =====
+# 群聊里的 file 消息段入站即记录到 message_files；后台 worker 把所有群文件异步
+# 下载到统一的存储根目录（只落盘不执行，压缩包不自动解压），相当于一个小型网盘。
+# 按内容寻址：大小与 sha256 都一致即同一个文件，跨群/跨机器人只存一份；不按项目
+# 分目录，项目通过数据库里的群映射找到对应文件地址（local_path）。
+files:
+  # 文件存储根目录（相对路径按工作目录解析）：<root>/objects/<sha256 前两位>/<sha256>
+  root: "data/files"
+  # 单文件大小上限（MB），超过不下载并标记失败
+  max_size_mb: 50
+  # 允许下载的扩展名白名单（不带点，大小写不敏感）；填 ["*"] 表示不限类型
+  allowed_types: ["md", "txt", "json", "csv", "log", "yaml", "yml", "xml", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "png", "jpg", "jpeg", "gif", "webp"]
+  # 单文件下载超时（秒）
+  download_timeout_sec: 60
+  # 下载失败最多尝试次数（含首次）
+  max_attempts: 3
+  # 同时下载的文件数
+  concurrency: 2
+  # 后台扫描待下载文件的间隔（秒）
+  scan_interval_sec: 5
 
 # ===== MCP 工具服务配置 =====
 # 开启后：启动时自动连接下面列出的每个服务，自动拉取其工具清单（tools/list），
@@ -322,3 +317,40 @@ mcp:
         MODE: "stdio"
         DEFAULT_SEARCH_ENGINE: "bing"
         MCP_TOOL_FETCH_WEB_NAME: "<disabled>"
+
+# ===== DeepSeek harness 对接 =====
+# 启用后，主程序启动时会自动把 plugins/superagent 装进 harness 的 web profile，
+# 同步项目 API key / 内嵌 MCP 地址与 token / 内部回调 token，并拉起 DeepSeek harness；
+# 主程序退出时保留 harness 继续运行（下次启动直接复用）。harness_token 在 secret.yaml。
+harness:
+  enabled: true
+  # 启动主程序时是否自动拉起 harness（false = 只启用内部接口与 MCP，需自己手动启动）
+  # 启动主程序时自动安装/更新插件并拉起 DeepSeek harness：profile 中插件内容不是当前源码时自动重装；
+  # 在线实例的插件指纹不是当前最新版时自动停掉并用最新插件重启；一致则直接复用。
+  # 主程序退出时保留 harness 继续运行，下次启动继续复用。
+  auto_start: true
+  # 启动的 dsh profile 名（默认 web）
+  profile: "web"
+  # 根会话/子代理使用的 agent preset（minimal 工具少、上下文占用小；默认 minimal）
+  agent_preset: "minimal"
+  # 内嵌 MCP 固定监听地址（harness 的 mcp-client 指向 http://<addr>/mcp）
+  mcp_listen_addr: "127.0.0.1:19100"
+  # harness 插件（superagent）的回环入口，Go 通过 POST /qq/inbound 投递任务指令
+  plugin_url: "http://127.0.0.1:19300"
+  # 注入 DSH_PERMISSION_MODE 的会话沙箱模式：read-only / workspace-write / danger-full-access。
+  # DSH 的 workspace-write 沙箱在 Windows 上要给工作区目录写 ACL（含完整性标签），
+  # 需要 SeSecurityPrivilege——未提权的主程序拉起 DSH 时必然失败，pwsh 等执行工具全部不可用。
+  # 因此默认 danger-full-access（同时 approval=never，无人值守不弹审批）。
+  sandbox_mode: "danger-full-access"
+
+# ===== PostgreSQL 数据库 =====
+# 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。
+# 密码放 secret.yaml 的 database_password（可用环境变量 GOOD_REVIEW_DATABASE_PASSWORD 覆盖）。
+database:
+  host: "127.0.0.1"
+  port: 5432
+  dbname: "good_review"
+  user: "good_review"
+  sslmode: "disable"
+  # 可选 search_path（一般留空 = public）
+  schema: ""

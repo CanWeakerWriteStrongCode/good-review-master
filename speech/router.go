@@ -60,14 +60,17 @@ type Router struct {
 	groupPersonaMu sync.RWMutex
 	groupPersona   map[string]*groupPersonaBinding // groupID → 本群当前人格
 
-	// agentGate 各会话的 Agent 开关（#启动/#关闭 维护），同时管打标签与生成。
-	// 没有这个键 = 从未显式设置过，回落到 bot.agent_default_enabled；
-	// 这就是为什么值存 bool 而"有没有"靠 map 本身表达（三态）。
+	// agentGate 内存模式（未注入 GroupSettings 时）的会话开关。
+	// 生产路径注入 state.db 的 group_settings 后不再使用这份 map。
 	agentGateMu sync.RWMutex
 	agentGate   map[string]bool // chatID → true 开 / false 关
 
-	// agentGateStore 可选：把会话开关落到共享 state.db。
-	agentGateStore AgentGateStore
+	// taskBridge 任务指令桥接（app 层注入，nil = 未接入 harness）。
+	taskBridge TaskBridgeFunc
+
+	// settings 群级配置的唯一事实源（state.db group_settings + 项目映射）。
+	// 由 workspace 注入；nil 时退回内存 map，默认关闭。
+	settings GroupSettings
 
 	// proactive 主动插话的每群状态。键是 groupID，但因为 Router 每个工作空间一个，
 	// 实际语义是 (workspace, group) 联合——同一个群里的两个机器人互不阻塞。
@@ -113,11 +116,19 @@ type PersonaStore interface {
 	DeleteGroupPersona(groupID string)
 }
 
-// AgentGateStore 持久化会话级的 Agent 开关（同时管打标签与生成）。
-// 与 PersonaStore 分开：两个接口各自的写入时机不同，测试里也只需实现用到的那一个。
-// 读取不在这里——启动时由工作空间一次性 `LoadGroupGates` 后交给 `RestoreAgentGates`。
-type AgentGateStore interface {
-	SaveGroupGate(chatID string, enabled bool) error
+// GroupSettings 是群级配置（state.db 的 group_settings / project_groups）的读写入口。
+// 由 workspace 注入；未注入时（单测/嵌入式）退回内存开关、默认关闭。
+type GroupSettings interface {
+	// ChatEnabled 普通 @ 聊天是否开启（group_settings.chat_enabled）。
+	ChatEnabled(chatID string) bool
+	// TaskEnabled 是否允许任务指令（group_settings.task_enabled）。
+	TaskEnabled(chatID string) bool
+	// SetChatEnabled 写 chat_enabled（#启动 / #关闭 与面板开关共用）。
+	SetChatEnabled(chatID string, enabled bool) error
+	// CommandAdmins 管理指令管理员名单（group_settings.command_admins）。
+	CommandAdmins(chatID string) []string
+	// MappedToProject 本群是否映射到某个活跃项目（super agent 主号群）。
+	MappedToProject(chatID string) bool
 }
 
 // NewRouter 创建路由器并初始化所有内部指令。
@@ -256,8 +267,8 @@ func (r *Router) chatLog(groupID string, window []conversation.Message) string {
 // SetPersonaStore 注入人格持久化。必须在开始处理消息前调用。
 func (r *Router) SetPersonaStore(store PersonaStore) { r.personaStore = store }
 
-// SetAgentGateStore 注入会话开关持久化。必须在开始处理消息前调用。
-func (r *Router) SetAgentGateStore(store AgentGateStore) { r.agentGateStore = store }
+// SetGroupSettings 注入群级配置（state.db group_settings）。必须在开始处理消息前调用。
+func (r *Router) SetGroupSettings(settings GroupSettings) { r.settings = settings }
 
 // cacheStore 返回注入的 Store；未注入时退回进程级默认 Store。
 func (r *Router) cacheStore() *conversation.Store {
@@ -338,48 +349,44 @@ func (r *Router) RestorePersonas(stored map[string]string) {
 	}
 }
 
-// AgentEnabled 回答「这个会话的打标签与生成要不要跑」。
+// AgentEnabled 回答「这个会话的普通 @ 聊天要不要跑」（打标签与生成）。
 //
-// 显式设置过的会话按设置；没设置过的跟随 bot.agent_default_enabled——
-// 默认值每次现取，改配置对"没设置过"的会话立即生效，不影响已显式关掉/打开的。
+// 注入了 state.db 后以 group_settings.chat_enabled 为唯一事实源；
+// 新群没有配置行时默认关闭（只留档）。内存模式（未注入）同样默认关闭，
+// 需要 #启动 或显式 SetAgentEnabled 才打开。
 func (r *Router) AgentEnabled(chatID string) bool {
-	r.agentGateMu.RLock()
-	enabled, ok := r.agentGate[chatID]
-	r.agentGateMu.RUnlock()
-	if ok {
-		return enabled
+	if r.settings != nil {
+		return r.settings.ChatEnabled(chatID)
 	}
-	return r.appCfg().AgentDefaultEnabled
+	r.agentGateMu.RLock()
+	enabled := r.agentGate[chatID]
+	r.agentGateMu.RUnlock()
+	return enabled
 }
 
-// SetAgentEnabled 记录某会话的开关并落库（#启动 / #关闭）。
-// 落库失败只告警：内存里的状态已经变了，本条消息及后续几条按新状态走，
-// 重启后回落到默认值——比因为一次写盘失败就把指令当成没执行要好。
+// TaskEnabled 回答「这个会话是否允许任务指令」（group_settings.task_enabled）。
+func (r *Router) TaskEnabled(chatID string) bool {
+	if r.settings == nil {
+		return false
+	}
+	return r.settings.TaskEnabled(chatID)
+}
+
+// SetAgentEnabled 记录某会话的普通聊天开关（#启动 / #关闭）。
+// 注入了 state.db 时写 group_settings.chat_enabled（与面板开关写同一个字段）；
+// 写失败只告警：本条消息及后续几条按内存/旧值走，不因为一次写盘失败把指令当成没执行。
 func (r *Router) SetAgentEnabled(chatID string, enabled bool) {
 	if chatID == "" {
 		return
 	}
+	if r.settings != nil {
+		if err := r.settings.SetChatEnabled(chatID, enabled); err != nil {
+			logutil.Warn("保存会话开关失败", "workspace", r.workspace, "chat", chatID, "enabled", enabled, "err", err)
+		}
+		return
+	}
 	r.agentGateMu.Lock()
 	r.agentGate[chatID] = enabled
-	r.agentGateMu.Unlock()
-	if r.agentGateStore == nil {
-		return
-	}
-	if err := r.agentGateStore.SaveGroupGate(chatID, enabled); err != nil {
-		logutil.Warn("保存会话开关失败", "workspace", r.workspace, "chat", chatID, "enabled", enabled, "err", err)
-	}
-}
-
-// RestoreAgentGates 从档案恢复会话开关（启动时调用一次）。
-// 只写内存不回写：恢复本身就是"库里已有的值"，再写一遍只会白抬自增号。
-func (r *Router) RestoreAgentGates(stored map[string]bool) {
-	if len(stored) == 0 {
-		return
-	}
-	r.agentGateMu.Lock()
-	for chatID, enabled := range stored {
-		r.agentGate[chatID] = enabled
-	}
 	r.agentGateMu.Unlock()
 }
 

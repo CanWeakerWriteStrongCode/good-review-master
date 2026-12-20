@@ -44,7 +44,7 @@ func (r *Router) RunInternalCommand(ctx context.Context, event onebot.Event, gro
 	if !ok {
 		return false
 	}
-	if !r.canUseInternalCommand(r.appCfg(), route, groupID, event.UserID) {
+	if !r.canUseInternalCommand(route, groupID, event.UserID) {
 		logutil.InfoCtx(ctx, "管理指令被拒绝", "group", groupID,
 			"user_id", event.UserID, "keyword", route.Keyword)
 		r.reply(event, groupID, "⛔ 你没有使用该管理指令的权限")
@@ -94,9 +94,14 @@ func commandText(event onebot.Event, cfg *config.Config) string {
 
 // canUseInternalCommand 是权限判定的唯一实现：非管理指令不受限，
 // #帮助 对未授权用户开放（查看列表无副作用，便于自助发现）。
-func (r *Router) canUseInternalCommand(cfg *config.Config, route *Command, groupID, userID string) bool {
+// 管理员名单来自 state.db 的 group_settings.command_admins（由 workspace 注入）。
+func (r *Router) canUseInternalCommand(route *Command, groupID, userID string) bool {
 	if route == nil || route.Category != "internal" || route.Keyword == internalKeywordHelp {
 		return true
 	}
-	return policy.CanUseCommand(cfg, groupID, userID)
+	var admins []string
+	if r.settings != nil {
+		admins = r.settings.CommandAdmins(groupID)
+	}
+	return policy.CanUseCommand(admins, groupID, userID)
 }
