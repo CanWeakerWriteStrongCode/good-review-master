@@ -3,10 +3,7 @@
 package harness
 
 import (
-	"fmt"
 	"os/exec"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -31,27 +28,5 @@ func killProcessTree(cmd *exec.Cmd) error {
 	time.AfterFunc(3*time.Second, func() {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	})
-	return nil
-}
-
-// killListenPort 结束监听指定 TCP 端口的进程（用于停掉旧版 harness 插件进程）。
-func killListenPort(port string) error {
-	out, err := exec.Command("lsof", "-t", "-iTCP:"+port, "-sTCP:LISTEN").Output()
-	pids := strings.Fields(strings.TrimSpace(string(out)))
-	if len(pids) == 0 {
-		if err != nil {
-			return fmt.Errorf("查找监听端口 %s 的进程失败：%w", port, err)
-		}
-		return fmt.Errorf("未找到监听端口 %s 的进程", port)
-	}
-	for _, raw := range pids {
-		pid, parseErr := strconv.Atoi(raw)
-		if parseErr != nil {
-			continue
-		}
-		if killErr := syscall.Kill(pid, syscall.SIGKILL); killErr != nil && killErr != syscall.ESRCH {
-			return fmt.Errorf("kill %d 失败：%w", pid, killErr)
-		}
-	}
 	return nil
 }

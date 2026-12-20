@@ -1,0 +1,283 @@
+# Super Agent：项目知识工作区与聊天查询 MCP 计划 v1
+
+> 状态：Draft
+> 日期：2026-12-20
+> 关联：[super-agent-2026-12-v1](super-agent-2026-12-v1.md)、[ADR-0005](../adr/0005-orchestration-layer.md)
+
+## 1. 一句话
+
+把项目知识拆成两类通道：**历史聊天走 MCP 按需检索**；**群文件、文档、图片、代码由 Go 同步到 DSH 项目工作区的 `knowledge/` 目录，harness 直接用文件工具读**。项目配置的 `knowledge` 增加「代码仓库地址（`repo_url`）」，由 Go 用 `git` 拉取到工作区；RAG 本期不做。
+
+## 2. 背景与现状
+
+- 当前内嵌 MCP（`mcpserver/knowledge.go`）只注册了 `list_project_files` / `search_project_files` / `read_project_file` / `view_image`，数据来源是 `message_files` 和 `files.root` 内容寻址文件库。
+- 历史聊天在 `messages` 表里，但**没有 MCP 查询工具**，模型看不到。
+- 图片消息段只在 `messages.images` / `image_ids` 里记了 URL/标识，没有统一落盘，也没有 MCP 列表/查看入口。
+- 项目配置 `projects.knowledge` 目前只存 `type`（空 / `local_docs` / `rag`）与 `path` / `base_url` / `credential_ref`，没有消费者，也没有代码仓库配置。
+- DSH 插件已经为每个项目建立独立工作区目录：
+  `<GOOD_REVIEW_SESSION_CWD>/projects/<project_id>/`
+  根会话与子代理会话都以该目录为 cwd。
+- `harness.sandbox_mode` 已支持 `read-only` / `workspace-write` / `danger-full-access`，默认 `danger-full-access`，通过 `DSH_PERMISSION_MODE` 注入 DSH，由 DSH 自带的 `permissionPresets` 生效。
+
+## 3. 设计原则
+
+1. **动态、需要检索的数据走 MCP**：聊天记录量大、持续增长，必须留在库里按关键词/时间/群检索。
+2. **静态、体量大的资料放工作区**：群文件/文档/图片/代码由 Go 投影到项目 `knowledge/`，模型本地直接读，避免反复调 MCP。
+3. **由 Go 准备本地副本，不让 harness 下载平台 URL**：平台 URL 会过期、需鉴权、难以去重；Go 已有 `files.root` 内容寻址库和权限逻辑。
+4. **沿用 `scope` 鉴权**：MCP 与内部接口都按会话 `scope` 反查 `project_id`，模型不能自行传项目范围。
+5. **不做 RAG / 向量检索**：v1 关键词 + 本地文件足够；接口保留扩展余地。
+6. **工作区路径与沙箱兼容**：`knowledge/` 放在项目 workspace 内，启用 `workspace-write` 后仍在允许范围内。
+
+## 4. 总体架构
+
+```
+群消息 ──► sync ──► messages（聊天）──────────────► MCP search_project_messages / get_message_context
+              └──► message_files（群文件）─┐
+              └──► message_images（图片）──┤
+                                           ├─► groupfiles / imagefiles 下载到 files.root 内容寻址库
+projects.knowledge.repo_url ──► git sync ──┤
+projects.knowledge.path (local_docs) ──────┤
+                                           ▼
+                         projectworkspace worker（Go）
+                                           │
+                                           ▼
+        <session_cwd>/projects/<project_id>/knowledge/
+            manifest.json
+            files/   f123_接口设计.md
+            images/  img88_截图.png
+            docs/    ...
+            code/    ...（git clone 的工作副本）
+                                           │
+                                           ▼
+                         DSH harness 本地文件工具直接读
+```
+
+## 5. 详细设计
+
+### 5.1 项目配置：knowledge 增加代码仓库地址
+
+`state.ProjectKnowledgeConfig` 增加字段，并扩展 `normalizeKnowledge` 校验与前端表单：
+
+```json
+{
+  "type": "local_docs",
+  "path": "D:/repo/mindleap-docs",
+  "repo_url": "https://github.com/org/repo.git"
+}
+```
+
+- `repo_url` 是**独立于 `type` 的可选字段**，允许一个项目同时配置文档来源和代码仓库；
+- 可选后续字段（v1 可先只落库/不暴露 UI，或一并加输入框）：
+  - `repo_ref`：分支/标签/提交，空 = 仓库默认分支；
+  - `repo_path`：只同步仓库内某个子目录（如 `docs`），空 = 整个仓库；
+  - `repo_credential_ref`：私有仓库凭据引用名（真实密钥放 `secret.yaml`，不存项目 JSON）。
+- v1 校验规则：
+  - 只接受 git clone 能识别的写法：`https://`、`http://`、`ssh://`、`git://`、`file://`、SCP 风格 `git@host:path`、本机绝对路径（内部仓库）；
+  - 拒绝空白、换行、控制字符、明显命令注入；长度上限 512；
+  - 不把真实 token/密码写进 `repo_url`（私有 HTTPS 用系统 git credential helper，SSH 用 ssh-agent）；
+  - 留空表示不配置代码仓库。
+- 前端项目弹窗「知识来源（knowledge）」区域新增输入框「代码仓库地址」（placeholder 如 `https://git.example.com/team/repo.git`），保存到 `knowledge.repo_url`；项目卡片展示 repo_url。
+- 涉及文件：`state/project.go`、`web/server/super_agent.go`、`web/frontend/src/api/types.ts`、`web/frontend/src/pages/projects/index.vue`、`web/frontend/src/locale/zh-CN.ts`（及 en 语言包）、单测/e2e。
+
+**关于“适配各个仓库写法”**：
+
+- 标准 Git 仓库**不需要按平台写适配器**：GitHub / GitLab / Gitee / Azure DevOps / 自建 Git 都走同一个 `git clone/fetch`；
+- 前提是运行机器已安装 `git`，私有仓库已配置好凭据（credential helper / SSH key）；
+- 暂不支持的：SVN / Mercurial / 仅能网页下载 zip 的网盘链接、需要平台 OpenAPI 的归档下载——这些属于后续连接器，不在 v1；
+- 用户贴的是网页地址时，只要能 `git clone` 就接受；拉取失败把 stderr 摘要记日志并在项目同步状态中体现，不阻塞聊天/任务。
+
+### 5.2 项目知识工作区投影（新增 `projectworkspace` 包）
+
+**目录约定**（统一挂在一个 harness 根目录下，详见 5.6）：
+
+```
+<harness_workspace_root>/
+  knowledge/<project_id>/            # Go 同步的只读资料区（在会话 workspace 之外）
+    .sync.json                       # 同步状态：各来源 last_sync_at / 错误 / 版本
+    manifest.json                    # 给模型看的资料索引（含来源、发送人、时间、路径）
+    files/<file_id>_<safe_name>
+    images/<image_id>_<safe_name>
+    docs/...
+  projects/<project_id>/             # DSH 会话 workspace（cwd，workspace-write 可写）
+    code/                            # 代码工作副本（可写，由 repo_url 初始化/更新）
+    output/                          # 任务产物
+    tasks/<task_id>/                 # 可选：并发改代码时每任务独立副本（子代理 cwd）
+```
+
+- **路径来源**：新增/统一 `harness.workspace_root`（默认 `data/superagent-sessions`，对应 `GOOD_REVIEW_SESSION_CWD`）；Go worker 与插件必须使用同一根目录约定；`project_id` 已限制为 `[A-Za-z0-9_-]`，与插件 `safePathSegment` 对齐。
+- **同步 worker**（Go 后台协程，类似 `groupfiles.Worker`）：
+  - 启动时全量扫描一次；项目配置保存、群文件下载完成、定时任务（如 1–5 分钟）触发增量同步；
+  - 按项目加互斥锁，避免并发写同一资料区；
+  - **files/**：查询项目映射群内 `status=downloaded` 的 `message_files`，按内容寻址 `local_path` 硬链接到目标（跨盘/失败回退复制）；目标名 `<file_id>_<sanitized_file_name>`，保留扩展名；已有相同 sha256 的路径跳过；数据库里删除/移除映射的旧文件做清理（可配置保留期）；
+  - **docs/**：当 `knowledge.type=local_docs` 时，把 `path` 目录递归同步进来（跳过 `.git`、超大文件、符号链接逃逸）；增量按 mtime+size/hash；`path` 不存在记同步错误；
+  - **code/**：当 `repo_url` 非空时，用 `git` CLI 在会话 workspace 的 `projects/<project_id>/code/` 初始化/更新工作副本（也可先镜像到资料区，再复制为工作副本）：
+    - 首次：`git clone --depth 1 [--branch <ref>] <repo_url> <dest>`，禁用 hooks（`-c core.hooksPath=`/临时空目录），`GIT_TERMINAL_PROMPT=0`，不经过 shell，`exec.Command` 传参数；
+    - 后续：`git -C dest remote set-url origin <repo_url>` + `git fetch --depth 1 origin <ref|HEAD>` + `git reset --hard FETCH_HEAD`（或 `checkout --force`）；`repo_url` 变化则清空重克隆；已有本地修改时不强制覆盖，记录冲突状态交给任务处理；
+    - 超时（如 5 分钟）与大小上限（总工作区可配，如默认 2GB）；失败保留上一次副本，不删除已有资料；
+    - 不做平台适配器，错误原样截取 stderr 写入 `.sync.json` / 日志；
+  - **images/**：见 5.3 的图片入库；下载完成后投影到 `knowledge/<project_id>/images/`；
+  - **manifest.json**：每条资料给模型可读的索引：`path`（相对会话 workspace，如 `../../knowledge/<project_id>/files/f123_接口设计.md`，由 Go 计算）、`kind`、`name`、`source`（msg/file/image/repo/doc）、`msg_id`、`group`、`sender`、`ts`、`sha256`、`size`；模型先读 manifest 再决定读哪个文件。
+- **安全与清理**：
+  - 所有目标路径必须落在对应资料区/工作区根内，清洗文件名（去掉 `/ \ : * ? " < > |` 等）、截断长度；
+  - 使用临时目录 + rename 原子替换，避免模型读到半截文件；
+  - 项目删除时删除 `knowledge/<project_id>/` 与 `projects/<project_id>/`（或归档时保留只读）；
+  - 资料区放在会话 workspace 之外：`workspace-write` 下模型可读但不可写（读不受限）；提示词仍声明资料区只读，worker 可按 hash 修复意外修改。
+- **项目配置里的「沙箱/工作区」关系**：开启 `workspace-write` 后，模型只能写自己项目的 `projects/<project_id>/` 和私有临时目录；群文件/文档/图片资料放在 `knowledge/<project_id>/`，不需要放开 `files.root`、整个代码仓目录或系统其它路径。
+
+### 5.3 图片入库与查看
+
+当前缺口：sync 只把 `file` 消息段落 `message_files`；`messages.images` 只有 URL 与 `image_ids`，没有本地副本，也没有项目图片列表/查看入口。
+
+- **入站**：sync 解析消息的 `image` 段，写入新表 `message_images`（或扩展 `message_files` 增加 `kind`），字段：`workspace_id / group_id / message_id / asset_index / url / image_id(sha256+size) / mime / size / local_path / status / width / height / sender / ts`；唯一键 `(workspace_id, group_id, message_id, asset_index)`。
+- **下载 worker**：复用 `files.root` 内容寻址存储（`file://`/http URL/白名单本地临时路径，8MB 上限、超时、重试）；下载成功回填 `local_path/sha256/status`；`image_notes` 已有的文字描述保留，可在 manifest 里附带。
+- **投影**：`knowledge/images/<image_id>_<safe_name>`，manifest 记录所属消息 `msg_id`、发送人、时间。
+- **模型查看**：
+  - 先确认 DSH 原生 read/文件工具能否把图片文件作为图像内容送给模型；能则直接读 `knowledge/images/...`；
+  - 若不能，保留 MCP `view_image`，但改为支持 `scope + image_id`（服务端校验图片属于当前项目并从本地副本返回 `ImageContent`），不再依赖平台 URL 或全局 `image_local_dirs`；
+  - MCP 图片工具只做“看图”，不再承担列表/检索职责（搜索由 `search_project_messages` 结果或 manifest 提供）。
+
+### 5.4 MCP 聊天查询
+
+在 `mcpserver/knowledge.go` 注册两个工具，`knowledge.Service` 增加对应方法，接口保持不变（`project_id` 仍由 `scope` 反查）。
+
+#### `search_project_messages`
+
+入参：
+
+```json
+{
+  "scope": "r3",
+  "query": "鉴权",              // 可选；留空表示按时间倒序列出
+  "group": "g8",                // 可选，群短号
+  "from": 1765000000,           // 可选，秒级时间戳
+  "to": 1767000000,             // 可选
+  "limit": 30,                  // 默认 30，上限 100
+  "cursor": ""                  // 可选，分页游标（基于 (ts,id)）
+}
+```
+
+出参：
+
+```json
+{
+  "messages": [
+    {
+      "msg_id": "m456",
+      "group": "g8",
+      "group_name": "研发群",
+      "sender": "张三",
+      "ts": 1766000000,
+      "snippet": "……鉴权改成 token 校验……",
+      "reply_to": "m450",
+      "attachments": [
+        { "file_id": "f123", "file_name": "接口设计.md", "path": "knowledge/files/f123_接口设计.md" },
+        { "image_id": "i88", "file_name": "截图.png", "path": "knowledge/images/i88_截图.png" }
+      ]
+    }
+  ],
+  "count": 1,
+  "next_cursor": ""
+}
+```
+
+实现要点：
+
+- `state` 新增 `SearchProjectMessages(projectID, filter)`：按 `messages` join 项目映射群，过滤 `(workspace_id, group_id)` 集合；`content ILIKE '%query%'`（v1），`query` 为空时只按时间倒序；时间范围用 `ts BETWEEN`；排序 `ts DESC, id DESC`；游标按 `(ts,id)`；
+- 发送人名字从 `members` 表按 `(workspace_id, group_id, user_id)` 取 `name/display_name`，缺省回退脱敏称呼；
+- 群短号用现有 `resolveGroupFilter` 校验属于当前项目；
+- 附件查询：按命中的消息查 `message_files` / `message_images`，只返回短 ID、文件名与工作区相对路径；
+- 性能：已有 `(workspace_id, group_id, ts)` 索引；数据量大时再启用 `pg_trgm` GIN 索引或 FTS，不在本版强制；
+- 跨机器人同群按现有映射（同一物理群只允许一个 super agent）天然不重复；如未来放开再按平台 message_id 去重。
+
+#### `get_message_context`
+
+入参：`{ "scope": "r3", "message_id": "m456", "before": 10, "after": 10 }`
+
+- `message_id` 必须是短号 `m<id>`；服务端校验该消息属于当前项目映射的某个群；
+- `before`/`after` 各自默认 10、上限 20；
+- 返回目标消息及同群时间相邻消息（含发送人、ts、reply_to、附件摘要）；目标消息不存在/跨项目一律拒绝。
+
+#### 权限与提示词
+
+- 根会话 `scope = r<group_settings.id>`，子代理 `scope = t<tasks.id>`，复用现有 `Resolve`；聊天工具与文件工具共用同一套解析；
+- 插件提示词（`plugins/superagent/index.js` 根会话、任务子代理、查询子代理）更新：
+  - 历史聊天/谁说过什么/找某轮讨论：调用 `search_project_messages`，需要上下文再调用 `get_message_context`；
+  - 群文件、文档、图片、代码：先在 `knowledge/manifest.json` 找路径，直接用本地文件工具读，**不要**再通过 MCP 反复读文件；
+  - 保留 `list/search/read_project_file` 工具作为兼容/降级入口（或逐步标记 deprecated），`view_image` 按 5.3 保留或改造。
+
+### 5.5 Harness 沙箱
+
+- 沙箱是 **DSH 自带能力**（`permissionPresets` / `DSH_PERMISSION_MODE`，模式 `read-only` / `workspace-write` / `danger-full-access`），不是 good-review 自己实现的机制。
+- good-review 已有配置入口：`config.yaml` 的 `harness.sandbox_mode`，经 `harness/manager.go`、`harness/env.go` 注入；插件 `ensureSessionPreset` 对新会话和恢复的旧会话调用 `permissionPresets.setPreset`。
+- 落地方案：
+  - 非 Windows 平台（Linux/macOS）：优先 `workspace-write`；
+  - Windows：`workspace-write` 给工作区写 ACL 完整性标签需要 `SeSecurityPrivilege`，未提权进程拉起 DSH 会导致 pwsh 等工具 `SANDBOX_PREPARATION_FAILED`；需先实测当前部署账号是否具备权限（提权/授予策略），否则保留 `danger-full-access` 并依赖 `knowledge/` 只读约定与提示词约束；
+  - 修改 `sandbox_mode` 后需**重启 harness 进程**（环境变量在拉起时注入，在线实例复用不会热更新）；
+  - 主程序启动时不再按插件指纹自动重启在线 DSH（在线直接复用）；更新插件并重启用手动脚本 `restart_harness.bat`（等价 `scripts/start_harness.ps1 -Restart`）：先请求 `/qq/shutdown`（失败按端口结束进程树），再更新 profile 插件并拉起；重启后会话按持久化 `harness_session_id` 恢复、cwd 仍是原项目目录，保持工作区亲和性；
+  - 后续可将计划/查询子代理设为 `read-only`，执行子代理 `workspace-write`（插件已有 `permissionPresets.setPreset` 能力）；
+  - 上沙箱前验证：MCP 回环调用、本地文件读写、pwsh 执行、任务产物写入项目 workspace 均正常。
+
+### 5.6 根目录与长期亲和性
+
+- **沙箱没有常驻容器实例**：DSH 的 `workspace-write` 是每次 bash/pwsh/文件工具调用时按会话 workspace 约束写权限。所谓长期亲和性 = **会话持久化 + 会话 cwd 固定**：
+  - 根会话按 `(workspace_id, group_id)` 持久化 `harness_session_id`，重启后 `resume` 同一个会话，cwd 仍是项目目录；
+  - 子代理由 `subagent` spawn 从父会话派生，默认继承父会话 cwd；子代理自己的目录值随 continuation/restart 保留；
+  - Windows ACL 的 workspace 写授权 SID 由 workspace 路径确定性生成，standing ACE 跨会话/进程重启复用；
+  - 因此只要项目目录路径不变，下载/检出到 `projects/<project_id>/` 的文件在 3–4 小时内（包括 harness 重启后）都还在，模型继续在同一目录改代码。
+- **根目录布局**：`harness.workspace_root` 唯一，下面按项目分目录：
+  - `projects/<project_id>/`：会话 cwd、可写区（code/output，可选 tasks）；
+  - `knowledge/<project_id>/`：Go 同步资料区，workspace 外，只读可读；
+  - 未关联项目的群沿用 `groups/<workspace_id>_<group_id>/` 兜底。
+- **并发改代码**：默认项目级共享目录，适合串行任务；若同项目可能同时有多个任务改代码，给任务子代理显式传 `cwd = projects/<project_id>/tasks/<task_id>/`（`startActivation` 支持可选 `cwd`），目录内放独立 clone/copy。不要用 linked git worktree 作为任务目录（`.git` 在 workspace 外，Windows 下子进程不认 `additionalWritableRoots`），除非把 `.git` 放进任务目录或额外授权。
+- **目录稳定性**：已有会话的 cwd 在创建时写进会话头/日志，改 `workspace_root` 或移动项目目录不会让旧会话自动跟随；上线后应保持根目录固定，确需迁移时新建会话或按 DSH 迁移方式处理。
+- **清理**：`tasks/<task_id>/` 按保留期清理（如成功/取消后保留 24–72 小时，期间可继续改）；项目归档/删除时按配置清理或保留只读。
+
+## 6. 实施阶段
+
+### Phase 1（核心）
+
+- [ ] `state.ProjectKnowledgeConfig` 增加 `repo_url`（及预留 `repo_ref`/`repo_path`），`normalizeKnowledge` 校验、前端项目弹窗与卡片、类型与语言包、单测/e2e；
+- [ ] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（`local_docs`）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
+- [ ] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与项目 workspace 路径；实现 `knowledge/<project_id>/` 资料区与 `projects/<project_id>/` 可写区布局；
+- [ ] MCP 聊天查询：`state` 搜索/上下文方法 + `knowledge.Service` + `mcpserver/knowledge.go` 工具注册 + 单测；
+- [ ] 插件提示词更新（聊天走 MCP、资料读 `knowledge/`），保留文件 MCP 工具兼容；
+- [ ] 沙箱：在目标部署环境实测 `workspace-write`；Windows 记录权限前提与降级策略；
+- [ ] 重启策略：主程序启动只复用/拉起不自动更新插件重启；提供手动重启脚本 `restart_harness.bat`（`scripts/start_harness.ps1 -Restart`）完成停旧 DSH → 更新 profile 插件 → 重新拉起。
+
+### Phase 2（图片）
+
+- [ ] `image` 消息段入站表与图片下载 worker（内容寻址、去重、重试）；
+- [ ] `knowledge/images/` 投影 + manifest 关联消息与描述；
+- [ ] 验证 DSH 原生读图；如不支持，改造 `view_image` 支持 `scope + image_id`。
+
+### Phase 3（可选优化）
+
+- [ ] `repo_ref` / `repo_path` UI 暴露与同步；
+- [ ] 聊天检索 `pg_trgm`/FTS/embedding（RAG 仍独立评估，不在本计划内）；
+- [ ] 按任务阶段分配沙箱权限（计划/查询只读、执行可写）。
+
+## 7. 验收标准
+
+1. 项目配置能保存/展示/回显 `knowledge.repo_url`，非法 URL 被拒绝；
+2. 配置 repo_url 后，`projects/<project_id>/knowledge/code/` 出现仓库工作副本，更新仓库后能增量同步；失败不破坏已有副本并可在日志/状态看到原因；
+3. 群文件/本地 docs 同步到 `knowledge/files|docs/`，manifest 含来源消息、发送人、时间与相对路径；模型提示词指引读本地文件而不是反复调 MCP；
+4. 根会话与子代理都能通过 `search_project_messages` 检索本项目所有映射群聊天（支持群/时间/关键词/分页），通过 `get_message_context` 取上下文；跨项目 `scope`、`m<id>`、`g<id>` 越权被拒绝；
+5. 聊天结果带附件相对路径，模型可以直接本地读取；
+6. 在支持的环境用 `workspace-write` 启动 harness，pwsh/文件工具/MCP/产物写入项目 workspace 正常；Windows 记录所需权限前提；
+7. RAG 相关配置/代码不新增（保持现有 `rag` 校验不变，不做实现）。
+
+## 8. 风险与待确认
+
+- **私有仓库鉴权**：v1 依赖系统 git credential helper / SSH agent；若需要多项目不同凭证，再启用 `repo_credential_ref` + `secret.yaml`。`repo_url` 中不应出现明文密码/token。
+- **仓库体积**：大仓库全量 clone 会占空间；v1 用浅克隆 + 总大小上限，必要时只拉取 `repo_path`/摘要。
+- **图片查看能力**：需实测 DSH 原生 read 工具是否返回图像内容，决定是否保留 `view_image`。
+- **Windows 沙箱**：`workspace-write` 的 ACL 权限前提需在真实部署账号下验证；暂不能开启时维持 `danger-full-access`，并明确风险。
+- **工作区被模型修改**：通过提示词 + worker 按 hash 重同步修复；必要时后续把 `knowledge/` 做只读挂载/权限隔离。
+- **工作区路径一致性**：Go worker 与插件必须使用同一 `session_dir`/项目目录命名规则，建议集中常量化并加测试覆盖。
+
+## 9. 明确不做
+
+- 不做 RAG / 向量库 / embedding 检索；
+- 不做聊天记录全量落工作区（聊天只走 MCP 检索）；
+- 不做 GitHub/GitLab/Gitee 等平台专有 API 适配器（统一走 git CLI）；
+- 不把本计划与飞书云文档发布（产物发布）混在一起，产物上传仍走现有/后续 DocPublisher 计划。

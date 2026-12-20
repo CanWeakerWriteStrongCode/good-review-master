@@ -3,10 +3,8 @@
 package harness
 
 import (
-	"fmt"
 	"os/exec"
 	"strconv"
-	"strings"
 	"syscall"
 )
 
@@ -37,40 +35,6 @@ func killProcessTree(cmd *exec.Cmd) error {
 	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := kill.Run(); err != nil {
 		return cmd.Process.Kill()
-	}
-	return nil
-}
-
-// killListenPort 结束监听指定 TCP 端口的进程（用于停掉旧版 harness 插件进程）：
-// netstat -ano 找 LISTENING 的 PID → taskkill /T /F 结束整棵进程树。
-func killListenPort(port string) error {
-	out, err := exec.Command("netstat", "-ano", "-p", "tcp").Output()
-	if err != nil {
-		return fmt.Errorf("netstat 失败：%w", err)
-	}
-	seen := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 5 || !strings.EqualFold(fields[0], "TCP") || !strings.EqualFold(fields[3], "LISTENING") {
-			continue
-		}
-		// 本地地址形如 127.0.0.1:19300 / 0.0.0.0:19300 / [::1]:19300
-		if idx := strings.LastIndex(fields[1], ":"); idx < 0 || fields[1][idx+1:] != port {
-			continue
-		}
-		pid := fields[4]
-		if pid == "0" || seen[pid] {
-			continue
-		}
-		seen[pid] = true
-		kill := exec.Command("taskkill", "/PID", pid, "/T", "/F")
-		kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		if err := kill.Run(); err != nil {
-			return fmt.Errorf("taskkill PID %s 失败：%w", pid, err)
-		}
-	}
-	if len(seen) == 0 {
-		return fmt.Errorf("未找到监听端口 %s 的进程", port)
 	}
 	return nil
 }

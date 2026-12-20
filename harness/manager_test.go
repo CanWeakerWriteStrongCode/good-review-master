@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -112,9 +111,9 @@ func TestRun复用已在线插件(t *testing.T) {
 	}
 }
 
-// TestRun旧版在线插件会先停掉再更新 在线插件指纹与当前源码不一致时，先调用 /qq/shutdown
-// 停掉旧实例，再走正常启动流程（测试里 npx 不可用会快速失败返回）。
-func TestRun旧版在线插件会先停掉再更新(t *testing.T) {
+// TestRun旧版在线插件直接复用不重启 在线插件指纹与当前源码不一致时也不自动停掉/更新，
+// 直接复用现有实例（保留长期会话和项目工作区亲和性）；需要更新插件时由手动脚本重启。
+func TestRun旧版在线插件直接复用不重启(t *testing.T) {
 	workDir := t.TempDir()
 	dshHome := t.TempDir()
 	pluginDir, err := ResolvePluginDir(workDir, "")
@@ -123,23 +122,17 @@ func TestRun旧版在线插件会先停掉再更新(t *testing.T) {
 	}
 	setupCurrentProfile(t, dshHome, "web", pluginDir)
 
-	var shutdownOnce sync.Once
-	stopped := make(chan struct{})
-	shutdownAuth := ""
+	shutdownCalled := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/qq/health":
-			select {
-			case <-stopped:
-				http.Error(w, "down", http.StatusServiceUnavailable)
-				return
-			default:
-			}
 			_, _ = w.Write([]byte(`{"ok":true,"plugin":"superagent","build":"old-build"}`))
 		case "/qq/shutdown":
-			shutdownAuth = r.Header.Get("Authorization")
-			shutdownOnce.Do(func() { close(stopped) })
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			select {
+			case shutdownCalled <- struct{}{}:
+			default:
+			}
+			http.Error(w, "must not shutdown", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -166,22 +159,19 @@ func TestRun旧版在线插件会先停掉再更新(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("旧插件被停掉后 Run 应继续启动流程并快速返回")
+	case <-time.After(3 * time.Second):
+		t.Fatal("检测到旧版插件在线后应立刻复用返回，不应更新或重启")
 	}
 	select {
-	case <-stopped:
+	case <-shutdownCalled:
+		t.Fatal("在线实例不应被自动停止")
 	default:
-		t.Fatal("应调用 /qq/shutdown 停止旧版在线插件")
-	}
-	if shutdownAuth != "Bearer ht" {
-		t.Fatalf("shutdown Authorization = %q，期望 Bearer ht", shutdownAuth)
 	}
 	m.mu.Lock()
 	cmd := m.cmd
 	m.mu.Unlock()
 	if cmd != nil {
-		t.Fatalf("npx 不可用不应留下子进程：%+v", cmd)
+		t.Fatalf("复用旧版在线实例时不应创建子进程：%+v", cmd)
 	}
 }
 

@@ -330,9 +330,9 @@ mcp:
 harness:
   enabled: true
   # 启动主程序时是否自动拉起 harness（false = 只启用内部接口与 MCP，需自己手动启动）
-  # 启动主程序时自动安装/更新插件并拉起 DeepSeek harness：profile 中插件内容不是当前源码时自动重装；
-  # 在线实例的插件指纹不是当前最新版时自动停掉并用最新插件重启；一致则直接复用。
-  # 主程序退出时保留 harness 继续运行，下次启动继续复用。
+  # 启动主程序时自动拉起 DeepSeek harness：已有在线实例直接复用（不自动比较插件指纹、不重启，避免打断长期会话/工作区）；
+  # 不在线时才按需安装/更新 profile 插件并拉起。主程序退出时保留 harness 继续运行，下次启动继续复用。
+  # 需要更新插件并重启 DSH 时手动运行 restart_harness.bat（或 scripts/start_harness.ps1 -Restart）。
   auto_start: true
   # 启动的 dsh profile 名（默认 web）
   profile: "web"

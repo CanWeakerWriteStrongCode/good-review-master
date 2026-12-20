@@ -6,7 +6,6 @@ package harness
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -125,14 +124,23 @@ func New(opts Options) *Manager {
 	return &Manager{opts: opts}
 }
 
-// Run 在后台运行：定位插件并算指纹 → 检查在线实例是否最新（旧则停掉）→ 安装/更新插件 →
-// 写运行时 patch → 拉起 dsh → 等待插件端口就绪。阻塞直到 ctx 结束或子进程退出；由 App.Start 以 goroutine 调用。
+// Run 在后台运行：若已有 harness 在线则直接复用，不比较插件指纹也不自动重启（避免打断长期会话/工作区亲和性）；
+// 只有不在线时才定位插件、按需安装/更新 profile 里的插件、写运行时 patch、拉起 dsh 并等待插件端口就绪。
+// 需要更新插件时运行 restart_harness.bat（等价 scripts/start_harness.ps1 -Restart）手动重启。
+// 阻塞直到 ctx 结束或子进程退出；由 App.Start 以 goroutine 调用。
 func (m *Manager) Run(ctx context.Context) {
 	if m == nil || !m.opts.Enabled || !m.opts.AutoStart {
 		return
 	}
 	if m.opts.WebPort <= 0 {
 		logutil.Warn("Web 面板未启用，跳过自动启动 DeepSeek harness（内部回调接口不可用）")
+		return
+	}
+
+	// 在线实例一律复用：即使插件指纹不是当前源码也不自动停掉重启，保留在途会话和项目工作区亲和性。
+	if health, online := m.probeHealth(ctx); online {
+		logutil.Info("检测到 DeepSeek harness 已在线，直接复用（不自动更新插件；更新插件请运行 restart_harness.bat）",
+			"url", m.opts.PluginURL, "plugin", health.Plugin, "online_build", health.Build)
 		return
 	}
 
@@ -145,24 +153,6 @@ func (m *Manager) Run(ctx context.Context) {
 	if err != nil {
 		logutil.Warn("计算 harness 插件内容指纹失败，将视为需要更新", "dir", pluginDir, "err", err)
 		fingerprint = ""
-	}
-
-	if health, online := m.probeHealth(ctx); online {
-		if health.Plugin == plugins.SuperagentPlugin && fingerprint != "" && health.Build == fingerprint {
-			logutil.Info("检测到 DeepSeek harness 插件已在线且为最新版本，复用现有实例",
-				"url", m.opts.PluginURL, "build", fingerprint)
-			// 顺便确认 profile 里安装的插件也是最新源码；不一致时更新 profile（不影响当前在线实例）。
-			if err := m.EnsurePlugin(ctx, pluginDir); err != nil {
-				logutil.Warn("同步 dsh profile 里的插件版本失败（在线实例仍可用）", "err", err)
-			}
-			return
-		}
-		logutil.Info("检测到在线 DeepSeek harness 插件不是最新版本，自动更新并重启",
-			"url", m.opts.PluginURL, "online_plugin", health.Plugin, "online_build", health.Build, "current_build", fingerprint)
-		if err := m.shutdownStale(ctx); err != nil {
-			logutil.Error("停止旧版 DeepSeek harness 失败，无法自动更新插件", "err", err)
-			return
-		}
 	}
 
 	// 等 Go Web 先监听，插件启动时的映射恢复才能一次成功。
@@ -334,62 +324,6 @@ func (m *Manager) probeHealth(ctx context.Context) (pluginHealth, bool) {
 func (m *Manager) pluginOnline(ctx context.Context) bool {
 	_, ok := m.probeHealth(ctx)
 	return ok
-}
-
-// shutdownStale 停掉不是最新版的在线 harness 实例：先请求插件自关，失败再按监听端口结束进程。
-func (m *Manager) shutdownStale(ctx context.Context) error {
-	if m.requestPluginShutdown(ctx) {
-		if m.waitPluginOffline(ctx, 10*time.Second) {
-			return nil
-		}
-		logutil.Warn("在线插件收到关闭请求后未退出，改为按端口结束进程", "port", PluginPortFromURL(m.opts.PluginURL))
-	}
-	port := PluginPortFromURL(m.opts.PluginURL)
-	if err := killListenPort(port); err != nil {
-		return fmt.Errorf("结束旧版 harness 插件进程失败：%w", err)
-	}
-	if !m.waitPluginOffline(ctx, 10*time.Second) {
-		return errors.New("旧版 harness 插件进程仍未退出")
-	}
-	return nil
-}
-
-// requestPluginShutdown 调插件 POST /qq/shutdown（带 harness_token）。
-func (m *Manager) requestPluginShutdown(ctx context.Context) bool {
-	url := strings.TrimRight(m.opts.PluginURL, "/") + "/qq/shutdown"
-	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, nil)
-	if err != nil {
-		return false
-	}
-	if token := strings.TrimSpace(m.opts.HarnessToken); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
-	return resp.StatusCode >= 200 && resp.StatusCode < 300
-}
-
-// waitPluginOffline 轮询等待插件接口不可用（进程退出）。
-func (m *Manager) waitPluginOffline(ctx context.Context, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return false
-		default:
-		}
-		if !m.pluginOnline(ctx) {
-			return true
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return false
 }
 
 func (m *Manager) waitForPortal(ctx context.Context) {

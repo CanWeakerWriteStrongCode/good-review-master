@@ -1,5 +1,6 @@
 ﻿param(
-  [string]$Profile = "web"
+  [string]$Profile = "web",
+  [switch]$Restart
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,8 +29,18 @@ $Harness   = Read-YamlScalar $SecretPath "harness_token"
 $McpToken  = Read-YamlScalar $SecretPath "mcp_builtin_token"
 $WebPort   = Read-YamlScalar $ConfigPath "web_port"
 $McpAddr   = Read-YamlScalar $ConfigPath "mcp_listen_addr"
+$PluginURL = Read-YamlScalar $ConfigPath "plugin_url"
 if ([string]::IsNullOrWhiteSpace($WebPort)) { $WebPort = "17090" }
 if ([string]::IsNullOrWhiteSpace($McpAddr)) { $McpAddr = "127.0.0.1:19100" }
+if ([string]::IsNullOrWhiteSpace($PluginURL)) { $PluginURL = "http://127.0.0.1:19300" }
+$PluginURL = $PluginURL.TrimEnd("/")
+$PluginPort = 19300
+try {
+  $PluginUri = [Uri]$PluginURL
+  if ($PluginUri.Port -gt 0) { $PluginPort = $PluginUri.Port }
+} catch {}
+$HealthURL = "$PluginURL/qq/health"
+$ShutdownURL = "$PluginURL/qq/shutdown"
 
 if ([string]::IsNullOrWhiteSpace($Harness)) {
   $Harness = [guid]::NewGuid().ToString("N")
@@ -75,7 +86,7 @@ $env:DEEPSEEK_API_KEY = $ApiKey
 # 2. 插件与 Go 内部接口
 $env:GOOD_REVIEW_URL = "http://127.0.0.1:$WebPort"
 $env:GOOD_REVIEW_HARNESS_TOKEN = $Harness
-$env:GOOD_REVIEW_PLUGIN_PORT = "19300"
+$env:GOOD_REVIEW_PLUGIN_PORT = "$PluginPort"
 $SessionDir = Join-Path $Repo "data\superagent-sessions"
 New-Item -ItemType Directory -Force -Path $SessionDir | Out-Null
 $env:GOOD_REVIEW_SESSION_CWD = $SessionDir
@@ -96,18 +107,85 @@ if ([string]::IsNullOrWhiteSpace($env:DSH_PERMISSION_MODE)) {
   $env:DSH_PERMISSION_MODE = $SandboxMode
 }
 
-# 主程序启动时默认会自动拉起 harness：若插件已在线且指纹就是当前源码则直接复用，
-# 避免 19300 端口冲突；在线的是旧版则提示（主程序启动时会自动更新并重启）。
+function Test-HarnessOnline {
+  try {
+    $probe = Invoke-WebRequest -UseBasicParsing -Uri $HealthURL -TimeoutSec 1
+    return ($probe.StatusCode -eq 200)
+  } catch {
+    return $false
+  }
+}
+
+function Wait-HarnessOffline([int]$TimeoutSec = 10) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    if (-not (Test-HarnessOnline)) { return $true }
+    Start-Sleep -Milliseconds 200
+  }
+  return (-not (Test-HarnessOnline))
+}
+
+# 手动重启：先停掉在线 DSH（优先 /qq/shutdown，超时则按监听端口结束进程树），
+# 然后继续走更新 profile 插件 + 拉起的流程。
+function Stop-RunningHarness {
+  if (-not (Test-HarnessOnline)) {
+    Write-Host "[start_harness] 当前没有在线的 DeepSeek harness，直接启动。" -ForegroundColor Yellow
+    return
+  }
+  Write-Host "[start_harness] 请求当前 DeepSeek harness 退出 ..." -ForegroundColor Cyan
+  try {
+    $headers = @{}
+    if (-not [string]::IsNullOrWhiteSpace($Harness)) { $headers["Authorization"] = "Bearer $Harness" }
+    Invoke-WebRequest -UseBasicParsing -Uri $ShutdownURL -Method Post -Headers $headers -TimeoutSec 3 | Out-Null
+  } catch {
+    Write-Host "[start_harness] /qq/shutdown 调用失败：$($_.Exception.Message)" -ForegroundColor Yellow
+  }
+  if (Wait-HarnessOffline 10) { return }
+
+  Write-Host "[start_harness] 插件未在 10 秒内退出，按端口 $PluginPort 结束进程树 ..." -ForegroundColor Yellow
+  $killed = $false
+  if ($env:OS -eq "Windows_NT") {
+    $pids = @()
+    $lines = & netstat -ano -p tcp 2>$null
+    foreach ($line in $lines) {
+      $fields = ($line.Trim() -split '\s+')
+      if ($fields.Length -ge 5 -and $fields[0] -eq "TCP" -and $fields[3] -eq "LISTENING" -and $fields[1].EndsWith(":$PluginPort")) {
+        if ($fields[4] -ne "0" -and ($pids -notcontains $fields[4])) { $pids += $fields[4] }
+      }
+    }
+    foreach ($procId in $pids) {
+      & taskkill /PID $procId /T /F | Out-Null
+      $killed = $true
+    }
+  } else {
+    $pids = & lsof -t -iTCP:$PluginPort -sTCP:LISTEN 2>$null
+    foreach ($procId in $pids) {
+      if (-not [string]::IsNullOrWhiteSpace($procId)) {
+        & kill -9 $procId 2>$null | Out-Null
+        $killed = $true
+      }
+    }
+  }
+  if (-not $killed) { throw "未找到监听端口 $PluginPort 的旧 DSH 进程，无法完成重启" }
+  if (-not (Wait-HarnessOffline 10)) { throw "旧 DSH 进程仍未退出，无法完成重启" }
+}
+
+if ($Restart) {
+  Stop-RunningHarness
+}
+
+# 主程序启动时默认会自动拉起 harness：若已在线则直接复用，不会比较插件指纹或自动重启。
+# 需要更新插件时手动运行 restart_harness.bat（等价于本脚本 -Restart）。
 try {
-  $probe = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:19300/qq/health" -TimeoutSec 1
+  $probe = Invoke-WebRequest -UseBasicParsing -Uri $HealthURL -TimeoutSec 1
   if ($probe.StatusCode -eq 200) {
     $online = $probe.Content | ConvertFrom-Json
     if ($online.plugin -eq "superagent" -and $PluginBuild -ne "" -and $online.build -eq $PluginBuild) {
-      Write-Host "[start_harness] DeepSeek harness 插件已在线且为最新版本，无需重复启动。" -ForegroundColor Yellow
+      Write-Host "[start_harness] DeepSeek harness 已在线且插件为当前版本，无需重复启动。" -ForegroundColor Yellow
       exit 0
     }
-    Write-Host "[start_harness] 在线插件不是最新版本（在线 build=$($online.build)，当前 build=$PluginBuild）；请重启 DSH，或直接启动主程序由它自动更新。" -ForegroundColor Red
-    exit 1
+    Write-Host "[start_harness] DeepSeek harness 已在线（插件 build=$($online.build)，当前源码 build=$PluginBuild）；不会自动重启，需要更新插件请运行 restart_harness.bat。" -ForegroundColor Yellow
+    exit 0
   }
 } catch {}
 

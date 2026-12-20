@@ -1310,7 +1310,7 @@ export function apply(ctx) {
         return
       }
       if (req.method === 'POST' && url.pathname === '/qq/shutdown') {
-        // 主程序检测到在线插件不是最新版时调用：先应答，再结束 dsh 进程由主程序重新拉起最新插件。
+        // 供手动重启脚本（scripts/start_harness.ps1 -Restart）停掉当前实例后再更新插件并拉起。
         sendJson(res, 200, { ok: true, shuttingDown: true, build: pluginBuild })
         setTimeout(() => process.exit(0), 100)
         return
