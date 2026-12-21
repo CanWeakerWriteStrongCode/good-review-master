@@ -15,7 +15,7 @@
 - 图片消息段只在 `messages.images` / `image_ids` 里记了 URL/标识，没有统一落盘，也没有 MCP 列表/查看入口。
 - 项目配置 `projects.knowledge` 目前只存 `type`（空 / `local_docs` / `rag`）与 `path` / `base_url` / `credential_ref`，没有消费者，也没有代码仓库配置。
 - DSH 插件按「机器人 × 项目 × 群」为每个群窗口建立独立工作区目录（同一项目的不同群、不同机器人互不串资料和代码）：
-  `<GOOD_REVIEW_SESSION_CWD>/projects/<workspace_id>/<project_id>/<group_id>/`
+  `<GOOD_REVIEW_SESSION_CWD>/projects/<workspace_id>/<project_id>/<group_ref>/`
   根会话与子代理会话都以该目录为 cwd，目录内包含 `code/`、`output/`、`knowledge/`。
 - `harness.sandbox_mode` 已支持 `read-only` / `workspace-write` / `danger-full-access`，按平台配置（`windows` 默认 `danger-full-access`，`linux` 默认 `workspace-write`，兼容旧单值），通过 `DSH_PERMISSION_MODE` 注入 DSH，由 DSH 自带的 `permissionPresets` 生效。
 
@@ -41,7 +41,7 @@ projects.knowledge.path (local_docs) ──────┤
                          projectworkspace worker（Go）
                                            │
                                            ▼
-        <session_cwd>/projects/<workspace_id>/<project_id>/<group_id>/
+        <session_cwd>/projects/<workspace_id>/<project_id>/<group_ref>/
             code/    ...（git clone 的工作副本）
             output/  ...（任务产物）
             knowledge/
@@ -94,7 +94,7 @@ projects.knowledge.path (local_docs) ──────┤
 
 ```
 <harness_workspace_root>/
-  projects/<workspace_id>/<project_id>/<group_id>/   # DSH 会话 workspace（cwd，workspace-write 可写）
+  projects/<workspace_id>/<project_id>/<group_ref>/   # DSH 会话 workspace（cwd，workspace-write 可写）
     code/                                            # repo_url 的 git 工作副本（可写）
     output/                                          # 任务产物
     knowledge/                                       # Go 同步的资料区（cwd 内，按只读约定使用）
@@ -124,7 +124,7 @@ projects.knowledge.path (local_docs) ──────┤
   - 使用临时目录 + rename 原子替换，避免模型读到半截文件；
   - 受管窗口记录在 `.projectworkspace-managed.json`（按 workspace/project/group），映射移除或项目删除时删除对应窗口目录；归档项目保留目录不更新；
   - `knowledge/` 位于窗口 cwd 内，使用 `workspace-write` 时模型技术上可写，靠提示词声明只读 + worker 按数据库/哈希重同步修复；需要强隔离时再改为外置只读区/ACL。
-- **项目配置里的「沙箱/工作区」关系**：开启 `workspace-write` 后，模型只能写自己窗口的 `projects/<workspace_id>/<project_id>/<group_id>/` 和私有临时目录；群文件/文档/图片资料放在该窗口的 `knowledge/`，不需要放开 `files.root`、整个代码仓目录或系统其它路径。
+- **项目配置里的「沙箱/工作区」关系**：开启 `workspace-write` 后，模型只能写自己窗口的 `projects/<workspace_id>/<project_id>/<group_ref>/` 和私有临时目录；群文件/文档/图片资料放在该窗口的 `knowledge/`，不需要放开 `files.root`、整个代码仓目录或系统其它路径。
 
 ### 5.3 图片入库与查看
 
@@ -226,12 +226,12 @@ projects.knowledge.path (local_docs) ──────┤
   - 根会话按 `(workspace_id, group_id)` 持久化 `harness_session_id`，重启后 `resume` 同一个会话，cwd 仍是该群窗口目录；
   - 子代理由 `subagent` spawn 从父会话派生，默认继承父会话 cwd；子代理自己的目录值随 continuation/restart 保留；
   - Windows ACL 的 workspace 写授权 SID 由 workspace 路径确定性生成，standing ACE 跨会话/进程重启复用；
-  - 因此只要窗口目录路径不变，下载/检出到 `projects/<workspace_id>/<project_id>/<group_id>/` 的文件在 3–4 小时内（包括 harness 重启后）都还在，模型继续在同一目录改代码。
+  - 因此只要窗口目录路径不变，下载/检出到 `projects/<workspace_id>/<project_id>/<group_ref>/` 的文件在 3–4 小时内（包括 harness 重启后）都还在，模型继续在同一目录改代码。
 - **根目录布局**：`harness.workspace_root` 唯一，下面按「机器人 × 项目 × 群」分窗口，每个窗口内装齐三类目录：
-  - `projects/<workspace_id>/<project_id>/<group_id>/`：会话 cwd，内含 `code/`（可写代码工作副本）、`output/`（任务产物）、`knowledge/`（Go 同步资料区，按只读约定使用）；
-  - 未关联项目的群沿用 `groups/<workspace_id>_<group_id>/` 兜底。
+  - `projects/<workspace_id>/<project_id>/<group_ref>/`：会话 cwd，内含 `code/`（可写代码工作副本）、`output/`（任务产物）、`knowledge/`（Go 同步资料区，按只读约定使用）；
+  - 未关联项目的群沿用 `groups/<workspace_id>_<group_ref>/` 兜底。
 - **并发改代码**：默认群窗口级共享目录，适合该群串行任务；若同一窗口同时有多个任务改代码，给任务子代理显式传 `cwd = <窗口目录>/tasks/<task_id>/`（`startActivation` 支持可选 `cwd`），目录内放独立 clone/copy。不要用 linked git worktree 作为任务目录（`.git` 在 workspace 外，Windows 下子进程不认 `additionalWritableRoots`），除非把 `.git` 放进任务目录或额外授权。
-- **目录稳定性与迁移**：已有会话的 cwd 在创建时写进会话头/日志，改 `workspace_root` 或移动项目/窗口目录不会让旧会话自动跟随；从旧 `projects/<project_id>/` 布局切到三维窗口布局后，开发阶段直接丢弃旧会话：数据库升级到 v22 时一次性清空旧 `harness_session_id`，插件下次收到群消息时按新窗口重建根会话；worker 同步时同时清理旧二维 `projects/<project_id>/` 与根 `knowledge/` 目录。
+- **目录稳定性与迁移**：已有会话的 cwd 在创建时写进会话头/日志，改 `workspace_root` 或移动项目/窗口目录不会让旧会话自动跟随；从旧 `projects/<project_id>/` 布局切到三维窗口布局后，开发阶段直接丢弃旧会话：数据库升级到 v22 时一次性清空旧 `harness_session_id`，插件下次收到群消息时按新窗口重建根会话；worker 同步时同时清理旧二维 `projects/<project_id>/` 与根 `knowledge/` 目录。v23 把群目录段改为群短号 `g<groups.id>`（如 `g12`）时同样清空旧会话映射，并由 worker 把旧平台 `group_id` 目录整体改名迁移到群短号目录。
 - **清理**：`tasks/<task_id>/` 按保留期清理（如成功/取消后保留 24–72 小时，期间可继续改）；群映射移除或项目删除时清理对应窗口受管目录，归档项目保留目录不更新。
 
 ## 6. 实施阶段
@@ -240,7 +240,7 @@ projects.knowledge.path (local_docs) ──────┤
 
 - [x] `state.ProjectKnowledgeConfig` 增加 `repo_url`（及预留 `repo_ref`/`repo_path`），`normalizeKnowledge` 校验、前端项目弹窗与卡片、类型与语言包、单测/e2e；
 - [x] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（`local_docs`）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
-- [x] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_id>/{code,output,knowledge}` 布局；
+- [x] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_ref>/{code,output,knowledge}` 布局；
 - [x] 窗口隔离：`projectworkspace` worker 按活跃 `project_groups` 映射逐 `(workspace_id, project_id, group_id)` 同步；state 投影/消息查询、MCP 搜索/附件/文件/图片查看均按当前 `(workspace_id, group_id)` 收口；
 - [x] MCP 聊天查询：`state` 搜索/上下文方法 + `knowledge.Service` + `mcpserver/knowledge.go` 工具注册 + 单测；
 - [x] 插件提示词更新（聊天走 MCP、资料读 `knowledge/`），保留文件 MCP 工具兼容；
@@ -262,10 +262,10 @@ projects.knowledge.path (local_docs) ──────┤
 ## 7. 验收标准
 
 1. 项目配置能保存/展示/回显 `knowledge.repo_url`，非法 URL 被拒绝；
-2. 配置 repo_url 后，`projects/<workspace_id>/<project_id>/<group_id>/code/` 出现仓库工作副本，更新仓库后能增量同步；失败不破坏已有副本并可在日志/状态看到原因；
+2. 配置 repo_url 后，`projects/<workspace_id>/<project_id>/<group_ref>/code/` 出现仓库工作副本，更新仓库后能增量同步；失败不破坏已有副本并可在日志/状态看到原因；
 3. 群文件/本地 docs 同步到当前窗口的 `knowledge/files|docs/`，manifest 含来源消息、发送人、时间与相对当前 cwd 的路径（`knowledge/...`）；模型提示词指引读本地文件而不是反复调 MCP；
 4. 根会话与子代理通过 `search_project_messages` 只能检索当前 scope 所属群的聊天（支持时间/关键词/分页），通过 `get_message_context` 取同群上下文；跨项目/跨群 `scope`、`m<id>`、`g<id>` 越权被拒绝；
-5. 同一项目映射多个群时，各自 `projects/<workspace_id>/<project_id>/<group_id>/` 的 `code/`、`output/`、`knowledge/` 与 MCP 查询/附件/图片完全隔离；聊天结果附件路径为 `knowledge/...`，模型可直接本地读取；
+5. 同一项目映射多个群时，各自 `projects/<workspace_id>/<project_id>/<group_ref>/` 的 `code/`、`output/`、`knowledge/` 与 MCP 查询/附件/图片完全隔离；聊天结果附件路径为 `knowledge/...`，模型可直接本地读取；
 6. 在支持的环境用 `workspace-write` 启动 harness，pwsh/文件工具/MCP/产物写入当前窗口目录正常；Windows 记录所需权限前提；
 7. RAG 相关配置/代码不新增（保持现有 `rag` 校验不变，不做实现）。
 
@@ -276,7 +276,7 @@ projects.knowledge.path (local_docs) ──────┤
 - **图片查看能力**：需实测 DSH 原生 read 工具是否返回图像内容，决定是否保留 `view_image`。
 - **Windows 沙箱**：`workspace-write` 的 ACL 权限前提需在真实部署账号下验证；暂不能开启时维持 `danger-full-access`，并明确风险。
 - **工作区被模型修改**：`knowledge/` 位于窗口 cwd 内，靠提示词约定只读 + worker 按数据库/哈希重同步修复；必要时后续把资料区做外置只读挂载/权限隔离。
-- **工作区路径一致性**：Go worker 与插件必须使用同一 `session_dir` 与 `projects/<workspace_id>/<project_id>/<group_id>/` 命名规则，集中常量化并加测试覆盖。
+- **工作区路径一致性**：Go worker 与插件必须使用同一 `session_dir` 与 `projects/<workspace_id>/<project_id>/<group_ref>/` 命名规则，集中常量化并加测试覆盖。
 - **旧会话迁移**：从旧 `projects/<project_id>/` 切换后不保留旧会话；schema v22 升级时清空所有旧 `harness_session_id`，旧二维工作区目录在 worker 同步时清理，新会话按三维窗口目录重建。
 
 ## 9. 明确不做

@@ -11,7 +11,7 @@ const DefaultWorkspaceRoot = "data/superagent-sessions"
 // ResolveWorkspaceRoot 把配置的 harness.workspace_root 解析成绝对路径：
 // 空值用默认 data/superagent-sessions；相对路径按 workDir（通常是程序工作目录）解析。
 // 返回值同时作为 harness.Options.SessionDir（注入 GOOD_REVIEW_SESSION_CWD）与 Go worker 的根目录，
-// 保证插件群窗口目录与 Go 投影目录（projects/<workspace_id>/<project_id>/<group_id>/）一致。
+// 保证插件群窗口目录与 Go 投影目录（projects/<workspace_id>/<project_id>/<group_ref>/）一致。
 func ResolveWorkspaceRoot(workDir, configured string) string {
 	root := strings.TrimSpace(configured)
 	if root == "" {

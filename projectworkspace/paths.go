@@ -1,7 +1,7 @@
 // Package projectworkspace 把项目知识投影到 harness 群窗口工作区：
 //
 //	<workspace_root>/
-//	  projects/<workspace_id>/<project_id>/<group_id>/   会话 cwd（workspace-write 可写）
+//	  projects/<workspace_id>/<project_id>/<group_ref>/   会话 cwd（workspace-write 可写）
 //	    code/                                             由 repo_url 初始化/更新的 git 工作副本
 //	    output/                                           任务产物
 //	    knowledge/                                        Go 同步的资料区（cwd 内，按只读约定使用）
@@ -11,6 +11,7 @@
 //	      manifest.json                                   给模型看的资料索引（路径相对会话 cwd）
 //	      .sync.json                                      各来源同步状态 / 错误 / 版本
 //
+// group_ref 是群短号 g<groups.id>（如 g12），不再使用平台长 group_id，避免目录名过长。
 // 同一项目映射多个群、或不同机器人账号映射各自的群时，窗口目录按三维路径完全隔离。
 // 插件侧使用同一套路径分段清洗规则；相对路径统一用 /。
 package projectworkspace
@@ -20,6 +21,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"good-review-master/state"
 )
 
 const (
@@ -81,26 +84,38 @@ func PathSegment(value, fallback string) string {
 	return cleaned
 }
 
-// WindowDir 群窗口会话 cwd 绝对路径：<root>/projects/<workspace_id>/<project_id>/<group_id>。
-// 三个路径分段都会按 PathSegment 清洗，与插件侧 workspaceSpecFor 保持一致。
-func WindowDir(workspaceRoot, workspaceID, projectID, groupID string) string {
+// WindowDir 群窗口会话 cwd 绝对路径：<root>/projects/<workspace_id>/<project_id>/<group_ref>。
+// groupRef 传群短号 g<groups.id>（如 g12）；三个路径分段都会按 PathSegment 清洗，
+// 与插件侧 workspaceSpecFor 保持一致。
+func WindowDir(workspaceRoot, workspaceID, projectID, groupRef string) string {
 	return filepath.Join(
 		workspaceRoot,
 		ProjectsDirName,
 		PathSegment(workspaceID, "workspace"),
 		PathSegment(projectID, "project"),
-		PathSegment(groupID, "group"),
+		PathSegment(groupRef, "group"),
 	)
 }
 
+// GroupDirSegment 返回群窗口目录的群分段：群短号 g<groups.id>（如 g12）。
+// 群行缺失时 GroupRef 会补建；仍取不到（如 state 不可用）则退回清洗后的平台群号。
+func GroupDirSegment(store *state.Store, workspaceID, groupID string) string {
+	if store != nil {
+		if ref := store.GroupRef(workspaceID, groupID); ref != "" {
+			return ref
+		}
+	}
+	return PathSegment(groupID, "group")
+}
+
 // ProjectDir 兼容旧调用名，等价于 WindowDir（群窗口 cwd）。
-func ProjectDir(workspaceRoot, workspaceID, projectID, groupID string) string {
-	return WindowDir(workspaceRoot, workspaceID, projectID, groupID)
+func ProjectDir(workspaceRoot, workspaceID, projectID, groupRef string) string {
+	return WindowDir(workspaceRoot, workspaceID, projectID, groupRef)
 }
 
 // KnowledgeDir 群窗口资料区绝对路径（窗口 cwd 下的 knowledge/）。
-func KnowledgeDir(workspaceRoot, workspaceID, projectID, groupID string) string {
-	return filepath.Join(WindowDir(workspaceRoot, workspaceID, projectID, groupID), KnowledgeDirName)
+func KnowledgeDir(workspaceRoot, workspaceID, projectID, groupRef string) string {
+	return filepath.Join(WindowDir(workspaceRoot, workspaceID, projectID, groupRef), KnowledgeDirName)
 }
 
 // RelativeMaterialPath 从群窗口会话 cwd 到资料区文件的相对路径（/ 分隔）。

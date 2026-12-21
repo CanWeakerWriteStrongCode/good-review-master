@@ -13,12 +13,12 @@ import (
 // syncProjectImages 把当前群窗口已下载的群图片投影到该窗口的 knowledge/images/。
 // 优先硬链接内容寻址 blob（失败则复制），并附带 image_notes 的全局文字描述；
 // 清理已不在当前窗口集合中的旧投影文件。
-func syncProjectImages(store *state.Store, filesRoot, workspaceRoot, projectID, workspaceID, groupID string) ([]ManifestEntry, error) {
+func syncProjectImages(store *state.Store, filesRoot, workspaceRoot, projectID, workspaceID, groupID, groupSeg string) ([]ManifestEntry, error) {
 	rows, err := store.ListDownloadedProjectImages(projectID, workspaceID, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("读取群窗口群图片失败：%w", err)
 	}
-	knowledgeDir := KnowledgeDir(workspaceRoot, workspaceID, projectID, groupID)
+	knowledgeDir := KnowledgeDir(workspaceRoot, workspaceID, projectID, groupSeg)
 	imagesDir := filepath.Join(knowledgeDir, ImagesDirName)
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建资料 images 目录失败：%w", err)

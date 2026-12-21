@@ -8,7 +8,7 @@ import (
 )
 
 // Manifest 是给 DSH 模型直接读取的资料索引（窗口 cwd 下的 knowledge/manifest.json）。
-// path 统一相对当前群窗口会话 cwd（projects/<workspace_id>/<project_id>/<group_id>/），
+// path 统一相对当前群窗口会话 cwd（projects/<workspace_id>/<project_id>/<group_ref>/），
 // 资料区在 knowledge/ 下，代码工作副本在可写区的 code/ 下。
 type Manifest struct {
 	WorkspaceID string          `json:"workspace_id"`

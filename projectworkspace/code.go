@@ -25,11 +25,11 @@ const (
 // syncProjectCode 把 knowledge.repo_url 对应的标准 git 仓库同步到当前群窗口的
 // code/（会话可写区）。只有直接更新成功才覆盖旧副本；
 // clone/更新失败保留上一版副本并返回错误，由 worker 写入 .sync.json。
-func syncProjectCode(ctx context.Context, knowledge state.ProjectKnowledgeConfig, prevState SourceState, prevManifest *Manifest, workspaceRoot, projectID, workspaceID, groupID string) (*ManifestEntry, SourceState) {
+func syncProjectCode(ctx context.Context, knowledge state.ProjectKnowledgeConfig, prevState SourceState, prevManifest *Manifest, workspaceRoot, projectID, workspaceID, groupSeg string) (*ManifestEntry, SourceState) {
 	url := strings.TrimSpace(knowledge.RepoURL)
 	ref := strings.TrimSpace(knowledge.RepoRef)
 	repoPath := strings.TrimSpace(knowledge.RepoPath)
-	projectDir := ProjectDir(workspaceRoot, workspaceID, projectID, groupID)
+	projectDir := ProjectDir(workspaceRoot, workspaceID, projectID, groupSeg)
 	dest := filepath.Join(projectDir, CodeDirName)
 	stateOut := SourceState{RepoURL: url, RepoRef: ref, RepoPath: repoPath}
 

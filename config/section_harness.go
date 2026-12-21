@@ -33,7 +33,7 @@ type harnessSection struct {
 	// 同时兼容旧的单值写法（同时作用于 Windows 与 Linux）。
 	SandboxMode harnessSandboxModeSection `yaml:"sandbox_mode"`
 	// WorkspaceRoot harness 项目工作区根目录（默认 data/superagent-sessions，相对路径按程序工作目录解析）。
-	// 下按群窗口分 projects/<workspace_id>/<project_id>/<group_id>/（会话 cwd），
+	// 下按群窗口分 projects/<workspace_id>/<project_id>/<group_ref>/（会话 cwd），
 	// 每个窗口内含 code/、output/ 与 knowledge/（Go 同步的资料区，只读约定）；
 	// 与插件 GOOD_REVIEW_SESSION_CWD 使用同一根目录约定；上线后应保持固定，改动后旧会话 cwd 不会自动跟随。
 	WorkspaceRoot string `yaml:"workspace_root"`

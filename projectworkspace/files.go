@@ -14,12 +14,12 @@ import (
 
 // syncProjectFiles 把当前群窗口已下载的群文件投影到该窗口的 knowledge/files/。
 // 优先硬链接内容寻址 blob（失败则复制），清理已不在当前窗口集合中的旧投影文件。
-func syncProjectFiles(store *state.Store, filesRoot, workspaceRoot, projectID, workspaceID, groupID string) ([]ManifestEntry, error) {
+func syncProjectFiles(store *state.Store, filesRoot, workspaceRoot, projectID, workspaceID, groupID, groupSeg string) ([]ManifestEntry, error) {
 	rows, err := store.ListDownloadedProjectFiles(projectID, workspaceID, groupID)
 	if err != nil {
 		return nil, fmt.Errorf("读取群窗口群文件失败：%w", err)
 	}
-	knowledgeDir := KnowledgeDir(workspaceRoot, workspaceID, projectID, groupID)
+	knowledgeDir := KnowledgeDir(workspaceRoot, workspaceID, projectID, groupSeg)
 	filesDir := filepath.Join(knowledgeDir, FilesDirName)
 	if err := os.MkdirAll(filesDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建资料 files 目录失败：%w", err)

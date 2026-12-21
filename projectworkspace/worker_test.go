@@ -114,6 +114,10 @@ func (e *workspaceEnv) mapGroup(t *testing.T, projectID, workspaceID, groupID st
 	}
 }
 
+func (e *workspaceEnv) groupSeg(workspaceID, groupID string) string {
+	return GroupDirSegment(e.store, workspaceID, groupID)
+}
+
 func (e *workspaceEnv) syncOnce(t *testing.T) (int, int) {
 	t.Helper()
 	e.now += 60
@@ -870,5 +874,66 @@ func Test项目删除与解除映射清理窗口归档保留(t *testing.T) {
 	sort.Strings(want)
 	if strings.Join(managed.Windows, ",") != strings.Join(want, ",") {
 		t.Fatalf("受管窗口列表 = %+v，want %+v", managed.Windows, want)
+	}
+}
+
+// 群窗口目录段用群短号 g<groups.id>（如 g12），不再用平台长 group_id；
+// 旧布局目录会在同步前整体迁移到新目录，保留已有 code/output/knowledge 内容。
+func Test窗口目录使用群短号并迁移旧目录(t *testing.T) {
+	env := newWorkspaceEnv(t)
+	env.saveProjectKnowledge(t, "proj_short", state.ProjectKnowledgeConfig{})
+	const longGroupID = "8528FBB0C8E9C1100E4716893CE6A667"
+	env.mapGroup(t, "proj_short", "ws1", longGroupID)
+	groupSeg := env.groupSeg("ws1", longGroupID)
+	if !strings.HasPrefix(groupSeg, "g") || len(groupSeg) >= len(longGroupID) {
+		t.Fatalf("群目录分段应为短号 g<id>，实际 %q", groupSeg)
+	}
+
+	legacyDir := WindowDir(env.workspaceRoot, "ws1", "proj_short", longGroupID)
+	legacyMarker := filepath.Join(legacyDir, KnowledgeDirName, "keep.txt")
+	if err := os.MkdirAll(filepath.Dir(legacyMarker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyMarker, []byte("legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟插件抢在 worker 前把新目录建成了空壳（只有空的 code/output/knowledge）：
+	// worker 迁移时应清掉空壳，把旧目录整体改名过来，旧内容不能丢。
+	newDir := WindowDir(env.workspaceRoot, "ws1", "proj_short", groupSeg)
+	for _, sub := range []string{CodeDirName, OutputDirName, KnowledgeDirName} {
+		if err := os.MkdirAll(filepath.Join(newDir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 模拟旧版本 worker 写下的受管窗口列表：旧目录在清理范围内，但必须先被迁移而不是删掉。
+	if err := writeJSONAtomic(filepath.Join(env.workspaceRoot, managedStateFileName),
+		managedState{Windows: []string{"projects/ws1/proj_short/" + longGroupID}}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if synced, failed := env.syncOnce(t); synced != 1 || failed != 0 {
+		t.Fatalf("SyncOnce = (%d, %d)，want (1, 0)", synced, failed)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("旧平台 group_id 目录应已迁移：%v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(newDir, KnowledgeDirName, "keep.txt")); err != nil || string(data) != "legacy" {
+		t.Fatalf("迁移后旧内容应保留：%q, %v", string(data), err)
+	}
+	assertWindowDirs(t, env.workspaceRoot, "ws1", "proj_short", groupSeg)
+	if _, err := os.Stat(filepath.Join(newDir, KnowledgeDirName, ManifestFileName)); err != nil {
+		t.Fatalf("新目录应写入 manifest：%v", err)
+	}
+	managedData, err := os.ReadFile(filepath.Join(env.workspaceRoot, managedStateFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var managed managedState
+	if err := json.Unmarshal(managedData, &managed); err != nil {
+		t.Fatal(err)
+	}
+	want := "projects/ws1/proj_short/" + groupSeg
+	if len(managed.Windows) != 1 || managed.Windows[0] != want {
+		t.Fatalf("受管窗口列表 = %+v，want [%s]", managed.Windows, want)
 	}
 }

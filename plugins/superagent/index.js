@@ -593,11 +593,14 @@ export function apply(ctx) {
   }
 
   // DSH 侧边栏按 Workspace（目录）给会话分组：每个群窗口（机器人 × 项目 × 群）对应独立目录，
-  // 路径与 Go projectworkspace worker 的 WindowDir 对齐：projects/<workspace_id>/<project_id>/<group_id>/；
-  // 未关联项目的群按 groups/<workspace_id>_<group_id>/ 兜底。
+  // 路径与 Go projectworkspace worker 的 WindowDir 对齐：projects/<workspace_id>/<project_id>/<group_ref>/；
+  // group_ref 是群短号 g<groups.id>（如 g12），不再用平台长 group_id；缺失时才退回平台群号。
+  // 未关联项目的群按 groups/<workspace_id>_<group_ref>/ 兜底。
   function workspaceSpecFor(mapping) {
     const workspaceKey = safePathSegment(mapping?.workspace_id, 'workspace')
-    const groupKey = safePathSegment(mapping?.group_id, 'group')
+    const groupRef = safePathSegment(mapping?.group_ref, '')
+    const legacyGroupKey = safePathSegment(mapping?.group_id, 'group')
+    const groupKey = groupRef !== '' ? groupRef : legacyGroupKey
     const projectId = String(mapping?.project_id ?? '').trim()
     const projectName = String(mapping?.project_name ?? '').trim()
     if (projectId !== '') {
@@ -605,6 +608,7 @@ export function apply(ctx) {
       const groupSuffix = mapping?.group_name ? ` @ ${mapping.group_name}` : ''
       return {
         dir: path.join('projects', workspaceKey, projectKey, groupKey),
+        legacyDir: groupKey === legacyGroupKey ? '' : path.join('projects', workspaceKey, projectKey, legacyGroupKey),
         title: `${projectName || projectId}${groupSuffix}`,
       }
     }
@@ -613,6 +617,7 @@ export function apply(ctx) {
       : (mapping?.group_name || '未关联项目')
     return {
       dir: path.join('groups', `${workspaceKey}_${groupKey}`),
+      legacyDir: groupKey === legacyGroupKey ? '' : path.join('groups', `${workspaceKey}_${legacyGroupKey}`),
       title,
     }
   }
@@ -623,6 +628,16 @@ export function apply(ctx) {
     const spec = workspaceSpecFor(mapping)
     const dir = path.join(sessionCwd, spec.dir)
     try {
+      // 旧布局目录段是平台长 group_id；新布局用群短号 g<groups.id>。先整体改名再创建，
+      // 避免先建出空的新目录导致旧目录里的 code/output/knowledge 被 worker 当孤儿清理。
+      if (spec.legacyDir !== '') {
+        const legacyDir = path.join(sessionCwd, spec.legacyDir)
+        if (!fs.existsSync(dir) && fs.existsSync(legacyDir)) {
+          fs.mkdirSync(path.dirname(dir), { recursive: true })
+          fs.renameSync(legacyDir, dir)
+          ctx.logger?.info?.(`superagent: 已迁移旧工作区目录到群短号：${legacyDir} → ${dir}`)
+        }
+      }
       fs.mkdirSync(dir, { recursive: true })
       for (const sub of ['code', 'output', 'knowledge']) {
         fs.mkdirSync(path.join(dir, sub), { recursive: true })

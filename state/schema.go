@@ -20,7 +20,7 @@ const (
 	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
 	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
 	// 需要另外补显式迁移步骤。
-	schemaVersion = 22
+	schemaVersion = 23
 
 	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
 	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
@@ -440,9 +440,11 @@ func migrate(db *gorm.DB, where string) error {
 			return err
 		}
 
-		// v22：工作区从二维 projects/<project_id>/ 切成群窗口三维目录，旧根会话的 cwd 固定在旧布局；
-		// 开发阶段不保留旧会话，一次性清空映射，由插件在下次收到群消息时按新窗口重建根会话。
-		if version > 0 && version < 22 {
+		// v22：工作区从二维 projects/<project_id>/ 切成群窗口三维目录；
+		// v23：群窗口目录段由平台 group_id 改成群短号 g<groups.id>（如 g12）。
+		// 旧根会话的 cwd 固定在旧路径，开发阶段不保留旧会话，一次性清空映射，
+		// 由插件在下次收到群消息时按新窗口重建根会话。
+		if version > 0 && version < 23 {
 			if err := tx.Exec(`UPDATE group_settings SET harness_session_id = '' WHERE harness_session_id <> ''`).Error; err != nil {
 				return fmt.Errorf("清理旧 harness 会话映射失败：%w", err)
 			}

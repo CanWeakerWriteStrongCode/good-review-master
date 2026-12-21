@@ -3,9 +3,9 @@
 // 后台 worker 与 groupfiles.Worker 类似：启动时全量扫描一次，之后定时（默认 2 分钟）增量同步；
 // 按 active 项目的 (workspace_id, project_id, group_id) 群窗口逐个同步，窗口之间互不影响。同步内容：
 //
-//	projects/<workspace_id>/<project_id>/<group_id>/code/        repo_url 的 git 浅克隆/更新（可写区）
-//	projects/<workspace_id>/<project_id>/<group_id>/output/      任务产物目录
-//	projects/<workspace_id>/<project_id>/<group_id>/knowledge/  当前群窗口资料区（按只读约定）
+//	projects/<workspace_id>/<project_id>/<group_ref>/code/        repo_url 的 git 浅克隆/更新（可写区）
+//	projects/<workspace_id>/<project_id>/<group_ref>/output/      任务产物目录
+//	projects/<workspace_id>/<project_id>/<group_ref>/knowledge/  当前群窗口资料区（按只读约定）
 //	  files/     当前群窗口已下载群文件（硬链接/复制 + manifest）
 //	  images/    当前群窗口已下载群图片（硬链接/复制 + manifest + 描述）
 //	  docs/      local_docs 目录增量复制（逐窗口各一份）
@@ -91,21 +91,21 @@ func (w *Worker) scanAndLog(ctx context.Context, first bool) {
 	}
 }
 
-// windowRel 返回窗口相对 workspace 根的受管路径（/ 分隔）：projects/<ws>/<project>/<group>。
-// 路径分段统一按 PathSegment 清洗，与插件 safePathSegment 对齐；空分段视为非法。
-func windowRel(mapping state.ProjectGroup) (string, bool) {
+// windowRel 返回窗口相对 workspace 根的受管路径（/ 分隔）：projects/<ws>/<project>/<group_ref>。
+// groupSeg 是群短号 g<groups.id>（如 g12）；路径分段统一按 PathSegment 清洗，与插件 safePathSegment 对齐。
+func windowRel(mapping state.ProjectGroup, groupSeg string) (string, bool) {
 	wsRaw := strings.TrimSpace(mapping.WorkspaceID)
 	projRaw := strings.TrimSpace(mapping.ProjectID)
-	groupRaw := strings.TrimSpace(mapping.GroupID)
-	if wsRaw == "" || projRaw == "" || groupRaw == "" {
+	groupSeg = strings.TrimSpace(groupSeg)
+	if wsRaw == "" || projRaw == "" || groupSeg == "" {
 		return "", false
 	}
 	ws := PathSegment(wsRaw, "workspace")
 	proj := PathSegment(projRaw, "project")
-	group := PathSegment(groupRaw, "group")
-	if ws != wsRaw || proj != projRaw || group != groupRaw {
+	group := PathSegment(groupSeg, "group")
+	if ws != wsRaw || proj != projRaw {
 		logutil.Warn("项目工作区路径分段包含非法字符，已按规则清洗",
-			"workspace_id", wsRaw, "project_id", projRaw, "group_id", groupRaw)
+			"workspace_id", wsRaw, "project_id", projRaw, "group_ref", groupSeg)
 	}
 	return ProjectsDirName + "/" + ws + "/" + proj + "/" + group, true
 }
@@ -135,8 +135,9 @@ func (w *Worker) SyncOnce(ctx context.Context) (synced, failed int) {
 		return 0, 0
 	}
 	type windowTask struct {
-		mapping state.ProjectGroup
-		project state.Project
+		mapping  state.ProjectGroup
+		project  state.Project
+		groupSeg string
 	}
 	keep := make(map[string]struct{}, len(mappings))
 	tasks := make([]windowTask, 0, len(mappings))
@@ -146,7 +147,8 @@ func (w *Worker) SyncOnce(ctx context.Context) (synced, failed int) {
 			// 项目已删除但映射残留时不再保留/同步该窗口。
 			continue
 		}
-		rel, ok := windowRel(mapping)
+		groupSeg := GroupDirSegment(w.store, mapping.WorkspaceID, mapping.GroupID)
+		rel, ok := windowRel(mapping, groupSeg)
 		if !ok {
 			if project.Status == state.ProjectStatusActive {
 				failed++
@@ -157,17 +159,15 @@ func (w *Worker) SyncOnce(ctx context.Context) (synced, failed int) {
 		}
 		keep[rel] = struct{}{}
 		if project.Status == state.ProjectStatusActive {
-			tasks = append(tasks, windowTask{mapping: mapping, project: project})
+			tasks = append(tasks, windowTask{mapping: mapping, project: project, groupSeg: groupSeg})
 		}
 	}
-	w.cleanupOrphans(root, keep)
-	w.cleanupLegacyLayout(root, keep)
 	for _, task := range tasks {
 		if ctx.Err() != nil {
 			break
 		}
 		unlock := w.lockWindow(task.mapping)
-		err := w.syncWindow(ctx, root, task.project, task.mapping)
+		err := w.syncWindow(ctx, root, task.project, task.mapping, task.groupSeg)
 		unlock()
 		if err != nil {
 			failed++
@@ -179,6 +179,10 @@ func (w *Worker) SyncOnce(ctx context.Context) (synced, failed int) {
 		}
 		synced++
 	}
+	// 清理放在同步之后：syncWindow 会先把旧布局（平台 group_id 目录）迁移成群短号目录，
+	// 再清理已不在 keep 中的历史窗口目录，避免旧目录内容在迁移前被删掉。
+	w.cleanupOrphans(root, keep)
+	w.cleanupLegacyLayout(root, keep)
 	return synced, failed
 }
 
@@ -207,12 +211,13 @@ func (w *Worker) SyncProject(ctx context.Context, projectID string) error {
 		if ctx.Err() != nil {
 			break
 		}
-		if _, ok := windowRel(mapping); !ok {
+		groupSeg := GroupDirSegment(w.store, mapping.WorkspaceID, mapping.GroupID)
+		if _, ok := windowRel(mapping, groupSeg); !ok {
 			errs = append(errs, fmt.Sprintf("群窗口映射非法：%s/%s/%s", mapping.WorkspaceID, mapping.ProjectID, mapping.GroupID))
 			continue
 		}
 		unlock := w.lockWindow(mapping)
-		err := w.syncWindow(ctx, root, project, mapping)
+		err := w.syncWindow(ctx, root, project, mapping, groupSeg)
 		unlock()
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s/%s: %v", mapping.WorkspaceID, mapping.GroupID, err))
@@ -232,12 +237,67 @@ func (w *Worker) lockWindow(mapping state.ProjectGroup) func() {
 	return mu.Unlock
 }
 
-func (w *Worker) syncWindow(ctx context.Context, root string, project state.Project, mapping state.ProjectGroup) error {
+// isEmptyWindowShell 判断目录是否只是插件预建的空窗口壳（仅含空的 code/output/knowledge）。
+// 用于旧目录迁移时：若新目录已被插件抢先建成空壳，可安全删掉空壳再把旧目录改名过来。
+func isEmptyWindowShell(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	allowed := map[string]bool{CodeDirName: true, OutputDirName: true, KnowledgeDirName: true}
+	for _, entry := range entries {
+		if !entry.IsDir() || !allowed[entry.Name()] {
+			return false
+		}
+		children, err := os.ReadDir(filepath.Join(dir, entry.Name()))
+		if err != nil || len(children) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// migrateLegacyGroupDir 把旧布局 <root>/projects/<ws>/<proj>/<平台 group_id>/ 整体改名到
+// <group_ref> 目录，保留 code/output/knowledge；旧目录不存在时不动。
+func (w *Worker) migrateLegacyGroupDir(root string, mapping state.ProjectGroup, groupSeg string) {
+	oldSeg := PathSegment(mapping.GroupID, "group")
+	if oldSeg == "" || oldSeg == groupSeg {
+		return
+	}
+	newDir := WindowDir(root, mapping.WorkspaceID, mapping.ProjectID, groupSeg)
+	oldDir := WindowDir(root, mapping.WorkspaceID, mapping.ProjectID, oldSeg)
+	if info, err := os.Stat(oldDir); err != nil || !info.IsDir() {
+		return
+	}
+	if _, err := os.Stat(newDir); err == nil {
+		if !isEmptyWindowShell(newDir) {
+			return
+		}
+		if err := removeDir(newDir); err != nil {
+			logutil.Warn("迁移群窗口工作区目录失败：清理空的新目录失败", "dir", newDir, "err", err)
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(newDir), 0o755); err != nil {
+		logutil.Warn("迁移群窗口工作区目录失败：创建父目录失败", "dir", newDir, "err", err)
+		return
+	}
+	if err := os.Rename(oldDir, newDir); err != nil {
+		logutil.Warn("迁移群窗口工作区目录失败", "from", oldDir, "to", newDir, "err", err)
+		return
+	}
+	logutil.Info("已迁移群窗口工作区目录到群短号", "from", oldDir, "to", newDir)
+}
+
+func (w *Worker) syncWindow(ctx context.Context, root string, project state.Project, mapping state.ProjectGroup, groupSeg string) error {
 	projectID := project.ProjectID
 	workspaceID := mapping.WorkspaceID
 	groupID := mapping.GroupID
-	windowDir := WindowDir(root, workspaceID, projectID, groupID)
-	knowledgeDir := KnowledgeDir(root, workspaceID, projectID, groupID)
+	w.migrateLegacyGroupDir(root, mapping, groupSeg)
+	windowDir := WindowDir(root, workspaceID, projectID, groupSeg)
+	knowledgeDir := KnowledgeDir(root, workspaceID, projectID, groupSeg)
 	if err := os.MkdirAll(knowledgeDir, 0o755); err != nil {
 		return fmt.Errorf("创建群窗口 knowledge 目录失败：%w", err)
 	}
@@ -273,11 +333,11 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	now := w.now().Unix()
 	knowledge := project.KnowledgeConfig()
 
-	filesEntries, filesErr := syncProjectFiles(w.store, w.filesRoot(), root, projectID, workspaceID, groupID)
-	imagesEntries, imagesErr := syncProjectImages(w.store, w.filesRoot(), root, projectID, workspaceID, groupID)
-	docsEntries, docsErr := syncProjectDocs(knowledge, &prevManifest, root, projectID, workspaceID, groupID)
+	filesEntries, filesErr := syncProjectFiles(w.store, w.filesRoot(), root, projectID, workspaceID, groupID, groupSeg)
+	imagesEntries, imagesErr := syncProjectImages(w.store, w.filesRoot(), root, projectID, workspaceID, groupID, groupSeg)
+	docsEntries, docsErr := syncProjectDocs(knowledge, &prevManifest, root, projectID, workspaceID, groupSeg)
 	codePrev := prevSource(SourceCode)
-	codeEntry, codeState := syncProjectCode(ctx, knowledge, codePrev, &prevManifest, root, projectID, workspaceID, groupID)
+	codeEntry, codeState := syncProjectCode(ctx, knowledge, codePrev, &prevManifest, root, projectID, workspaceID, groupSeg)
 	// repo_url 清空时 syncProjectCode 会删除旧工作副本；窗口仍固定保留空 code/ 目录。
 	codeDir := filepath.Join(windowDir, CodeDirName)
 	if _, err := os.Stat(codeDir); os.IsNotExist(err) {
@@ -443,6 +503,10 @@ func (w *Worker) cleanupOrphans(root string, keep map[string]struct{}) {
 		}
 		dir := filepath.Join(root, filepath.FromSlash(rel))
 		if !withinDir(filepath.Join(root, ProjectsDirName), dir) {
+			continue
+		}
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			// 已被迁移到新群短号目录（或人工移走），无需再删。
 			continue
 		}
 		if err := removeDir(dir); err != nil {

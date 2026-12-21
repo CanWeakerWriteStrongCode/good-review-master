@@ -15,8 +15,8 @@ import (
 // syncProjectDocs 递归同步 knowledge.type=local_docs 的本地文档目录到
 // 当前群窗口的 knowledge/docs/：跳过 .git 与符号链接，按 size+mtime 增量复制，清理已删除文件。
 // 源目录不可用时保留已有副本并在返回错误中说明。
-func syncProjectDocs(knowledge state.ProjectKnowledgeConfig, prevManifest *Manifest, workspaceRoot, projectID, workspaceID, groupID string) ([]ManifestEntry, error) {
-	knowledgeDir := KnowledgeDir(workspaceRoot, workspaceID, projectID, groupID)
+func syncProjectDocs(knowledge state.ProjectKnowledgeConfig, prevManifest *Manifest, workspaceRoot, projectID, workspaceID, groupSeg string) ([]ManifestEntry, error) {
+	knowledgeDir := KnowledgeDir(workspaceRoot, workspaceID, projectID, groupSeg)
 	docsDir := filepath.Join(knowledgeDir, DocsDirName)
 	if knowledge.Type != "local_docs" {
 		// 知识类型已不是 local_docs：清掉旧的 docs 投影，避免模型误用过期文档。

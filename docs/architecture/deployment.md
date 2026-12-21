@@ -89,11 +89,11 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 ## DeepSeek harness 与项目知识工作区
 
 - **启动与重启**：`harness.auto_start` 只负责确保 DSH 在线；已在线就直接复用，不因插件指纹变化自动重启（重启会打断在途会话和目录亲和）。插件/配置更新后需要手动执行 `restart_harness.bat`（等价于 `scripts/start_harness.ps1 -Restart`）：停 DSH、同步 profile 插件、再启动。
-- **统一工作区根目录**：`harness.workspace_root`（默认 `data/superagent-sessions`）同时注入 DSH 的 `GOOD_REVIEW_SESSION_CWD` 并供 Go 的 `projectworkspace` worker 使用。每个 `(workspace_id, project_id, group_id)` 一个独立群窗口：
-  - `projects/<workspace_id>/<project_id>/<group_id>/`：DSH 会话 cwd（可写区），`code/` 放 `repo_url` 对应 git 工作副本（按窗口独立克隆），`output/` 放任务产物；
+- **统一工作区根目录**：`harness.workspace_root`（默认 `data/superagent-sessions`）同时注入 DSH 的 `GOOD_REVIEW_SESSION_CWD` 并供 Go 的 `projectworkspace` worker 使用。每个 `(workspace_id, project_id, group_id)` 一个独立群窗口（目录里的 `<group_ref>` 是群短号 `g<groups.id>`，如 `g12`）：
+  - `projects/<workspace_id>/<project_id>/<group_ref>/`：DSH 会话 cwd（可写区），`code/` 放 `repo_url` 对应 git 工作副本（按窗口独立克隆），`output/` 放任务产物；
   - 同一窗口内 `knowledge/`：Go 同步的资料区（位于 cwd 内，按只读约定使用），包含 `manifest.json`、`.sync.json`、`files/`、`images/`、`docs/`；同一项目的不同群窗口各自独立投影互不混用；
-  - 未关联项目的群使用 `groups/<workspace_id>_<group_id>/` 兜底（插件侧建 `code/`、`output/`、`knowledge/`）。
-  - 旧二维布局不保留：数据库升级到 schema v22 时一次性清空旧 `harness_session_id`（插件按新窗口重建会话），worker 同步时清理旧 `projects/<project_id>/` 与根 `knowledge/`。
+  - 未关联项目的群使用 `groups/<workspace_id>_<group_ref>/` 兜底（插件侧建 `code/`、`output/`、`knowledge/`）。
+  - 旧二维布局不保留：数据库升级到 schema v22 时一次性清空旧 `harness_session_id`（插件按新窗口重建会话），worker 同步时清理旧 `projects/<project_id>/` 与根 `knowledge/`。schema v23 把群目录段从平台长 `group_id` 改成群短号 `g<groups.id>`，同样清空旧会话映射，worker 同步时把旧 `projects/<ws>/<proj>/<平台 group_id>/` 目录整体改名迁移到新目录。
 - **项目知识两条通道**：聊天历史通过内嵌 MCP 的 `search_project_messages` / `get_message_context` 查询，只覆盖当前 `scope` 所属群窗口（不跨群/跨项目）；群文件、群图片、`local_docs` 文档和 git 代码由 `groupfiles` / `imagefiles` 下载到 `files.root` 内容寻址库后，再由 `projectworkspace` worker 逐窗口投影/同步到本地工作区，模型先读当前 cwd 下 `knowledge/manifest.json`（图片条目含 `msg_id`、发送人、时间与 `description`），再按其中的相对路径 `knowledge/...` / `code` 读文件，不反复走 MCP。图片入站写入 `message_images`，成功下载后按内容哈希去重；若当前客户端不能直接把本地图片文件当图像读取，用 `view_image` 传 `scope` + `image_id`（`i<id>`）由服务端校验图片属于当前群窗口并返回本地副本。RAG 尚未实现。
 - **沙箱**：`harness.sandbox_mode` 支持 `read-only` / `workspace-write` / `danger-full-access`，按平台分别配置 `sandbox_mode.windows` 与 `sandbox_mode.linux`（也兼容旧的单值写法）：Linux 默认 `workspace-write`（macOS 等非 Windows 也取 `linux`），Windows 默认 `danger-full-access`——Windows 的 `workspace-write` 依赖 ACL 标签与 `SeSecurityPrivilege`，未提权账号会准备失败；修改该配置后必须手动重启 harness 才生效。
 
