@@ -1,6 +1,7 @@
 package config
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,8 +30,15 @@ harness:
 	if h.PluginURL != "http://127.0.0.1:19300" {
 		t.Fatalf("默认 plugin_url 不对：%q", h.PluginURL)
 	}
-	if h.SandboxMode != "danger-full-access" {
-		t.Fatalf("默认 sandbox_mode 应为 danger-full-access，实际 %q", h.SandboxMode)
+	wantSandbox := "workspace-write"
+	if runtime.GOOS == "windows" {
+		wantSandbox = "danger-full-access"
+	}
+	if h.SandboxMode != wantSandbox {
+		t.Fatalf("当前平台（%s）默认 sandbox_mode 应为 %s，实际 %q", runtime.GOOS, wantSandbox, h.SandboxMode)
+	}
+	if h.WorkspaceRoot != "data/superagent-sessions" {
+		t.Fatalf("默认 workspace_root 应为 data/superagent-sessions，实际 %q", h.WorkspaceRoot)
 	}
 }
 
@@ -44,6 +52,7 @@ harness:
   mcp_listen_addr: "127.0.0.1:19200"
   plugin_url: "http://127.0.0.1:19400/"
   sandbox_mode: "workspace-write"
+  workspace_root: "D:/workspaces/superagent"
 `, "")
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
@@ -52,7 +61,7 @@ harness:
 	if !h.Enabled || h.AutoStart {
 		t.Fatalf("显式 auto_start=false 应生效：%+v", h)
 	}
-	if h.Profile != "dev" || h.AgentPreset != "standard" || h.MCPListenAddr != "127.0.0.1:19200" || h.PluginURL != "http://127.0.0.1:19400" || h.SandboxMode != "workspace-write" {
+	if h.Profile != "dev" || h.AgentPreset != "standard" || h.MCPListenAddr != "127.0.0.1:19200" || h.PluginURL != "http://127.0.0.1:19400" || h.SandboxMode != "workspace-write" || h.WorkspaceRoot != "D:/workspaces/superagent" {
 		t.Fatalf("显式 harness 配置未生效：%+v", h)
 	}
 }
@@ -68,13 +77,67 @@ harness:
 	}
 }
 
+func TestHarnessSandboxMode按平台配置(t *testing.T) {
+	cfg, err := loadWith(t, baseConfig+`
+harness:
+  enabled: true
+  sandbox_mode:
+    windows: "read-only"
+    linux: "workspace-write"
+`, "")
+	if err != nil {
+		t.Fatalf("加载失败：%v", err)
+	}
+	want := "workspace-write"
+	if runtime.GOOS == "windows" {
+		want = "read-only"
+	}
+	if cfg.Harness.SandboxMode != want {
+		t.Fatalf("当前平台（%s）生效 sandbox_mode 应为 %s，实际 %q", runtime.GOOS, want, cfg.Harness.SandboxMode)
+	}
+}
+
+func TestHarnessSandboxMode平台解析(t *testing.T) {
+	modes := harnessSandboxModeSection{Windows: "danger-full-access", Linux: "workspace-write"}
+	if got := modes.forGOOS("windows"); got != "danger-full-access" {
+		t.Fatalf("windows 应取 windows 配置，实际 %q", got)
+	}
+	if got := modes.forGOOS("linux"); got != "workspace-write" {
+		t.Fatalf("linux 应取 linux 配置，实际 %q", got)
+	}
+	if got := modes.forGOOS("darwin"); got != "workspace-write" {
+		t.Fatalf("非 Windows 平台应取 linux 配置，实际 %q", got)
+	}
+}
+
 func TestHarnessSandboxMode校验(t *testing.T) {
-	_, err := loadWith(t, baseConfig+`
+	cases := map[string]string{
+		"旧单值非法": `
 harness:
   enabled: true
   sandbox_mode: "unsafe"
-`, "")
-	if err == nil || !strings.Contains(err.Error(), "harness.sandbox_mode") {
-		t.Fatalf("非法 sandbox_mode 应被拒绝，实际 err=%v", err)
+`,
+		"windows 非法": `
+harness:
+  enabled: true
+  sandbox_mode:
+    windows: "unsafe"
+    linux: "workspace-write"
+`,
+		"linux 非法": `
+harness:
+  enabled: true
+  sandbox_mode:
+    windows: "danger-full-access"
+    linux: "unsafe"
+`,
+	}
+	for name, section := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadWith(t, baseConfig+section, "")
+			if err == nil || !strings.Contains(err.Error(), "harness.sandbox_mode") {
+				t.Fatalf("非法 sandbox_mode 应被拒绝，实际 err=%v", err)
+			}
+		})
 	}
 }

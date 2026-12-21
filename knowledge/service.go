@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,27 +103,31 @@ func (s *Service) Resolve(scope mcpserver.KnowledgeScope) (Resolved, error) {
 	}
 }
 
-// resolveGroupFilter 把模型传的群短号（g12）解析为平台 group_id，并校验属于当前项目。
-func (s *Service) resolveGroupFilter(resolved Resolved, group string) (string, error) {
+// resolveGroupFilter 把模型传的群短号（g12）解析为平台 (workspace_id, group_id)，
+// 并校验该群就是当前 scope 所属的群窗口（同项目下的其他群也不允许）。
+func (s *Service) resolveGroupFilter(resolved Resolved, group string) (workspaceID, groupID string, err error) {
 	group = strings.TrimSpace(group)
 	if group == "" {
-		return "", nil
+		return "", "", nil
 	}
 	ws, gid, ok, err := s.store.GroupByRef(group)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !ok {
-		return "", fmt.Errorf("群参数无效：%s（应传群短号，如 g12）", group)
+		return "", "", fmt.Errorf("群参数无效：%s（应传群短号，如 g12）", group)
 	}
 	pg, mapped, err := s.store.ProjectOfGroup(ws, gid)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !mapped || pg.ProjectID != resolved.ProjectID {
-		return "", errors.New("群不属于当前项目")
+		return "", "", errors.New("群不属于当前项目")
 	}
-	return gid, nil
+	if ws != resolved.WorkspaceID || gid != resolved.GroupID {
+		return "", "", errors.New("群不属于当前会话窗口")
+	}
+	return ws, gid, nil
 }
 
 func (s *Service) ListFiles(_ context.Context, scope mcpserver.KnowledgeScope, group string, limit int) ([]mcpserver.ProjectFileInfo, error) {
@@ -130,14 +135,13 @@ func (s *Service) ListFiles(_ context.Context, scope mcpserver.KnowledgeScope, g
 	if err != nil {
 		return nil, err
 	}
-	platformGroup, err := s.resolveGroupFilter(resolved, group)
-	if err != nil {
+	if _, _, err := s.resolveGroupFilter(resolved, group); err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > 200 {
 		limit = defaultListLimit
 	}
-	rows, err := s.store.ListProjectFiles(resolved.ProjectID, platformGroup, limit)
+	rows, err := s.store.ListProjectFiles(resolved.ProjectID, resolved.WorkspaceID, resolved.GroupID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +156,7 @@ func (s *Service) SearchFiles(_ context.Context, scope mcpserver.KnowledgeScope,
 	if limit <= 0 || limit > 200 {
 		limit = defaultSearchLim
 	}
-	rows, err := s.store.SearchProjectFiles(resolved.ProjectID, query, limit)
+	rows, err := s.store.SearchProjectFiles(resolved.ProjectID, resolved.WorkspaceID, resolved.GroupID, query, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -171,20 +175,9 @@ func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fi
 	if !ok {
 		return mcpserver.ProjectFileContent{}, fmt.Errorf("文件 %s 不存在", fileID)
 	}
-	// 文件必须属于该项目映射的某个群。
-	groups, err := s.store.ListProjectGroups(resolved.ProjectID)
-	if err != nil {
-		return mcpserver.ProjectFileContent{}, err
-	}
-	belongs := false
-	for _, g := range groups {
-		if g.WorkspaceID == row.WorkspaceID && g.GroupID == row.GroupID {
-			belongs = true
-			break
-		}
-	}
-	if !belongs {
-		return mcpserver.ProjectFileContent{}, errors.New("文件不属于当前项目")
+	// 文件必须属于当前 scope 对应的群窗口，不能用同项目其它群的文件。
+	if row.WorkspaceID != resolved.WorkspaceID || row.GroupID != resolved.GroupID {
+		return mcpserver.ProjectFileContent{}, errors.New("文件不属于当前会话窗口")
 	}
 	result := mcpserver.ProjectFileContent{ProjectFileInfo: s.toInfo(row), Mode: mode}
 	if strings.TrimSpace(mode) == "" {
@@ -227,6 +220,55 @@ func (s *Service) ReadFile(_ context.Context, scope mcpserver.KnowledgeScope, fi
 	result.Content = text
 	result.Truncated = truncated
 	return result, nil
+}
+
+// ReadImage 按 scope + 图片短号（i<id>）读取当前群窗口内某张已下载的图片本地副本。
+// 其他群/项目图片、未下载图片或不在 files.root 内的路径一律拒绝。
+func (s *Service) ReadImage(_ context.Context, scope mcpserver.KnowledgeScope, imageID string) ([]byte, string, error) {
+	resolved, err := s.Resolve(scope)
+	if err != nil {
+		return nil, "", err
+	}
+	imageID = strings.TrimSpace(imageID)
+	if imageID == "" {
+		return nil, "", errors.New("image_id 不能为空（应传图片短号 i<id>）")
+	}
+	row, ok, err := s.store.ProjectImageByRef(resolved.ProjectID, resolved.WorkspaceID, resolved.GroupID, imageID)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ok {
+		return nil, "", fmt.Errorf("图片 %s 不存在或不属于当前会话窗口", imageID)
+	}
+	if row.Status != state.ImageStatusDownloaded || strings.TrimSpace(row.LocalPath) == "" {
+		return nil, "", fmt.Errorf("图片尚未下载到本地（状态 %s）", row.Status)
+	}
+	resolvedPath, err := securePathWithin(s.filesRoot(), row.LocalPath)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := os.Stat(resolvedPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("读取本地图片失败：%w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", errors.New("本地图片不是普通文件")
+	}
+	if info.Size() > maxReadFileBytes {
+		return nil, "", fmt.Errorf("图片超过 %dMB 上限", maxReadFileBytes>>20)
+	}
+	data, err := os.ReadFile(resolvedPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("读取本地图片失败：%w", err)
+	}
+	if len(data) == 0 {
+		return nil, "", errors.New("图片内容为空")
+	}
+	mimeType := http.DetectContentType(data)
+	if !strings.HasPrefix(mimeType, "image/") {
+		return nil, "", fmt.Errorf("内容不是图片（%s）", mimeType)
+	}
+	return data, mimeType, nil
 }
 
 func (s *Service) filesRoot() string {

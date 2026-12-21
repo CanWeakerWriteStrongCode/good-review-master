@@ -379,16 +379,23 @@ func Test群文件入站下载与项目检索(t *testing.T) {
 	}
 
 	// 映射项目的群文件列表 / 检索（含按来源消息正文检索）。
-	files, err := st.ListProjectFiles("proj_a", "", 10)
+	files, err := st.ListProjectFiles("proj_a", "qq_official_bot_a", "g1", 10)
 	if err != nil || len(files) != 1 || files[0].FileName != "方案.md" {
 		t.Fatalf("ListProjectFiles = %+v, %v", files, err)
 	}
-	hits, err := st.SearchProjectFiles("proj_a", "方案", 10)
+	// 同项目映射的另一个群窗口看不到 g1 的文件。
+	if other, err := st.ListProjectFiles("proj_a", "qq_official_bot_a", "g_other", 10); err != nil || len(other) != 0 {
+		t.Fatalf("其他群窗口 ListProjectFiles 应为空：%+v, %v", other, err)
+	}
+	hits, err := st.SearchProjectFiles("proj_a", "qq_official_bot_a", "g1", "方案", 10)
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("SearchProjectFiles = %+v, %v", hits, err)
 	}
-	// 别的项目查不到。
-	if hits, _ := st.SearchProjectFiles("proj_other", "方案", 10); len(hits) != 0 {
+	// 同项目其他群、别的项目都查不到。
+	if hits, _ := st.SearchProjectFiles("proj_a", "qq_official_bot_a", "g2", "方案", 10); len(hits) != 0 {
+		t.Fatalf("同项目其他群不应查到群文件：%+v", hits)
+	}
+	if hits, _ := st.SearchProjectFiles("proj_other", "qq_official_bot_a", "g1", "方案", 10); len(hits) != 0 {
 		t.Fatalf("跨项目不应查到群文件：%+v", hits)
 	}
 

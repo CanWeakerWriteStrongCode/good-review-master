@@ -136,6 +136,10 @@ func Test项目管理接口增改查归档(t *testing.T) {
 		{"local_docs 缺 path", map[string]any{"name": "X", "knowledge": map[string]any{"type": "local_docs"}}},
 		{"rag 缺 base_url", map[string]any{"name": "X", "knowledge": map[string]any{"type": "rag"}}},
 		{"未知 knowledge 类型", map[string]any{"name": "X", "knowledge": map[string]any{"type": "wiki"}}},
+		{"非法 repo_url", map[string]any{"name": "X", "knowledge": map[string]any{"repo_url": "ftp://bad/repo"}}},
+		{"repo_url 内嵌密码", map[string]any{"name": "X", "knowledge": map[string]any{"repo_url": "https://u:p@github.com/org/repo.git"}}},
+		{"repo_url 带空白", map[string]any{"name": "X", "knowledge": map[string]any{"repo_url": "https://github.com/org/repo.git --evil"}}},
+		{"非法 repo_ref", map[string]any{"name": "X", "knowledge": map[string]any{"repo_url": "https://github.com/org/repo.git", "repo_ref": "-c"}}},
 		{"未知 publish provider", map[string]any{"name": "X", "publish": map[string]any{"provider": "unknown"}}},
 		{"knowledge 不是对象", map[string]any{"name": "X", "knowledge": "not-json"}},
 	}
@@ -192,6 +196,43 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	}](t, e.do(t, http.MethodGet, "/api/projects?include_archived=1", nil))
 	if len(list.Projects) != 1 || list.Projects[0].Status != "archived" {
 		t.Fatalf("include_archived 应返回归档项目：%+v", list.Projects)
+	}
+
+	// 只配置 repo_url（type 为空）也能保存，并与 local_docs 叠加保存。
+	env = e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_repo",
+		"name":       "仓库项目",
+		"knowledge":  map[string]any{"repo_url": "https://github.com/org/repo.git"},
+	})
+	if env.Code != 200 {
+		t.Fatalf("仅 repo_url 的项目应可保存：%+v", env)
+	}
+	repoOnly := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if repoOnly.Knowledge.RepoURL != "https://github.com/org/repo.git" || repoOnly.Knowledge.Type != "" {
+		t.Fatalf("repo_url 未保存：%+v", repoOnly.Knowledge)
+	}
+	env = e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_both",
+		"name":       "组合项目",
+		"knowledge": map[string]any{
+			"type":      "local_docs",
+			"path":      "D:/repo/docs",
+			"repo_url":  "git@git.example.com:team/repo.git",
+			"repo_ref":  "main",
+			"repo_path": "docs",
+		},
+	})
+	if env.Code != 200 {
+		t.Fatalf("local_docs + repo_url 应可保存：%+v", env)
+	}
+	both := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if both.Knowledge.Type != "local_docs" || both.Knowledge.RepoURL != "git@git.example.com:team/repo.git" ||
+		both.Knowledge.RepoRef != "main" || both.Knowledge.RepoPath != "docs" {
+		t.Fatalf("组合 knowledge 未保存：%+v", both.Knowledge)
 	}
 
 	// 删除。

@@ -118,8 +118,9 @@ func run(source, configPath, secretPath string, force bool) error {
 		if err := pg.QueryRow(`SELECT version FROM schema_meta WHERE id = 1`).Scan(&version); err != nil {
 			return fmt.Errorf("读取 schema_meta.version 失败：%w", err)
 		}
-		if version != 20 {
-			return fmt.Errorf("目标库结构版本为 %d，不是当前程序支持的 20；请重建数据库后再迁移", version)
+		if version != state.CurrentSchemaVersion() {
+			return fmt.Errorf("目标库结构版本为 %d，不是当前程序支持的 %d；请重建数据库后再迁移",
+				version, state.CurrentSchemaVersion())
 		}
 		total, err := countTargetRows(pg)
 		if err != nil {

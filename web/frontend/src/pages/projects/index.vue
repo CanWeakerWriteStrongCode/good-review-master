@@ -65,7 +65,17 @@
                   {{ t('projects.knowledge.credential', { ref: p.knowledge.credential_ref }) }}
                 </text>
               </template>
-              <text class="faint small" v-else>{{ t('projects.knowledge.none') }}</text>
+              <template v-if="p.knowledge && p.knowledge.repo_url">
+                <text class="badge badge-green">{{ t('projects.knowledge.repo') }}</text>
+                <text class="mono small">{{ p.knowledge.repo_url }}</text>
+                <text class="faint small" v-if="p.knowledge.repo_ref">
+                  {{ t('projects.knowledge.repoRef', { ref: p.knowledge.repo_ref }) }}
+                </text>
+                <text class="faint small" v-if="p.knowledge.repo_path">
+                  {{ t('projects.knowledge.repoPath', { path: p.knowledge.repo_path }) }}
+                </text>
+              </template>
+              <text class="faint small" v-if="!hasKnowledge(p)">{{ t('projects.knowledge.none') }}</text>
             </view>
           </view>
 
@@ -193,6 +203,25 @@
             </view>
           </template>
 
+          <view class="field">
+            <text class="field-label">{{ t('projects.modal.repoLabel') }}</text>
+            <input class="input mono" v-model="pfKnowRepo" :placeholder="t('projects.modal.repoPlaceholder')" />
+            <text class="field-help">{{ t('projects.modal.repoHelp') }}</text>
+          </view>
+
+          <view class="form-row">
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.repoRefLabel') }}</text>
+              <input class="input mono" v-model="pfKnowRepoRef" :placeholder="t('projects.modal.repoRefPlaceholder')" />
+              <text class="field-help">{{ t('projects.modal.repoRefHelp') }}</text>
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.repoPathLabel') }}</text>
+              <input class="input mono" v-model="pfKnowRepoPath" :placeholder="t('projects.modal.repoPathPlaceholder')" />
+              <text class="field-help">{{ t('projects.modal.repoPathHelp') }}</text>
+            </view>
+          </view>
+
           <view class="field" style="margin-top: 14px">
             <text class="field-label">{{ t('projects.modal.publishLabel') }}</text>
             <view class="form-row">
@@ -265,6 +294,9 @@ const knowType = ref<'' | 'local_docs' | 'rag'>('')
 const pfKnowPath = ref('')
 const pfKnowBase = ref('')
 const pfKnowCred = ref('')
+const pfKnowRepo = ref('')
+const pfKnowRepoRef = ref('')
+const pfKnowRepoPath = ref('')
 const publishProvider = ref<'' | 'feishu_docs' | 'tencent_docs'>('')
 const publishScope = ref<'tenant_readable' | 'assigned_only'>('tenant_readable')
 const pfFolder = ref('')
@@ -306,6 +338,11 @@ onMounted(async () => {
     notify(e?.message || t('common.unknown'))
   }
 })
+
+function hasKnowledge(p: ProjectView): boolean {
+  const k = p.knowledge || {}
+  return k.type === 'local_docs' || k.type === 'rag' || !!k.repo_url
+}
 
 function shortId(id: string): string {
   return id && id.length > 18 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id
@@ -394,6 +431,9 @@ function openProjectModal(projectId: string) {
   pfKnowPath.value = k.type === 'local_docs' ? k.path || '' : ''
   pfKnowBase.value = k.type === 'rag' ? k.base_url || '' : ''
   pfKnowCred.value = k.type === 'rag' ? k.credential_ref || '' : ''
+  pfKnowRepo.value = k.repo_url || ''
+  pfKnowRepoRef.value = k.repo_ref || ''
+  pfKnowRepoPath.value = k.repo_path || ''
   const pb = (p && p.publish) || {}
   publishProvider.value = pb.provider === 'feishu_docs' || pb.provider === 'tencent_docs' ? pb.provider : ''
   publishScope.value = pb.permission_scope === 'assigned_only' ? 'assigned_only' : 'tenant_readable'
@@ -452,6 +492,14 @@ async function saveProject() {
     req.knowledge = { type: 'rag', base_url: base }
     const cred = pfKnowCred.value.trim()
     if (cred) req.knowledge.credential_ref = cred
+  }
+  const repoUrl = pfKnowRepo.value.trim()
+  const repoRef = pfKnowRepoRef.value.trim()
+  const repoPath = pfKnowRepoPath.value.trim()
+  if (repoUrl) {
+    req.knowledge = { ...(req.knowledge || {}), repo_url: repoUrl }
+    if (repoRef) req.knowledge = { ...(req.knowledge || {}), repo_ref: repoRef }
+    if (repoPath) req.knowledge = { ...(req.knowledge || {}), repo_path: repoPath }
   }
 
   if (publishProvider.value !== '') {

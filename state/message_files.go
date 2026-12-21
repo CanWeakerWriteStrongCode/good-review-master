@@ -332,57 +332,31 @@ func (s *Store) ResetStaleFileDownloads(olderThan int64) (int64, error) {
 	return res.RowsAffected, nil
 }
 
-// projectGroupPairs 返回项目映射的所有 (workspace_id, group_id)。
-func (s *Store) projectGroupPairs(projectID string) ([]ProjectGroup, error) {
-	var groups []ProjectGroup
-	if err := s.db.Where("project_id = ?", projectID).Order("id ASC").Find(&groups).Error; err != nil {
-		return nil, err
-	}
-	return groups, nil
-}
-
-// ListProjectFiles 列出项目所有映射群的文件，可选按群过滤。
-func (s *Store) ListProjectFiles(projectID, groupFilter string, limit int) ([]MessageFile, error) {
-	if s == nil || s.closed.Load() || projectID == "" {
+// ListProjectFiles 列出当前群窗口 (workspace_id, group_id) 已收集的群文件（时间倒序）。
+// 只返回属于当前窗口的文件，跨群/跨项目一律不可见。
+func (s *Store) ListProjectFiles(projectID, workspaceID, groupID string, limit int) ([]MessageFile, error) {
+	if s == nil || s.closed.Load() || projectID == "" || workspaceID == "" || groupID == "" {
 		return []MessageFile{}, nil
 	}
-	groups, err := s.projectGroupPairs(projectID)
+	mapped, err := s.scopeMappedToActiveProject(projectID, workspaceID, groupID)
 	if err != nil {
-		s.noteFailure("读取项目群映射", err)
+		s.noteFailure("校验项目群映射", err)
 		return nil, err
 	}
-	if len(groups) == 0 {
+	if !mapped {
 		return []MessageFile{}, nil
 	}
 	if limit <= 0 {
 		limit = 100
 	}
-	q := s.db.Model(&MessageFile{}).Order("ts DESC, id DESC").Limit(limit)
-	cond, args := groupScopeCondition(groups, groupFilter)
-	q = q.Where(cond, args...)
 	var rows []MessageFile
-	if err := q.Find(&rows).Error; err != nil {
-		s.noteFailure("列出项目群文件", err)
+	if err := s.db.Model(&MessageFile{}).
+		Where("workspace_id = ? AND group_id = ?", workspaceID, groupID).
+		Order("ts DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
+		s.noteFailure("列出群窗口群文件", err)
 		return nil, err
 	}
 	return dedupMessageFiles(rows), nil
-}
-
-// groupScopeCondition 构造 (workspace_id, group_id) 集合的 WHERE 条件。
-func groupScopeCondition(groups []ProjectGroup, groupFilter string) (string, []any) {
-	var clauses []string
-	var args []any
-	for _, g := range groups {
-		if groupFilter != "" && g.GroupID != groupFilter {
-			continue
-		}
-		clauses = append(clauses, "(workspace_id = ? AND group_id = ?)")
-		args = append(args, g.WorkspaceID, g.GroupID)
-	}
-	if len(clauses) == 0 {
-		return "1 = 0", nil
-	}
-	return "(" + strings.Join(clauses, " OR ") + ")", args
 }
 
 // dedupMessageFiles 跨机器人同群同消息同附件按 (group_id, message_id, file_index) 去重。
@@ -402,34 +376,33 @@ func dedupMessageFiles(rows []MessageFile) []MessageFile {
 	return out
 }
 
-// SearchProjectFiles 按文件名、发送人、平台文件 ID 与来源消息正文检索项目群文件。
-func (s *Store) SearchProjectFiles(projectID, query string, limit int) ([]MessageFile, error) {
-	if s == nil || s.closed.Load() || projectID == "" {
+// SearchProjectFiles 在当前群窗口内按文件名、发送人、平台文件 ID 与来源消息正文检索群文件。
+func (s *Store) SearchProjectFiles(projectID, workspaceID, groupID, query string, limit int) ([]MessageFile, error) {
+	if s == nil || s.closed.Load() || projectID == "" || workspaceID == "" || groupID == "" {
 		return []MessageFile{}, nil
 	}
-	groups, err := s.projectGroupPairs(projectID)
+	mapped, err := s.scopeMappedToActiveProject(projectID, workspaceID, groupID)
 	if err != nil {
+		s.noteFailure("校验项目群映射", err)
 		return nil, err
 	}
-	if len(groups) == 0 {
+	if !mapped {
 		return []MessageFile{}, nil
 	}
 	if limit <= 0 {
 		limit = 50
 	}
-	cond, args := groupScopeCondition(groups, "")
 	like := "%" + strings.TrimSpace(query) + "%"
-	where := cond + ` AND (
+	where := `workspace_id = ? AND group_id = ? AND (
 		file_name ILIKE ? OR sender_name ILIKE ? OR platform_file_id ILIKE ? OR error ILIKE ? OR
 		EXISTS (SELECT 1 FROM messages m
 			WHERE m.workspace_id = message_files.workspace_id AND m.group_id = message_files.group_id
 			AND m.message_id = message_files.message_id AND m.content ILIKE ?)
 	)`
-	queryArgs := append(append([]any{}, args...), like, like, like, like, like)
 	var rows []MessageFile
-	if err := s.db.Model(&MessageFile{}).Where(where, queryArgs...).
+	if err := s.db.Model(&MessageFile{}).Where(where, workspaceID, groupID, like, like, like, like, like).
 		Order("ts DESC, id DESC").Limit(limit).Find(&rows).Error; err != nil {
-		s.noteFailure("检索项目群文件", err)
+		s.noteFailure("检索群窗口群文件", err)
 		return nil, err
 	}
 	return dedupMessageFiles(rows), nil

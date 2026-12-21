@@ -15,6 +15,7 @@ import (
 	"good-review-master/groupfiles"
 	harnessmgr "good-review-master/harness"
 	"good-review-master/im"
+	"good-review-master/imagefiles"
 	"good-review-master/internal/testutil"
 	"good-review-master/knowledge"
 	"good-review-master/llm"
@@ -22,6 +23,7 @@ import (
 	"good-review-master/mcpclient"
 	"good-review-master/mcpserver"
 	"good-review-master/onebot"
+	"good-review-master/projectworkspace"
 	"good-review-master/speech"
 	"good-review-master/telemetry"
 	webserver "good-review-master/web/server"
@@ -63,6 +65,13 @@ type App struct {
 
 	// harness 自动启动器：harness.enabled && auto_start 且非测试模式时由 build.go 装配。
 	harness *harnessmgr.Manager
+
+	// workspaceRoot 是解析后的 harness.workspace_root（绝对路径），
+	// 与 harness.Options.SessionDir（GOOD_REVIEW_SESSION_CWD）共用同一目录；
+	// projectworkspace worker 按它在 projects/<workspace_id>/<project_id>/<group_id>/
+	// 群窗口内同步 code/、output/、knowledge/。
+	// 由 build.go 在装配后赋值（配置与工作目录只有组合根知道）。
+	workspaceRoot string
 }
 
 // Ctx 返回应用生命周期 context。
@@ -96,6 +105,12 @@ func (a *App) Start() {
 			}
 			worker := groupfiles.New(store, a.Config)
 			go worker.Run(a.ctx)
+			// 群图片后台下载：image 消息段拉入 files.root 内容寻址库，供项目图片投影与 view_image 使用。
+			imgWorker := imagefiles.New(store, a.Config)
+			go imgWorker.Run(a.ctx)
+			// 项目知识投影：群文件/图片/local_docs/repo_url 同步到 harness 项目工作区，供 DSH 直接读文件。
+			wsWorker := projectworkspace.New(store, a.Config, a.workspaceRoot)
+			go wsWorker.Run(a.ctx)
 		}
 	}
 

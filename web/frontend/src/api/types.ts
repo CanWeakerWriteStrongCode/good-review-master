@@ -170,6 +170,9 @@ export interface ProjectKnowledgeConfig {
   path?: string
   base_url?: string
   credential_ref?: string
+  repo_url?: string
+  repo_ref?: string
+  repo_path?: string
 }
 
 export interface ProjectPublishConfig {

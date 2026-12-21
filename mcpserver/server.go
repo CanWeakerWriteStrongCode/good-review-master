@@ -18,10 +18,11 @@ import (
 // ToolName 内嵌 MCP 服务提供给 agent 的「看图」工具名。
 const ToolName = "view_image"
 
-// toolSchema view_image 的入参 JSON Schema（url 必填）。
-const toolSchema = `{"type":"object","properties":{"url":{"type":"string","description":"要查看的图片地址（候选列表里给出的 url）"}},"required":["url"]}`
+// toolSchema view_image 的入参 JSON Schema：项目图片用 scope + image_id（本地副本，
+// 服务端校验图片属于当前 scope 对应群窗口）；兼容旧调用可传 url。
+const toolSchema = `{"type":"object","properties":{"scope":{"type":"string","description":"项目图片必填：会话身份短号（根会话 r<id> / 子代理任务号 t<id>）"},"image_id":{"type":"string","description":"项目图片必填：图片短号 i<id>（manifest 或 search_project_messages 附件里的 image_id）"},"url":{"type":"string","description":"兼容旧调用：要查看的平台图片地址（项目图片不要传 url）"}}}`
 
-const toolDescriptionText = "查看图片内容。传入 url 调用本工具。一次只能看一张。"
+const toolDescriptionText = "查看图片内容。一次只能看一张。查看项目资料图片优先读取当前群窗口 knowledge/images/ 下的本地文件；若当前客户端不能读本地图片，则传 scope（会话身份短号）与 image_id（图片短号 i<id>）调用本工具，服务端校验图片属于当前 scope 对应群窗口后返回本地副本。兼容旧调用可传 url。"
 
 // Server 进程内嵌 MCP 服务端：只监听 127.0.0.1，供本机 agent（mcpclient）连回调用 view_image。
 // token 非空时所有请求要求 Authorization: Bearer <token>（可选鉴权，防止误暴露被白嫖）。
@@ -135,14 +136,33 @@ func (s *Server) getKnowledge() Knowledge {
 
 func (s *Server) handleViewImage(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args struct {
-		URL string `json:"url"`
+		URL     string `json:"url"`
+		Scope   string `json:"scope"`
+		ImageID string `json:"image_id"`
 	}
 	if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
 		return textResult("看图失败：入参不是合法 JSON", true), nil
 	}
+	scope := strings.TrimSpace(args.Scope)
+	imageID := strings.TrimSpace(args.ImageID)
+	if scope != "" || imageID != "" {
+		if s.getKnowledge() == nil {
+			return textResult("项目知识服务未启用", true), nil
+		}
+		if scope == "" || imageID == "" {
+			return textResult("看图失败：查看项目图片需要同时传 scope 与 image_id", true), nil
+		}
+		data, mime, err := s.getKnowledge().ReadImage(ctx, KnowledgeScope{Scope: scope}, imageID)
+		if err != nil {
+			return textResult("看图失败："+err.Error(), true), nil
+		}
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.ImageContent{Data: data, MIMEType: mime}},
+		}, nil
+	}
 	url := strings.TrimSpace(args.URL)
 	if url == "" {
-		return textResult("看图失败：缺少 url，请传候选列表里某张图片的地址", true), nil
+		return textResult("看图失败：缺少图片参数，请传 scope + image_id（项目图片）或 url（兼容旧调用）", true), nil
 	}
 
 	data, mime, err := s.fetcher.FetchImage(ctx, url)

@@ -343,10 +343,21 @@ harness:
   # harness 插件（superagent）的回环入口，Go 通过 POST /qq/inbound 投递任务指令
   plugin_url: "http://127.0.0.1:19300"
   # 注入 DSH_PERMISSION_MODE 的会话沙箱模式：read-only / workspace-write / danger-full-access。
-  # DSH 的 workspace-write 沙箱在 Windows 上要给工作区目录写 ACL（含完整性标签），
-  # 需要 SeSecurityPrivilege——未提权的主程序拉起 DSH 时必然失败，pwsh 等执行工具全部不可用。
-  # 因此默认 danger-full-access（同时 approval=never，无人值守不弹审批）。
-  sandbox_mode: "danger-full-access"
+  # 按平台分别配置；Linux 默认 workspace-write（macOS 等非 Windows 也取 linux 配置），
+  # Windows 上 workspace-write 要给工作区目录写 ACL（含完整性标签），需要 SeSecurityPrivilege——
+  # 未提权的主程序拉起 DSH 时必然失败，pwsh 等执行工具全部不可用，因此 Windows 默认 danger-full-access。
+  # 也兼容旧的单值写法 sandbox_mode: "danger-full-access"（同时作用于两个平台）。
+  sandbox_mode:
+    windows: "danger-full-access"
+    linux: "workspace-write"
+  # harness 项目工作区根目录（默认 data/superagent-sessions，相对路径按程序工作目录解析）：
+  #   projects/<workspace_id>/<project_id>/<group_id>/  群窗口会话 cwd（workspace-write 可写区）
+  #     code/      repo_url 的 git 工作副本（按窗口独立同步）
+  #     output/    任务产物
+  #     knowledge/ Go 同步的资料区（files/ images/ docs/ manifest.json .sync.json，只读约定）
+  #   同一项目的不同群/机器人窗口完全隔离；未关联项目的群按 groups/<workspace_id>_<group_id>/ 兜底。
+  #   插件环境变量 GOOD_REVIEW_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
+  workspace_root: "data/superagent-sessions"
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。

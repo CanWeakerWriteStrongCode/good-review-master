@@ -21,6 +21,7 @@ const (
 	RefTask      = "t" // tasks.id
 	RefArtifact  = "a" // task_artifacts.id
 	RefFile      = "f" // message_files.id（对外 file_id 保持纯数字，兼容 f 前缀）
+	RefImage     = "i" // message_images.id
 	RefMessage   = "m" // messages.id
 	RefMember    = "u" // members.id（沿用聊天记录给大模型看的 u<id> 约定）
 	RefGroup     = "g" // groups.id

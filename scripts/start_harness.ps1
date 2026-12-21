@@ -21,6 +21,41 @@ function Read-YamlScalar([string]$Path, [string]$Key) {
   return ""
 }
 
+function Read-YamlSandboxMode([string]$Path) {
+  if (-not (Test-Path $Path)) { return "" }
+  $targetKey = "linux"
+  if ($env:OS -eq "Windows_NT") { $targetKey = "windows" }
+  $inSection = $false
+  $sectionIndent = 0
+  foreach ($line in Get-Content -Path $Path -Encoding UTF8) {
+    if ($line -match '^\s*(#.*)?$') { continue }
+    if (-not $inSection) {
+      if ($line -match '^\s*sandbox_mode\s*:\s*(.*)$') {
+        $v = $Matches[1].Trim()
+        if ($v -ne "") {
+          if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+            $v = $v.Substring(1, $v.Length - 2)
+          }
+          return $v
+        }
+        $inSection = $true
+        $sectionIndent = ($line -replace '\S.*$', '').Length
+      }
+      continue
+    }
+    $indent = ($line -replace '\S.*$', '').Length
+    if ($indent -le $sectionIndent) { break }
+    if ($line -match "^\s*$([regex]::Escape($targetKey))\s*:\s*(.*)$") {
+      $v = $Matches[1].Trim()
+      if ($v.Length -ge 2 -and (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'")))) {
+        $v = $v.Substring(1, $v.Length - 2)
+      }
+      return $v
+    }
+  }
+  return ""
+}
+
 $SecretPath = Join-Path $Repo "secret.yaml"
 $ConfigPath = Join-Path $Repo "config.yaml"
 
@@ -87,7 +122,10 @@ $env:DEEPSEEK_API_KEY = $ApiKey
 $env:GOOD_REVIEW_URL = "http://127.0.0.1:$WebPort"
 $env:GOOD_REVIEW_HARNESS_TOKEN = $Harness
 $env:GOOD_REVIEW_PLUGIN_PORT = "$PluginPort"
-$SessionDir = Join-Path $Repo "data\superagent-sessions"
+$SessionDir = Read-YamlScalar $ConfigPath "workspace_root"
+if ([string]::IsNullOrWhiteSpace($SessionDir)) { $SessionDir = "data\superagent-sessions" }
+if (-not [System.IO.Path]::IsPathRooted($SessionDir)) { $SessionDir = Join-Path $Repo $SessionDir }
+$SessionDir = [System.IO.Path]::GetFullPath($SessionDir)
 New-Item -ItemType Directory -Force -Path $SessionDir | Out-Null
 $env:GOOD_REVIEW_SESSION_CWD = $SessionDir
 $env:GOOD_REVIEW_MCP_URL = "http://$McpAddr/mcp"
@@ -99,11 +137,13 @@ $env:GOOD_REVIEW_PLUGIN_BUILD = $PluginBuild
 if ([string]::IsNullOrWhiteSpace($env:GOOD_REVIEW_AGENT_PRESET)) {
   $env:GOOD_REVIEW_AGENT_PRESET = "minimal"
 }
-# DSH 会话沙箱模式：workspace-write 的 Windows ACL 沙箱需要 SeSecurityPrivilege，
-# 未提权进程拉起 DSH 时 pwsh 等执行工具会全部报 SANDBOX_PREPARATION_FAILED，默认关沙箱。
+# DSH 会话沙箱模式：按平台配置（sandbox_mode.windows / sandbox_mode.linux，兼容旧单值）；
+# Linux 等非 Windows 默认 workspace-write，Windows 默认 danger-full-access（避免 ACL 权限前提）。
 if ([string]::IsNullOrWhiteSpace($env:DSH_PERMISSION_MODE)) {
-  $SandboxMode = Read-YamlScalar $ConfigPath "sandbox_mode"
-  if ([string]::IsNullOrWhiteSpace($SandboxMode)) { $SandboxMode = "danger-full-access" }
+  $SandboxMode = Read-YamlSandboxMode $ConfigPath
+  if ([string]::IsNullOrWhiteSpace($SandboxMode)) {
+    if ($env:OS -eq "Windows_NT") { $SandboxMode = "danger-full-access" } else { $SandboxMode = "workspace-write" }
+  }
   $env:DSH_PERMISSION_MODE = $SandboxMode
 }
 

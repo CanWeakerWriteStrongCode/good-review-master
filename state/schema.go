@@ -9,43 +9,74 @@ package state
 import (
 	"fmt"
 
+	"good-review-master/logutil"
+
 	"gorm.io/gorm"
 )
 
 const (
 	// schemaVersion 当前表结构版本，写在 schema_meta.version 里。
 	//
-	// 改表结构时把它 +1；旧库不做升级，换个库/重建后重新建。
-	schemaVersion = 20
+	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
+	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
+	// 需要另外补显式迁移步骤。
+	schemaVersion = 22
+
+	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
+	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
+	minUpgradeVersion = 20
 )
 
-// migrate 把一份新建的空库建成当前结构。
+// migrate 创建空库，或把旧版结构原地增量升级到 schemaVersion。
 //
-// 不做升级：旧库（版本号不一致、或已有业务表但没有 schema_meta）直接报错，重建数据库。
+// 整个建表/升级在单个事务里执行，并用事务级咨询锁串行化多进程同时启动；
+// 只做可重复执行的加法（CREATE TABLE/INDEX IF NOT EXISTS、重建触发器），
+// 成功后把 schema_meta.version 更新为当前版本；失败整体回滚，版本号不变。
+// 版本高于当前程序的库直接拒绝（旧程序不认识新结构，不能继续写）。
 func migrate(db *gorm.DB, where string) error {
-	var metaExists bool
-	if err := db.Raw(`SELECT to_regclass('schema_meta') IS NOT NULL`).Scan(&metaExists).Error; err != nil {
-		return fmt.Errorf("读取数据库结构版本失败：%w", err)
-	}
-	if metaExists {
-		var version int
-		if err := db.Raw(`SELECT version FROM schema_meta WHERE id = 1`).Scan(&version).Error; err != nil {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// 事务级咨询锁：多进程同时启动时只让一个执行建表/升级，其余等锁后读到新版本直接返回。
+		if err := tx.Exec(`SELECT pg_advisory_xact_lock(?)`, int64(0x676f6f645f726576)).Error; err != nil {
+			return fmt.Errorf("获取数据库结构迁移锁失败：%w", err)
+		}
+
+		var metaExists bool
+		if err := tx.Raw(`SELECT to_regclass('schema_meta') IS NOT NULL`).Scan(&metaExists).Error; err != nil {
 			return fmt.Errorf("读取数据库结构版本失败：%w", err)
 		}
-		if version == schemaVersion {
-			return nil
+		version := 0
+		if metaExists {
+			var versions []int
+			if err := tx.Raw(`SELECT version FROM schema_meta WHERE id = 1`).Scan(&versions).Error; err != nil {
+				return fmt.Errorf("读取数据库结构版本失败：%w", err)
+			}
+			if len(versions) > 0 {
+				version = versions[0]
+			}
+			if version == schemaVersion {
+				return nil
+			}
+			if version > schemaVersion {
+				return fmt.Errorf("数据库 %s 的结构版本（version=%d）高于当前程序支持的 %d，请升级程序后再启动",
+					where, version, schemaVersion)
+			}
+			if version > 0 && version < minUpgradeVersion {
+				return fmt.Errorf("数据库 %s 是旧版结构（version=%d，当前 %d），不支持从该版本原地升级："+
+					"请重建数据库后重启", where, version, schemaVersion)
+			}
+			// schema_meta 存在但没有版本行、却已有业务表：来源不明，不猜结构。
+			if version == 0 && tableExists(tx, "messages") {
+				return fmt.Errorf("数据库 %s 已有旧结构（schema_meta 缺少版本记录），不支持原地升级："+
+					"请重建数据库后重启", where)
+			}
+		} else if tableExists(tx, "messages") {
+			// 没有版本表但已经有业务表，也算旧结构，无法判断列定义。
+			return fmt.Errorf("数据库 %s 已有旧结构（缺少 schema_meta），不支持原地升级："+
+				"请重建数据库后重启", where)
 		}
-		return fmt.Errorf("数据库 %s 是旧版结构（version=%d，当前 %d），开发阶段只支持全新库："+
-			"重建数据库后重启即可重新生成", where, version, schemaVersion)
-	}
-	// 没有版本表但已经有业务表，也算旧结构，不做原地升级。
-	if tableExists(db, "messages") {
-		return fmt.Errorf("数据库 %s 已有旧结构（缺少 schema_meta），开发阶段只支持全新库："+
-			"重建数据库后重启即可重新生成", where)
-	}
 
-	statements := []string{
-		`CREATE TABLE IF NOT EXISTS messages (
+		statements := []string{
+			`CREATE TABLE IF NOT EXISTS messages (
 			id           BIGSERIAL PRIMARY KEY,
 			workspace_id TEXT NOT NULL,
 			group_id     TEXT NOT NULL,
@@ -61,9 +92,9 @@ func migrate(db *gorm.DB, where string) error {
 			ts           BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id, message_id)
 		)`,
-		// 每张表都以 id 自增列作主键，原来的业务键降为 UNIQUE，
-		// 写入口的"先 UPDATE 再 INSERT"按那组业务键定位（见各表的写入方法）。
-		`CREATE TABLE IF NOT EXISTS anchors (
+			// 每张表都以 id 自增列作主键，原来的业务键降为 UNIQUE，
+			// 写入口的"先 UPDATE 再 INSERT"按那组业务键定位（见各表的写入方法）。
+			`CREATE TABLE IF NOT EXISTS anchors (
 			id              BIGSERIAL PRIMARY KEY,
 			workspace_id    TEXT NOT NULL,
 			group_id        TEXT NOT NULL,
@@ -72,7 +103,7 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at      BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS members (
+			`CREATE TABLE IF NOT EXISTS members (
 			id           BIGSERIAL PRIMARY KEY,
 			workspace_id TEXT NOT NULL,
 			group_id     TEXT NOT NULL,
@@ -83,7 +114,7 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at   BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id, user_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS groups (
+			`CREATE TABLE IF NOT EXISTS groups (
 			id              BIGSERIAL PRIMARY KEY,
 			workspace_id    TEXT NOT NULL,
 			group_id        TEXT NOT NULL,
@@ -97,7 +128,7 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at      BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS workspace_profile (
+			`CREATE TABLE IF NOT EXISTS workspace_profile (
 			id              BIGSERIAL PRIMARY KEY,
 			workspace_id    TEXT NOT NULL UNIQUE,
 			platform        TEXT NOT NULL DEFAULT '',
@@ -112,7 +143,7 @@ func migrate(db *gorm.DB, where string) error {
 			created_at      BIGINT NOT NULL,
 			updated_at      BIGINT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS member_info_history (
+			`CREATE TABLE IF NOT EXISTS member_info_history (
 			id                BIGSERIAL PRIMARY KEY,
 			workspace_id      TEXT NOT NULL,
 			group_id          TEXT NOT NULL,
@@ -124,7 +155,7 @@ func migrate(db *gorm.DB, where string) error {
 			extra             TEXT NOT NULL DEFAULT '{}',
 			changed_at        BIGINT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS group_info_history (
+			`CREATE TABLE IF NOT EXISTS group_info_history (
 			id                BIGSERIAL PRIMARY KEY,
 			workspace_id      TEXT NOT NULL,
 			group_id          TEXT NOT NULL,
@@ -134,8 +165,8 @@ func migrate(db *gorm.DB, where string) error {
 			extra             TEXT NOT NULL DEFAULT '{}',
 			changed_at        BIGINT NOT NULL
 		)`,
-		// image_notes 是全局图库：不带 workspace_id，业务键是内容哈希 + 字节大小。
-		`CREATE TABLE IF NOT EXISTS image_notes (
+			// image_notes 是全局图库：不带 workspace_id，业务键是内容哈希 + 字节大小。
+			`CREATE TABLE IF NOT EXISTS image_notes (
 			id             BIGSERIAL PRIMARY KEY,
 			sha256         TEXT NOT NULL,
 			byte_size      BIGINT NOT NULL,
@@ -153,9 +184,9 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at     BIGINT NOT NULL,
 			UNIQUE (sha256, byte_size)
 		)`,
-		// status：pending 待补 / running 已被某个进程领走（updated_at 当租约） /
-		// failed 这次失败、还在重试名额内 / done 补好了 / missing 原始地址没了（终态）。
-		`CREATE TABLE IF NOT EXISTS asset_tag_jobs (
+			// status：pending 待补 / running 已被某个进程领走（updated_at 当租约） /
+			// failed 这次失败、还在重试名额内 / done 补好了 / missing 原始地址没了（终态）。
+			`CREATE TABLE IF NOT EXISTS asset_tag_jobs (
 			id           BIGSERIAL PRIMARY KEY,
 			workspace_id TEXT NOT NULL,
 			group_id     TEXT NOT NULL,
@@ -170,7 +201,7 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at   BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id, message_id, asset_index)
 		)`,
-		`CREATE TABLE IF NOT EXISTS send_ledger (
+			`CREATE TABLE IF NOT EXISTS send_ledger (
 			id           BIGSERIAL PRIMARY KEY,
 			workspace_id TEXT NOT NULL,
 			action_id    TEXT NOT NULL,
@@ -181,26 +212,26 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at   BIGINT NOT NULL,
 			UNIQUE (workspace_id, action_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS alerts (
+			`CREATE TABLE IF NOT EXISTS alerts (
 			id           BIGSERIAL PRIMARY KEY,
 			workspace_id TEXT NOT NULL DEFAULT '',
 			kind         TEXT NOT NULL,
 			detail       TEXT NOT NULL DEFAULT '{}',
 			created_at   BIGINT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS settings (
+			`CREATE TABLE IF NOT EXISTS settings (
 			id         BIGSERIAL PRIMARY KEY,
 			key        TEXT NOT NULL UNIQUE,
 			value      TEXT NOT NULL,
 			updated_at BIGINT NOT NULL
 		)`,
-		// processed_items 记“这条消息已经处理完”，item_id 就是 pipeline.Item.ID
-		// （node|key|消息ID）。消息可能被重投：进程重启、入站重推、将来接 MQ 后的
-		// 至少一次投递。域处理前查一次，就能把重投变成幂等。
-		//
-		// 只记“成功之后”，不记“开始处理”：崩溃时宁可重做一次（代价是重复调用），
-		// 也不要留下“已认领但没做完”的行——那会把重投彻底拦掉，等于丢消息。
-		`CREATE TABLE IF NOT EXISTS processed_items (
+			// processed_items 记“这条消息已经处理完”，item_id 就是 pipeline.Item.ID
+			// （node|key|消息ID）。消息可能被重投：进程重启、入站重推、将来接 MQ 后的
+			// 至少一次投递。域处理前查一次，就能把重投变成幂等。
+			//
+			// 只记“成功之后”，不记“开始处理”：崩溃时宁可重做一次（代价是重复调用），
+			// 也不要留下“已认领但没做完”的行——那会把重投彻底拦掉，等于丢消息。
+			`CREATE TABLE IF NOT EXISTS processed_items (
 			id           BIGSERIAL PRIMARY KEY,
 			item_id      TEXT NOT NULL,
 			workspace_id TEXT NOT NULL DEFAULT '',
@@ -208,7 +239,7 @@ func migrate(db *gorm.DB, where string) error {
 			created_at   BIGINT NOT NULL,
 			UNIQUE (item_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS projects (
+			`CREATE TABLE IF NOT EXISTS projects (
 			id          BIGSERIAL PRIMARY KEY,
 			project_id  TEXT NOT NULL UNIQUE,
 			name        TEXT NOT NULL,
@@ -220,7 +251,7 @@ func migrate(db *gorm.DB, where string) error {
 			created_at  BIGINT NOT NULL,
 			updated_at  BIGINT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS project_groups (
+			`CREATE TABLE IF NOT EXISTS project_groups (
 			id              BIGSERIAL PRIMARY KEY,
 			project_id      TEXT NOT NULL,
 			workspace_id    TEXT NOT NULL,
@@ -230,7 +261,7 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at      BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS group_settings (
+			`CREATE TABLE IF NOT EXISTS group_settings (
 			id                 BIGSERIAL PRIMARY KEY,
 			workspace_id       TEXT NOT NULL,
 			group_id           TEXT NOT NULL,
@@ -242,14 +273,14 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at         BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS workspace_settings (
+			`CREATE TABLE IF NOT EXISTS workspace_settings (
 			id           BIGSERIAL PRIMARY KEY,
 			workspace_id TEXT NOT NULL UNIQUE,
 			record_only  INTEGER NOT NULL DEFAULT 0,
 			created_at   BIGINT NOT NULL,
 			updated_at   BIGINT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS tasks (
+			`CREATE TABLE IF NOT EXISTS tasks (
 			id                 BIGSERIAL PRIMARY KEY,
 			task_id            TEXT NOT NULL UNIQUE,
 			kind               TEXT NOT NULL DEFAULT 'task',
@@ -282,14 +313,14 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at         BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id, source_message_id)
 		)`,
-		`CREATE TABLE IF NOT EXISTS task_events (
+			`CREATE TABLE IF NOT EXISTS task_events (
 			id         BIGSERIAL PRIMARY KEY,
 			task_id    TEXT NOT NULL,
 			kind       TEXT NOT NULL,
 			detail     TEXT NOT NULL DEFAULT '{}',
 			created_at BIGINT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS message_files (
+			`CREATE TABLE IF NOT EXISTS message_files (
 			id               BIGSERIAL PRIMARY KEY,
 			workspace_id     TEXT NOT NULL,
 			group_id         TEXT NOT NULL,
@@ -312,7 +343,31 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at       BIGINT NOT NULL,
 			UNIQUE (workspace_id, group_id, message_id, file_index)
 		)`,
-		`CREATE TABLE IF NOT EXISTS task_artifacts (
+			`CREATE TABLE IF NOT EXISTS message_images (
+			id           BIGSERIAL PRIMARY KEY,
+			workspace_id TEXT NOT NULL,
+			group_id     TEXT NOT NULL,
+			message_id   TEXT NOT NULL,
+			asset_index  INTEGER NOT NULL DEFAULT 0,
+			sender_id    TEXT NOT NULL DEFAULT '',
+			sender_name  TEXT NOT NULL DEFAULT '',
+			ts           BIGINT NOT NULL DEFAULT 0,
+			url          TEXT NOT NULL DEFAULT '',
+			file_name    TEXT NOT NULL DEFAULT '',
+			mime         TEXT NOT NULL DEFAULT '',
+			size         BIGINT NOT NULL DEFAULT 0,
+			width        INTEGER NOT NULL DEFAULT 0,
+			height       INTEGER NOT NULL DEFAULT 0,
+			sha256       TEXT NOT NULL DEFAULT '',
+			local_path   TEXT NOT NULL DEFAULT '',
+			status       TEXT NOT NULL DEFAULT 'pending',
+			error        TEXT NOT NULL DEFAULT '',
+			fetched_at   BIGINT NOT NULL DEFAULT 0,
+			created_at   BIGINT NOT NULL,
+			updated_at   BIGINT NOT NULL,
+			UNIQUE (workspace_id, group_id, message_id, asset_index)
+		)`,
+			`CREATE TABLE IF NOT EXISTS task_artifacts (
 			id               BIGSERIAL PRIMARY KEY,
 			artifact_id      TEXT NOT NULL UNIQUE,
 			task_id          TEXT NOT NULL,
@@ -334,60 +389,80 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at       BIGINT NOT NULL,
 			UNIQUE (task_id, doc_name)
 		)`,
-		// schema_meta 只存一行：结构版本。最后插入，保证前面的表都建成功。
-		`CREATE TABLE IF NOT EXISTS schema_meta (
+			// schema_meta 只存一行：结构版本。最后插入，保证前面的表都建成功。
+			`CREATE TABLE IF NOT EXISTS schema_meta (
 			id      INTEGER PRIMARY KEY CHECK (id = 1),
 			version INTEGER NOT NULL
 		)`,
-	}
-	for _, statement := range statements {
-		if err := db.Exec(statement).Error; err != nil {
-			return fmt.Errorf("初始化数据库表结构失败：%w", err)
 		}
-	}
-
-	indexes := []string{
-		`CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(workspace_id, group_id, ts)`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_mention_pending ON messages(workspace_id, group_id, mentions_resolved)`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_ref ON messages(workspace_id, group_id, ref_idx)`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(workspace_id, group_id, reply_to)`,
-		`CREATE INDEX IF NOT EXISTS idx_member_info_history ON member_info_history(workspace_id, group_id, user_id, changed_at)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uq_member_info_history_source
-			ON member_info_history(workspace_id, group_id, user_id, source_message_id)
-			WHERE source_message_id <> ''`,
-		`CREATE INDEX IF NOT EXISTS idx_group_info_history ON group_info_history(workspace_id, group_id, changed_at)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uq_group_info_history_source
-			ON group_info_history(workspace_id, group_id, source_message_id)
-			WHERE source_message_id <> ''`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS uq_workspace_profile_identity
-			ON workspace_profile(platform, account_kind, account)
-			WHERE platform <> '' AND account_kind <> '' AND account <> ''`,
-		`CREATE INDEX IF NOT EXISTS idx_asset_tag_jobs_pending ON asset_tag_jobs(status, updated_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_processed_items_created ON processed_items(created_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_project_groups_project ON project_groups(project_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status)`,
-		`CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id)`,
-		`CREATE INDEX IF NOT EXISTS idx_message_files_group ON message_files(workspace_id, group_id, ts)`,
-		`CREATE INDEX IF NOT EXISTS idx_message_files_sha ON message_files(sha256)`,
-		`CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_task_artifacts_project ON task_artifacts(project_id)`,
-	}
-	for _, statement := range indexes {
-		if err := db.Exec(statement).Error; err != nil {
-			return fmt.Errorf("创建数据库索引失败：%w", err)
+		for _, statement := range statements {
+			if err := tx.Exec(statement).Error; err != nil {
+				return fmt.Errorf("初始化数据库表结构失败：%w", err)
+			}
 		}
-	}
 
-	if err := createGroupStatTriggers(db); err != nil {
-		return err
-	}
+		indexes := []string{
+			`CREATE INDEX IF NOT EXISTS idx_messages_ts ON messages(workspace_id, group_id, ts)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_mention_pending ON messages(workspace_id, group_id, mentions_resolved)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_ref ON messages(workspace_id, group_id, ref_idx)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(workspace_id, group_id, reply_to)`,
+			`CREATE INDEX IF NOT EXISTS idx_member_info_history ON member_info_history(workspace_id, group_id, user_id, changed_at)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_member_info_history_source
+				ON member_info_history(workspace_id, group_id, user_id, source_message_id)
+				WHERE source_message_id <> ''`,
+			`CREATE INDEX IF NOT EXISTS idx_group_info_history ON group_info_history(workspace_id, group_id, changed_at)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_group_info_history_source
+				ON group_info_history(workspace_id, group_id, source_message_id)
+				WHERE source_message_id <> ''`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_workspace_profile_identity
+				ON workspace_profile(platform, account_kind, account)
+				WHERE platform <> '' AND account_kind <> '' AND account <> ''`,
+			`CREATE INDEX IF NOT EXISTS idx_asset_tag_jobs_pending ON asset_tag_jobs(status, updated_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_processed_items_created ON processed_items(created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_project_groups_project ON project_groups(project_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status)`,
+			`CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id)`,
+			`CREATE INDEX IF NOT EXISTS idx_message_files_group ON message_files(workspace_id, group_id, ts)`,
+			`CREATE INDEX IF NOT EXISTS idx_message_files_sha ON message_files(sha256)`,
+			`CREATE INDEX IF NOT EXISTS idx_message_images_group ON message_images(workspace_id, group_id, ts)`,
+			`CREATE INDEX IF NOT EXISTS idx_message_images_sha ON message_images(sha256)`,
+			`CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_task_artifacts_project ON task_artifacts(project_id)`,
+		}
+		for _, statement := range indexes {
+			if err := tx.Exec(statement).Error; err != nil {
+				return fmt.Errorf("创建数据库索引失败：%w", err)
+			}
+		}
 
-	if err := db.Exec(`INSERT INTO schema_meta (id, version) VALUES (1, ?)`, schemaVersion).Error; err != nil {
-		return fmt.Errorf("写入数据库结构版本失败：%w", err)
-	}
-	return nil
+		if err := createGroupStatTriggers(tx); err != nil {
+			return err
+		}
+
+		// v22：工作区从二维 projects/<project_id>/ 切成群窗口三维目录，旧根会话的 cwd 固定在旧布局；
+		// 开发阶段不保留旧会话，一次性清空映射，由插件在下次收到群消息时按新窗口重建根会话。
+		if version > 0 && version < 22 {
+			if err := tx.Exec(`UPDATE group_settings SET harness_session_id = '' WHERE harness_session_id <> ''`).Error; err != nil {
+				return fmt.Errorf("清理旧 harness 会话映射失败：%w", err)
+			}
+		}
+
+		// 空库插入版本行；旧库则把版本号推进到当前版本（失败会随事务回滚）。
+		if err := tx.Exec(`INSERT INTO schema_meta (id, version) VALUES (1, ?)
+			ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version`, schemaVersion).Error; err != nil {
+			return fmt.Errorf("写入数据库结构版本失败：%w", err)
+		}
+		if version > 0 && version != schemaVersion {
+			logutil.Info("数据库结构已原地升级", "database", where, "from", version, "to", schemaVersion)
+		}
+		return nil
+	})
 }
+
+// CurrentSchemaVersion 返回当前程序支持的数据库结构版本。
+// 供迁移工具等外部命令校验目标库版本，避免在 schema.go 之外硬编码版本号。
+func CurrentSchemaVersion() int { return schemaVersion }
 
 // createGroupStatTriggers 让 messages / members 的新插入自动维护 groups 的计数列。
 //

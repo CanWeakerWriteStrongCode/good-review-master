@@ -62,8 +62,9 @@ func (w *Workspace) PrepareBatch(ctx context.Context, events []conversation.Inbo
 		if !private {
 			w.EnsureGroupFrom(chatID, event.MessageID)
 			w.ObserveMemberFrom(chatID, event.UserID, event.MessageID)
-			// 群消息里的 file 消息段落 message_files（只记元数据；已映射项目的群由后台 worker 下载副本）。
+			// 群消息里的 file/image 消息段落写 message_files / message_images（只记元数据；后台 worker 下载副本）。
 			w.recordMessageFiles(event, chatID)
+			w.recordMessageImages(event, chatID)
 		}
 		for _, seg := range event.Message {
 			if seg.Type != onebot.SegmentMention {

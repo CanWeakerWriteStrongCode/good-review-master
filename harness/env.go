@@ -57,8 +57,8 @@ func PluginPortFromURL(pluginURL string) string {
 //   - 插件回调 Go：GOOD_REVIEW_URL / GOOD_REVIEW_HARNESS_TOKEN / GOOD_REVIEW_PLUGIN_PORT；
 //   - 会话目录：GOOD_REVIEW_SESSION_CWD；
 //   - 内嵌 MCP：GOOD_REVIEW_MCP_URL / GOOD_REVIEW_MCP_TOKEN；
-//   - 会话沙箱：DSH_PERMISSION_MODE（workspace-write 的 Windows ACL 沙箱需要
-//     SeSecurityPrivilege，未提权进程必然失败，默认 danger-full-access）。
+//   - 会话沙箱：DSH_PERMISSION_MODE（Windows 默认 danger-full-access，
+//     Linux 等非 Windows 默认 workspace-write）。
 func BuildEnv(base []string, opts EnvOptions) []string {
 	apiKey := strings.TrimSpace(opts.APIKey)
 	patch := map[string]string{

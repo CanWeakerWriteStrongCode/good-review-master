@@ -176,8 +176,21 @@ func normalizeKnowledge(raw string) (string, error) {
 	cfg.Path = strings.TrimSpace(cfg.Path)
 	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
 	cfg.CredentialRef = strings.TrimSpace(cfg.CredentialRef)
+	cfg.RepoURL = strings.TrimSpace(cfg.RepoURL)
+	cfg.RepoRef = strings.TrimSpace(cfg.RepoRef)
+	cfg.RepoPath = strings.TrimSpace(cfg.RepoPath)
+	if err := state.ValidateRepoURL(cfg.RepoURL); err != nil {
+		return "", err
+	}
+	if err := state.ValidateRepoRef(cfg.RepoRef); err != nil {
+		return "", err
+	}
+	if err := state.ValidateRepoPath(cfg.RepoPath); err != nil {
+		return "", err
+	}
 	switch cfg.Type {
 	case "":
+		// repo_url 独立于 type：只配置代码仓库时 type 可以为空。
 		if cfg.Path != "" || cfg.BaseURL != "" || cfg.CredentialRef != "" {
 			return "", fmt.Errorf("knowledge.type 为空时不能配置 path / base_url / credential_ref")
 		}

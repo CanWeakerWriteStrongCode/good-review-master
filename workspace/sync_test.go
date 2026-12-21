@@ -180,3 +180,40 @@ func Test群文件消息段写入message_files(t *testing.T) {
 		t.Fatalf("重复入站不应新增群文件行：%+v", again)
 	}
 }
+
+// 群图片消息段写入 message_images：只记元数据，按 asset_index 编号。
+func Test群图片消息段写入message_images(t *testing.T) {
+	_, ws := syncTestWorkspace(t)
+	first := onebot.ImageSegment("https://example.com/a.png")
+	first.Data["name"] = "截图1.png"
+	first.Data["size"] = float64(321)
+	second := onebot.ImageSegment("https://example.com/b.png")
+	event := syncEvent("m1", "u1", "看图")
+	event.Message = append(event.Message, first, second)
+	event.Sender = &onebot.Sender{UserID: "u1", Nickname: "张三"}
+
+	if got := ws.PrepareBatch(context.Background(), []conversation.Inbound{{WorkspaceID: ws.ID, Event: event}}); len(got) != 1 {
+		t.Fatalf("带图片的消息应正常入站，实际 %+v", got)
+	}
+	store := ws.State.Store()
+	images, err := store.ListMessageImages(ws.ID, "g1", "", 10)
+	if err != nil || len(images) != 2 {
+		t.Fatalf("ListMessageImages = %+v, %v", images, err)
+	}
+	if images[0].AssetIndex != 0 || images[1].AssetIndex != 1 {
+		t.Fatalf("asset_index 应为 0/1：%+v", images)
+	}
+	img := images[0]
+	if img.URL != "https://example.com/a.png" || img.FileName != "截图1.png" || img.Size != 321 ||
+		img.SenderID != "u1" || img.SenderName != "张三" || img.MessageID != "m1" || img.TS != 100 {
+		t.Fatalf("群图片元数据不对：%+v", img)
+	}
+	if img.Status != state.ImageStatusPending || img.LocalPath != "" {
+		t.Fatalf("入站后应为 pending 且未落盘：%+v", img)
+	}
+	// 重复入站保持幂等。
+	ws.PrepareBatch(context.Background(), []conversation.Inbound{{WorkspaceID: ws.ID, Event: event}})
+	if again, _ := store.ListMessageImages(ws.ID, "g1", "", 10); len(again) != 2 {
+		t.Fatalf("重复入站不应新增群图片行：%+v", again)
+	}
+}

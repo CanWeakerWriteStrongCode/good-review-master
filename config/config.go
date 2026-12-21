@@ -74,7 +74,8 @@ type HarnessConf struct {
 	AgentPreset   string // 根会话/子代理使用的 agent preset（默认 minimal）
 	MCPListenAddr string // 内嵌 MCP 固定监听地址（如 127.0.0.1:19100）
 	PluginURL     string // harness 插件回环入口（如 http://127.0.0.1:19300）
-	SandboxMode   string // 注入 DSH_PERMISSION_MODE 的会话沙箱模式（默认 danger-full-access）
+	SandboxMode   string // 当前平台生效的会话沙箱模式（注入 DSH_PERMISSION_MODE；Windows 默认 danger-full-access，Linux 默认 workspace-write）
+	WorkspaceRoot string // harness 项目工作区根目录（默认 data/superagent-sessions）
 }
 
 // FilesConf 群文件本地存储与后台下载参数。

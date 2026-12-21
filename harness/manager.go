@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,7 @@ type Options struct {
 	ReasoningEffort string
 	ContextWindow   int    // 模型上下文窗口（token 总数），写进 runtime.patch.yml 的 contextWindow
 	AgentPreset     string // 根会话/子代理使用的 agent preset（默认 minimal）
-	SandboxMode     string // 会话沙箱模式，注入 DSH_PERMISSION_MODE（默认 danger-full-access）
+	SandboxMode     string // 会话沙箱模式，注入 DSH_PERMISSION_MODE（Windows 默认 danger-full-access，Linux 默认 workspace-write）
 
 	SessionDir string // 根会话/子会话工作目录
 	RuntimeDir string // 运行时 patch 文件目录
@@ -96,12 +97,17 @@ func New(opts Options) *Manager {
 		opts.AgentPreset = "minimal"
 	}
 	if strings.TrimSpace(opts.SandboxMode) == "" {
-		// workspace-write 的 Windows ACL 沙箱要写 SACL 完整性标签，需要 SeSecurityPrivilege，
-		// 未提权的进程拉起 DSH 时 pwsh 工具会全部报 SANDBOX_PREPARATION_FAILED；默认关沙箱。
-		opts.SandboxMode = "danger-full-access"
+		// 与 config 的默认值保持一致：Windows 上 workspace-write 要写 SACL 完整性标签，
+		// 需要 SeSecurityPrivilege，未提权进程拉起 DSH 时 pwsh 工具会全部报 SANDBOX_PREPARATION_FAILED；
+		// 非 Windows（Linux 等）默认开启 workspace-write。
+		if runtime.GOOS == "windows" {
+			opts.SandboxMode = "danger-full-access"
+		} else {
+			opts.SandboxMode = "workspace-write"
+		}
 	}
 	if strings.TrimSpace(opts.SessionDir) == "" {
-		opts.SessionDir = filepath.Join(opts.WorkDir, "data", "superagent-sessions")
+		opts.SessionDir = ResolveWorkspaceRoot(opts.WorkDir, "")
 	}
 	if strings.TrimSpace(opts.RuntimeDir) == "" {
 		opts.RuntimeDir = filepath.Join(opts.WorkDir, "data", "harness")

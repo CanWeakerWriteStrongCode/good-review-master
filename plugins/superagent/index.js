@@ -188,7 +188,6 @@ export function apply(ctx) {
   /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
   const taskCache = new Map()
   const sessionCwd = path.resolve(envString('GOOD_REVIEW_SESSION_CWD', process.cwd()))
-  const projectWorkspaceRoot = path.join(sessionCwd, 'projects')
   const outboxPath = envString('GOOD_REVIEW_OUTBOX_FILE', path.join(sessionCwd, 'superagent-outbox.json'))
   /** 待补发到 good-review 的写请求（FIFO） */
   let outbox = []
@@ -468,7 +467,7 @@ export function apply(ctx) {
     // 每次续聊都带上任务身份（短号即 MCP scope），冷恢复/旧任务也能通过 MCP 校验。
     const identity = [
       `任务身份：task_id=${ref}; scope=${ref}`,
-      '调用 good-review 的 MCP 工具读取项目资料时，只需原样传 scope（即任务号 t<id>）；MCP 会按 scope 查表校验子代理身份并限定本项目。',
+      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；查群文件、文档、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；list/search/read_project_file 等文件 MCP 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id。',
     ].join('\n')
     await subagents.sendMessage(execAgent(mapping), childId, [{ type: 'text', text: `${text}\n${identity}` }], { signal })
   }
@@ -523,24 +522,27 @@ export function apply(ctx) {
     return cleaned === '' ? fallback : cleaned
   }
 
-  // DSH 侧边栏按 Workspace（目录）给会话分组：每个项目对应一个独立工作区目录，
-  // 工作区显示名用项目名；未关联项目的群按「机器人 @ 群」单独分组兜底。
+  // DSH 侧边栏按 Workspace（目录）给会话分组：每个群窗口（机器人 × 项目 × 群）对应独立目录，
+  // 路径与 Go projectworkspace worker 的 WindowDir 对齐：projects/<workspace_id>/<project_id>/<group_id>/；
+  // 未关联项目的群按 groups/<workspace_id>_<group_id>/ 兜底。
   function workspaceSpecFor(mapping) {
+    const workspaceKey = safePathSegment(mapping?.workspace_id, 'workspace')
+    const groupKey = safePathSegment(mapping?.group_id, 'group')
     const projectId = String(mapping?.project_id ?? '').trim()
     const projectName = String(mapping?.project_name ?? '').trim()
     if (projectId !== '') {
+      const projectKey = safePathSegment(projectId, 'project')
+      const groupSuffix = mapping?.group_name ? ` @ ${mapping.group_name}` : ''
       return {
-        dir: safePathSegment(projectId, 'project'),
-        title: projectName || projectId,
+        dir: path.join('projects', workspaceKey, projectKey, groupKey),
+        title: `${projectName || projectId}${groupSuffix}`,
       }
     }
-    const wsKey = safePathSegment(mapping?.workspace_id, 'workspace')
-    const groupKey = safePathSegment(mapping?.group_id, 'group')
     const title = mapping?.workspace_name && mapping?.group_name
       ? `${mapping.workspace_name} @ ${mapping.group_name}`
       : (mapping?.group_name || '未关联项目')
     return {
-      dir: path.join('groups', `${wsKey}_${groupKey}`),
+      dir: path.join('groups', `${workspaceKey}_${groupKey}`),
       title,
     }
   }
@@ -549,9 +551,12 @@ export function apply(ctx) {
     const registry = ctx.get('workspaceRegistry')
     if (registry === undefined) return undefined
     const spec = workspaceSpecFor(mapping)
-    const dir = path.join(projectWorkspaceRoot, spec.dir)
+    const dir = path.join(sessionCwd, spec.dir)
     try {
       fs.mkdirSync(dir, { recursive: true })
+      for (const sub of ['code', 'output', 'knowledge']) {
+        fs.mkdirSync(path.join(dir, sub), { recursive: true })
+      }
       let ws = await registry.resolveByPath(dir)
       if (ws === undefined) ws = await registry.create(dir, spec.title)
       if (ws.title !== spec.title) await ws.setTitle(spec.title)
@@ -886,7 +891,7 @@ export function apply(ctx) {
         `任务身份：task_id=${ref}; scope=${ref}`,
         `任务标题：${args.title}`,
         `任务说明：${args.brief}`,
-        '读项目资料时调用 good-review 的 MCP 工具：mcp__good-review__list_project_files / mcp__good-review__search_project_files / mcp__good-review__read_project_file / mcp__good-review__view_image。每次调用只需原样传 scope（即任务号 t<id>）；不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定本项目，填错或越权会被拒绝。',
+        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context（按 m<id> 取上下文）；查群文件、图片、文档、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、knowledge/docs/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；图片条目见 manifest.images（含 msg_id、发送人、时间、description 描述与 path）；若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口，填错或越权会被拒绝。',
         '最后只输出计划文本，计划里必须写明唯一的产物文档名 doc_name（如 文档a.md）。',
       ].join('\n')
       let activation
@@ -982,7 +987,7 @@ export function apply(ctx) {
         '你是本群的只读项目查询子代理，只回答这一次查询，不进入计划/评审流程，不写产物、不修改任何任务或配置。',
         `任务身份：task_id=${ref}; scope=${ref}`,
         `群成员的问题：${question}`,
-        '查项目资料（本项目群聊记录、群文件）只能调用 good-review 的 MCP 只读工具：mcp__good-review__list_project_files / mcp__good-review__search_project_files / mcp__good-review__read_project_file / mcp__good-review__view_image。每次调用只需原样传 scope（即任务号 t<id>）；不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定本项目。',
+        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片、文档、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按 manifest 里的 path（相对当前 cwd）直接用本地文件工具读取，不要修改 knowledge/ 目录；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口。',
         '不要写文件、不要改任务、不要发送群消息。若问题需要查看本机实时状态（如正在运行的程序/进程数）：直接用 pwsh 工具执行只读命令，例如 `Get-Process | Select-Object -ExpandProperty Name | Sort-Object -Unique` 或 `(Get-Process).Count`。不要用 cua_run_code 里的 child_process/exec 调用系统命令——PTC 环境禁止创建子进程，会全部失败、白费轮次。禁止任何修改操作。',
         '最后只输出一份可直接发到群里的中文最终回答：先给结论，再列依据/来源；不要把思考过程、英文草稿或工具排查过程写进正文；查不到就如实说明查不到，禁止编造。',
       ].join('\n')
@@ -1369,7 +1374,7 @@ export function apply(ctx) {
           '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
           '5) #修改任务：在【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
           '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
-          '7) 需要核对项目资料时可调用 mcp__good-review__* 只读工具：只传 scope（取下方【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
+          '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、文档、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取下方【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取下方【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
           '8) dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
           '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
           '',

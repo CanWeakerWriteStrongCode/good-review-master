@@ -42,11 +42,15 @@ type Project struct {
 func (Project) TableName() string { return "projects" }
 
 // ProjectKnowledgeConfig 是 projects.knowledge 的结构。
+// RepoURL 独立于 Type：一个项目可以同时配置本地文档（local_docs）和代码仓库。
 type ProjectKnowledgeConfig struct {
 	Type          string `json:"type,omitempty"`
 	Path          string `json:"path,omitempty"`
 	BaseURL       string `json:"base_url,omitempty"`
 	CredentialRef string `json:"credential_ref,omitempty"`
+	RepoURL       string `json:"repo_url,omitempty"`
+	RepoRef       string `json:"repo_ref,omitempty"`
+	RepoPath      string `json:"repo_path,omitempty"`
 }
 
 // ProjectPublishConfig 是 projects.publish 的结构。
@@ -357,4 +361,37 @@ func (s *Store) ListProjectGroups(projectID string) ([]ProjectGroup, error) {
 		return nil, err
 	}
 	return rows, nil
+}
+
+// ListActiveProjectGroups 列出所有挂在 active 项目下的群映射（按映射 ID 升序）。
+// 供 projectworkspace worker 逐 (workspace_id, project_id, group_id) 群窗口同步。
+func (s *Store) ListActiveProjectGroups() ([]ProjectGroup, error) {
+	if s == nil || s.closed.Load() {
+		return []ProjectGroup{}, nil
+	}
+	var rows []ProjectGroup
+	err := s.db.Table("project_groups AS pg").
+		Select("pg.id, pg.project_id, pg.workspace_id, pg.group_id, pg.dispatch_admins, pg.created_at, pg.updated_at").
+		Joins("JOIN projects AS p ON p.project_id = pg.project_id").
+		Where("p.status = ?", ProjectStatusActive).
+		Order("pg.id ASC").
+		Scan(&rows).Error
+	if err != nil {
+		s.noteFailure("列出活跃项目群映射", err)
+		return nil, err
+	}
+	return rows, nil
+}
+
+// scopeMappedToActiveProject 校验 (workspace_id, group_id) 当前仍映射到指定 active 项目。
+// 所有面向群窗口的资料/聊天/附件/图片查询都先用它收口，避免跨群或跨项目泄漏。
+func (s *Store) scopeMappedToActiveProject(projectID, workspaceID, groupID string) (bool, error) {
+	if s == nil || s.closed.Load() || projectID == "" || workspaceID == "" || groupID == "" {
+		return false, nil
+	}
+	pg, ok, err := s.ProjectOfGroup(workspaceID, groupID)
+	if err != nil {
+		return false, err
+	}
+	return ok && pg.ProjectID == projectID, nil
 }

@@ -84,17 +84,20 @@ func New(opts Options) (*App, error) {
 	application.stop = stop
 	application.FakeLLM = fakeLLM
 
+	workDir, _ := os.Getwd()
+	exeDir := ""
+	if exe, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exe)
+	}
+	if workDir == "" {
+		workDir = exeDir
+	}
+	workspaceRoot := harnessmgr.ResolveWorkspaceRoot(workDir, loaded.Harness.WorkspaceRoot)
+	application.workspaceRoot = workspaceRoot
+
 	// DeepSeek harness 自动启动：启动主程序时自动装插件、注入 API key/MCP/token 并拉起 dsh。
 	// 测试模式不拉起真实 harness，避免单元测试/Playwright 被外部进程拖累。
 	if loaded.Harness.Enabled && loaded.Harness.AutoStart && !opts.TestMode {
-		workDir, _ := os.Getwd()
-		exeDir := ""
-		if exe, err := os.Executable(); err == nil {
-			exeDir = filepath.Dir(exe)
-		}
-		if workDir == "" {
-			workDir = exeDir
-		}
 		application.harness = harnessmgr.New(harnessmgr.Options{
 			Enabled:         true,
 			AutoStart:       true,
@@ -113,6 +116,7 @@ func New(opts Options) (*App, error) {
 			ContextWindow:   loaded.LLMConfig.ContextWindow,
 			AgentPreset:     loaded.Harness.AgentPreset,
 			SandboxMode:     loaded.Harness.SandboxMode,
+			SessionDir:      workspaceRoot,
 		})
 	}
 

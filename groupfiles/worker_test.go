@@ -170,7 +170,7 @@ func Test统一网盘目录不按项目分目录(t *testing.T) {
 	if _, err := st.MapGroup("proj_a", "qq_official_bot_a", "g_unmapped", nil); err != nil {
 		t.Fatal(err)
 	}
-	files, err := st.ListProjectFiles("proj_a", "", 10)
+	files, err := st.ListProjectFiles("proj_a", "qq_official_bot_a", "g_unmapped", 10)
 	if err != nil {
 		t.Fatal(err)
 	}

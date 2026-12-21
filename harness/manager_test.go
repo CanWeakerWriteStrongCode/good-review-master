@@ -344,6 +344,17 @@ func TestBuildRuntimePatchEmptyReasoningAndMissingFields(t *testing.T) {
 	}
 }
 
+func TestNewSandboxMode默认按平台(t *testing.T) {
+	m := New(Options{WorkDir: t.TempDir(), ExeDir: t.TempDir()})
+	want := "workspace-write"
+	if runtime.GOOS == "windows" {
+		want = "danger-full-access"
+	}
+	if m.opts.SandboxMode != want {
+		t.Fatalf("当前平台（%s）默认 SandboxMode 应为 %s，实际 %q", runtime.GOOS, want, m.opts.SandboxMode)
+	}
+}
+
 func TestBuildEnv(t *testing.T) {
 	base := []string{
 		"PATH=/usr/bin",
