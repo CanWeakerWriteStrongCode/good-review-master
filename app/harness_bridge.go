@@ -19,6 +19,113 @@ import (
 	"good-review-master/workspace"
 )
 
+// recentChatLimit 随任务指令带给 super agent 的群聊上文条数：本条指令之前的最近 20 条。
+const recentChatLimit = 20
+
+// recentChatAttachment 群聊上文里一条消息的图片/文件摘要（短号 + 文件名）。
+type recentChatAttachment struct {
+	Kind string `json:"kind"` // image / file
+	Ref  string `json:"ref"`
+	Name string `json:"name,omitempty"`
+}
+
+// recentChatMessage 随 /qq/inbound 发给 super agent 的一条群聊上文。
+// 字段与插件 index.js 的 formatRecentMessages 对应；只含短号，不带平台长 ID。
+type recentChatMessage struct {
+	MsgID       string                 `json:"msg_id"`
+	Sender      string                 `json:"sender"`
+	SenderRef   string                 `json:"sender_ref,omitempty"`
+	TS          int64                  `json:"ts"`
+	Content     string                 `json:"content"`
+	ReplyTo     string                 `json:"reply_to,omitempty"`
+	Attachments []recentChatAttachment `json:"attachments,omitempty"`
+}
+
+// recentGroupChat 读取本条任务指令之前的最近 recentChatLimit 条群聊（时间升序）。
+// 优先按当前消息行号取严格早于它的消息；当前消息尚未落库（没有行号）时退回取最近 N 条。
+// 正文里的 @昵称(openid) 换成成员短号 u<id>，与 super agent 聊天记录/工具入参保持同一套短号。
+func recentGroupChat(st *state.Store, projectID, workspaceID, groupID, currentMsgRef string) []recentChatMessage {
+	if st == nil {
+		return nil
+	}
+	var rows []state.ProjectMessage
+	loaded := false
+	if rowID, ok := state.ParseRef(currentMsgRef, state.RefMessage); ok {
+		_, before, _, found, err := st.ProjectMessageContext(projectID, workspaceID, groupID, rowID, recentChatLimit, 0)
+		if err != nil {
+			logutil.Warn("读取任务指令前的群聊上文失败", "group", groupID, "err", err)
+		} else if found {
+			rows = before
+			loaded = true
+		}
+	}
+	if !loaded {
+		latest, err := st.SearchProjectMessages(projectID, workspaceID, groupID, state.ProjectMessageFilter{Limit: recentChatLimit})
+		if err != nil {
+			logutil.Warn("读取最近群聊失败", "group", groupID, "err", err)
+			return nil
+		}
+		for i := len(latest) - 1; i >= 0; i-- {
+			if currentMsgRef != "" && latest[i].MsgRef == currentMsgRef {
+				continue
+			}
+			rows = append(rows, latest[i])
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	userIDs := make([]string, 0, len(rows))
+	keys := make([]state.MessageKey, 0, len(rows))
+	for _, row := range rows {
+		if row.UserID != "" {
+			userIDs = append(userIDs, row.UserID)
+		}
+		keys = append(keys, state.MessageKey{WorkspaceID: row.WorkspaceID, GroupID: row.GroupID, MessageID: row.MessageID})
+	}
+	shortIDs := st.Scope(workspaceID).LookupMemberShortIDs(groupID, userIDs)
+	rewriteMentions := func(content string) string {
+		for openid, short := range shortIDs {
+			if openid == "" || short == "" || openid == short {
+				continue
+			}
+			content = strings.ReplaceAll(content, "("+openid+")", "("+short+")")
+		}
+		return content
+	}
+	filesByKey, err := st.ProjectMessageFiles(projectID, workspaceID, groupID, keys)
+	if err != nil {
+		logutil.Warn("读取群聊上文附件失败", "group", groupID, "err", err)
+	}
+	imagesByKey, err := st.ProjectMessageImages(projectID, workspaceID, groupID, keys)
+	if err != nil {
+		logutil.Warn("读取群聊上文图片失败", "group", groupID, "err", err)
+	}
+
+	out := make([]recentChatMessage, 0, len(rows))
+	for _, row := range rows {
+		key := state.MessageKey{WorkspaceID: row.WorkspaceID, GroupID: row.GroupID, MessageID: row.MessageID}
+		var attachments []recentChatAttachment
+		for _, img := range imagesByKey[key] {
+			attachments = append(attachments, recentChatAttachment{Kind: "image", Ref: img.ImageRef(), Name: strings.TrimSpace(img.FileName)})
+		}
+		for _, f := range filesByKey[key] {
+			attachments = append(attachments, recentChatAttachment{Kind: "file", Ref: state.FormatRef(state.RefFile, f.ID), Name: strings.TrimSpace(f.FileName)})
+		}
+		out = append(out, recentChatMessage{
+			MsgID:       row.MsgRef,
+			Sender:      row.SenderName,
+			SenderRef:   shortIDs[row.UserID],
+			TS:          row.TS,
+			Content:     rewriteMentions(row.Content),
+			ReplyTo:     row.ReplyTo,
+			Attachments: attachments,
+		})
+	}
+	return out
+}
+
 // newHarnessTaskBridge 返回 Go → harness 插件的任务指令投递函数。
 //
 // 门控在这里集中做：群必须开启 task_enabled 且映射到活跃项目；写操作（#新建任务 /
@@ -69,6 +176,9 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 		if projectRef == "" {
 			projectRef = pg.ProjectID
 		}
+		msgRef := st.MessageRef(workspaceID, groupID, event.MessageID)
+		// 把本条任务指令之前的最近 20 条群聊一并带给 super agent，供它理解语境后再派子 Agent。
+		recentMessages := recentGroupChat(st, pg.ProjectID, workspaceID, groupID, msgRef)
 		payload := map[string]any{
 			"workspace_id":      workspaceID,
 			"group_id":          groupID,
@@ -85,7 +195,10 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 			"group_ref":     groupRef,
 			"project_ref":   projectRef,
 			"requester_ref": st.EnsureMemberRef(workspaceID, groupID, event.UserID, requesterName),
-			"msg_ref":       st.MessageRef(workspaceID, groupID, event.MessageID),
+			"msg_ref":       msgRef,
+		}
+		if len(recentMessages) > 0 {
+			payload["recent_messages"] = recentMessages
 		}
 		body, _ := json.Marshal(payload)
 		url := strings.TrimRight(cfg().Harness.PluginURL, "/") + "/qq/inbound"

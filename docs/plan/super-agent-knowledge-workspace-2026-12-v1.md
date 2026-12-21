@@ -205,7 +205,8 @@ projects.knowledge.path (local_docs) ──────┤
 - 插件提示词（`plugins/superagent/index.js` 根会话、任务子代理、查询子代理）更新：
   - 历史聊天/谁说过什么/找某轮讨论：调用 `search_project_messages`（只覆盖当前群），需要上下文再调用 `get_message_context`；
   - 群文件、文档、图片、代码：先读当前 cwd 下的 `knowledge/manifest.json` 找路径，直接用本地文件工具读，**不要**再通过 MCP 反复读文件；
-  - 保留 `list/search/read_project_file` 工具作为兼容/降级入口（或逐步标记 deprecated），`view_image` 按 5.3 保留或改造。
+  - 保留 `list/search/read_project_file` 工具作为兼容/降级入口（或逐步标记 deprecated），`view_image` 按 5.3 保留或改造；
+  - 根会话的静态角色与规则通过 DSH `systemPrompt.section`（`superagent:root-rules`，仅对群窗口根会话生效）注入，不再随每轮用户消息重复发送；每轮用户消息只包含进行中任务、会话身份、群任务指令、发起人和群友正文等动态上下文。
 
 ### 5.5 Harness 沙箱
 

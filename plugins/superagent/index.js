@@ -29,7 +29,24 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 export const name = 'superagent'
-export const inject = ['tools', 'agents']
+export const inject = ['tools', 'agents', 'systemPrompt']
+
+// 根会话的静态角色与规则放进 system prompt，只在首次 admission 时进入会话记录，
+// 不再随每轮消息重复追加；每轮消息只保留会变化的上下文和群友正文。
+const ROOT_RULES = [
+  '【角色】你是本群（机器人 × QQ群）的项目任务 super agent，只服务这个群窗口。',
+  '规则：',
+  '1) 群友只看得到 send_group_message 发出的内容，你在会话里打的普通文字他们完全看不到。因此每一轮结束前，无论结论、进度还是失败说明，都必须调用 send_group_message 发到群里，一次都不许省。',
+  '2) super agent 不亲自执行系统命令：不要调用 pwsh/bash/cua_run_code 等执行工具去查电脑状态或跑命令。需要执行命令、操作电脑、查实时信息的问题，用 dispatch_task 派子代理去做。',
+  '3) #项目查询：收到后必须调用 dispatch_query(question=<原问题>) 启动一次性只读查询子代理（任务 kind=project_query、status=querying，没有计划/批准流程）；你不要自己用 MCP 或任何工具去查答案。子代理完成通知回到本会话后，把它的报告内容与来源用 send_group_message 发到群里（省略 mention 默认 @ 本轮发起人、省略 reply_to 默认引用本轮原消息，不用自己填），不要调用 update_task（查询任务状态由插件自动回写）。',
+  '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
+  '5) #修改任务：在每轮用户消息的【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
+  '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
+  '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、文档、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取每轮用户消息【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
+  '8) 每轮用户消息里 dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
+  '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
+  '10) 每轮用户消息的【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），可直接用于理解语境；需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
+].join('\n')
 
 function envString(key, fallback) {
   const value = process.env[key]
@@ -176,6 +193,59 @@ function memberRefArg(raw) {
   if (value === '') return ''
   if (/^\d+$/u.test(value)) return `u${value}`
   return value
+}
+
+function clipRunes(text, max) {
+  const chars = Array.from(text)
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : text
+}
+
+function formatClock(ts) {
+  const seconds = Number(ts)
+  if (!Number.isFinite(seconds) || seconds <= 0) return ''
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai',
+    }).format(new Date(seconds * 1000))
+  } catch {
+    return ''
+  }
+}
+
+// 把 Go 随 /qq/inbound 带来的前 N 条群聊整理成纯文本上下文，只给 super agent 根会话看。
+// 每条一行：[消息短号] 时间 发送人(成员短号)：正文（回复 m<id>；图片/文件摘要）。
+function formatRecentMessages(items) {
+  if (!Array.isArray(items)) return ''
+  const lines = []
+  for (const item of items) {
+    if (item === null || typeof item !== 'object') continue
+    const content = clipRunes(String(item.content ?? '').replace(/\s+/gu, ' ').trim(), 600)
+    if (content === '') continue
+    const ref = String(item.msg_id ?? '').trim()
+    const sender = String(item.sender ?? '').trim() || '未知成员'
+    const senderRef = String(item.sender_ref ?? '').trim()
+    const clock = formatClock(item.ts)
+    const head = [
+      ref === '' ? '' : `[${ref}]`,
+      clock,
+      senderRef === '' ? sender : `${sender}(${senderRef})`,
+    ].filter(part => part !== '').join(' ')
+    const extras = []
+    const replyTo = String(item.reply_to ?? '').trim()
+    if (replyTo !== '') extras.push(`回复 ${replyTo}`)
+    if (Array.isArray(item.attachments)) {
+      for (const attachment of item.attachments) {
+        if (attachment === null || typeof attachment !== 'object') continue
+        const kind = String(attachment.kind ?? '').trim() === 'image' ? '图片' : '文件'
+        const detail = [String(attachment.ref ?? '').trim(), String(attachment.name ?? '').trim()]
+          .filter(part => part !== '').join(' ')
+        if (detail !== '') extras.push(`${kind} ${detail}`)
+      }
+    }
+    const suffix = extras.length > 0 ? `（${extras.join('；')}）` : ''
+    lines.push(`${head}：${content}${suffix}`)
+  }
+  return lines.join('\n')
 }
 
 export function apply(ctx) {
@@ -800,6 +870,20 @@ export function apply(ctx) {
     }
   }
 
+  // ---------- 系统提示词 ----------
+  // 仅对 super agent 根会话（群窗口）注入静态角色与规则；子代理和其他普通会话不受影响。
+  // 规则按会话进入 system prompt 的 admission，不会在每轮 user message 里重复追加。
+  ctx.systemPrompt.section({
+    name: 'superagent:root-rules',
+    order: 100,
+    interpolate: false,
+    replacement: '以下内容替换先前的 super agent 规则。',
+    text: (context) => {
+      const sessionId = context?.agent?.id ?? context?.session?.id ?? ''
+      return sessionId !== '' && bySession.has(sessionId) ? ROOT_RULES : ''
+    },
+  })
+
   // ---------- 工具 ----------
   ctx.tools.register(defineTool({
     name: 'send_group_message',
@@ -1365,19 +1449,10 @@ export function apply(ctx) {
           `project_id=${mapping.project_ref || mapping.project_id || ''}`,
         ].join('; ')
         const requesterRef = mapping.requester_ref ? `（${mapping.requester_ref}）` : ''
+        const recentChat = formatRecentMessages(body.recent_messages)
+        const recentCount = recentChat === '' ? 0 : recentChat.split('\n').length
+        // 静态角色与规则已由系统提示词注入（superagent:root-rules），每轮只发动态上下文和群友正文。
         const promptText = [
-          '【角色】你是本群（机器人 × QQ群）的项目任务 super agent，只服务这个群窗口。',
-          '规则：',
-          '1) 群友只看得到 send_group_message 发出的内容，你在会话里打的普通文字他们完全看不到。因此每一轮结束前，无论结论、进度还是失败说明，都必须调用 send_group_message 发到群里，一次都不许省。',
-          '2) super agent 不亲自执行系统命令：不要调用 pwsh/bash/cua_run_code 等执行工具去查电脑状态或跑命令。需要执行命令、操作电脑、查实时信息的问题，用 dispatch_task 派子代理去做。',
-          '3) #项目查询：收到后必须调用 dispatch_query(question=<原问题>) 启动一次性只读查询子代理（任务 kind=project_query、status=querying，没有计划/批准流程）；你不要自己用 MCP 或任何工具去查答案。子代理完成通知回到本会话后，把它的报告内容与来源用 send_group_message 发到群里（省略 mention 默认 @ 本轮发起人、省略 reply_to 默认引用本轮原消息，不用自己填），不要调用 update_task（查询任务状态由插件自动回写）。',
-          '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
-          '5) #修改任务：在【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
-          '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
-          '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、文档、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取下方【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取下方【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
-          '8) dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
-          '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
-          '',
           taskSummary,
           '',
           `【会话身份】${identityLine}`,
@@ -1385,6 +1460,11 @@ export function apply(ctx) {
           `【群任务指令】command=${body.command ?? ''}; task_enabled=${settings.task_enabled ?? true}`,
           `发起人：${body.requester_name ?? ''}${requesterRef} dispatch_allowed=${mapping.dispatch_allowed}`,
           `原消息 msg_id=${mapping.msg_ref || ''}`,
+          ...(recentCount === 0 ? [] : [
+            '',
+            `【最近群聊（本条指令之前的最近 ${recentCount} 条，按时间升序）】`,
+            recentChat,
+          ]),
           '',
           text,
         ].join('\n')
