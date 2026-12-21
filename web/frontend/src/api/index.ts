@@ -4,6 +4,7 @@ import type {
   AlertItem,
   BotStatus,
   GroupInfo,
+  GroupMemberView,
   GroupSettingView,
   Message,
   ProjectGroupView,
@@ -249,6 +250,10 @@ export interface GroupSettingsPatch {
   command_admins?: string[]
 }
 
+export interface GroupMembersData {
+  members: GroupMemberView[]
+}
+
 export interface MapGroupRequest {
   workspace_id: string
   group_id: string
@@ -258,6 +263,13 @@ export interface MapGroupRequest {
 
 export function fetchGroupSettings(workspaceId: string): Promise<GroupSettingsData> {
   return request<GroupSettingsData>(`/group-settings?workspace_id=${encodeURIComponent(workspaceId)}`)
+}
+
+/** 某个群在 members 表里已收录的成员（管理指令管理员下拉选项） */
+export function fetchGroupMembers(workspaceId: string, groupId: string): Promise<GroupMembersData> {
+  return request<GroupMembersData>(
+    `/group-settings/${encodeURIComponent(workspaceId)}/${encodeURIComponent(groupId)}/members`,
+  )
 }
 
 export function updateGroupSettings(

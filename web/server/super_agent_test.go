@@ -12,6 +12,7 @@ import (
 
 	"good-review-master/config"
 	"good-review-master/internal/testutil"
+	"good-review-master/state"
 	"good-review-master/workspace"
 
 	"github.com/gin-gonic/gin"
@@ -62,6 +63,7 @@ func newAdminTestEnv(t *testing.T) *adminTestEnv {
 	api.POST("/projects/:pid/groups", s.handleAPIMapGroup())
 	api.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
 	api.GET("/group-settings", s.handleAPIGroupSettings())
+	api.GET("/group-settings/:wid/:gid/members", s.handleAPIGroupMembers())
 	api.PUT("/group-settings/:wid/:gid", s.handleAPIUpdateGroupSettings())
 	api.GET("/workspace-settings", s.handleAPIWorkspaceSettings())
 	api.PUT("/workspace-settings/:wid", s.handleAPIUpdateWorkspaceSettings())
@@ -456,6 +458,110 @@ func Test群配置与账号配置接口(t *testing.T) {
 		t.Fatalf("缺 record_only 应返回 %d：%+v", CodeSettingsInvalid, env)
 	}
 	if env := e.do(t, http.MethodPut, "/api/workspace-settings/qq_missing", map[string]any{"record_only": true}); env.Code != int(CodeWorkspaceNotFound) {
+		t.Fatalf("未知账号应返回 %d：%+v", CodeWorkspaceNotFound, env)
+	}
+}
+
+// 管理指令管理员下拉：只列当前群 members 表里已收录的人，群配置视图带出已选管理员的显示名。
+func Test群成员列表接口供管理员下拉选择(t *testing.T) {
+	e := newAdminTestEnv(t)
+	wsA, err := e.mgr.ResolveOrCreate("qq", workspace.AccountKindOfficialBot, "a")
+	if err != nil || wsA == nil {
+		t.Fatalf("ResolveOrCreate: %v", err)
+	}
+	wsA.EnsureGroup("g1")
+	wsA.EnsureGroup("g2")
+	wsA.State.SaveMember("g1", "openid-zhang", "张三", "老张")
+	wsA.State.SaveMember("g1", "openid-li", "李四", "")
+	wsA.State.SaveMember("g2", "openid-wang", "王五", "")
+
+	env := e.do(t, http.MethodGet, "/api/group-settings/"+wsA.ID+"/g1/members", nil)
+	if env.Code != 200 {
+		t.Fatalf("读取群成员失败：%+v", env)
+	}
+	list := decodeData[struct {
+		Members []state.GroupMember `json:"members"`
+	}](t, env)
+	if len(list.Members) != 2 {
+		t.Fatalf("g1 应只返回两个本群成员：%+v", list.Members)
+	}
+	names := make(map[string]string, len(list.Members))
+	for _, m := range list.Members {
+		if m.UserID == "" || m.Name == "" || m.MemberRef == "" {
+			t.Fatalf("成员项字段不完整：%+v", m)
+		}
+		names[m.UserID] = m.Name
+	}
+	if names["openid-zhang"] != "老张" || names["openid-li"] != "李四" {
+		t.Fatalf("成员显示名不对：%+v", names)
+	}
+	if _, ok := names["openid-wang"]; ok {
+		t.Fatalf("不应返回别的群成员：%+v", names)
+	}
+
+	// 已选管理员里有成员表可查的人时，群配置视图带出显示名；查不到的不编造。
+	if env := e.do(t, http.MethodPut, "/api/group-settings/"+wsA.ID+"/g1", map[string]any{
+		"command_admins": []string{"openid-zhang", "openid-unknown"},
+	}); env.Code != 200 {
+		t.Fatalf("更新管理员失败：%+v", env)
+	}
+	env = e.do(t, http.MethodGet, "/api/group-settings?workspace_id="+wsA.ID, nil)
+	if env.Code != 200 {
+		t.Fatalf("读取群配置失败：%+v", env)
+	}
+	settings := decodeData[struct {
+		Settings []GroupSettingView `json:"settings"`
+	}](t, env)
+	var g1 GroupSettingView
+	for _, item := range settings.Settings {
+		if item.GroupID == "g1" {
+			g1 = item
+		}
+	}
+	if g1.CommandAdminNames["openid-zhang"] != "老张" {
+		t.Fatalf("管理员显示名未带出：%+v", g1.CommandAdminNames)
+	}
+	if _, ok := g1.CommandAdminNames["openid-unknown"]; ok {
+		t.Fatalf("未知成员不应出现在显示名映射里：%+v", g1.CommandAdminNames)
+	}
+
+	// 派活管理员同样带出显示名（群配置视图 + 项目详情里的群映射）。
+	if env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_a", "name": "项目A",
+	}); env.Code != 200 {
+		t.Fatalf("创建项目失败：%+v", env)
+	}
+	if env := e.do(t, http.MethodPost, "/api/projects/proj_a/groups", map[string]any{
+		"workspace_id": wsA.ID, "group_id": "g1",
+		"dispatch_admins": []string{"openid-li", "openid-unknown"},
+	}); env.Code != 200 {
+		t.Fatalf("映射失败：%+v", env)
+	}
+	env = e.do(t, http.MethodGet, "/api/group-settings?workspace_id="+wsA.ID, nil)
+	settings = decodeData[struct {
+		Settings []GroupSettingView `json:"settings"`
+	}](t, env)
+	g1 = GroupSettingView{}
+	for _, item := range settings.Settings {
+		if item.GroupID == "g1" {
+			g1 = item
+		}
+	}
+	if g1.DispatchAdminNames["openid-li"] != "李四" {
+		t.Fatalf("派活管理员显示名未带出：%+v", g1.DispatchAdminNames)
+	}
+	if _, ok := g1.DispatchAdminNames["openid-unknown"]; ok {
+		t.Fatalf("未知派活管理员不应出现在显示名映射里：%+v", g1.DispatchAdminNames)
+	}
+	env = e.do(t, http.MethodGet, "/api/projects/proj_a", nil)
+	detail := decodeData[struct {
+		Groups []ProjectGroupView `json:"groups"`
+	}](t, env)
+	if len(detail.Groups) != 1 || detail.Groups[0].DispatchAdminNames["openid-li"] != "李四" {
+		t.Fatalf("项目详情派活管理员显示名未带出：%+v", detail.Groups)
+	}
+
+	if env := e.do(t, http.MethodGet, "/api/group-settings/qq_missing/g1/members", nil); env.Code != int(CodeWorkspaceNotFound) {
 		t.Fatalf("未知账号应返回 %d：%+v", CodeWorkspaceNotFound, env)
 	}
 }

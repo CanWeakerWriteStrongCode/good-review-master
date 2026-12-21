@@ -115,6 +115,7 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 		apiGroup.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
 		// 管理端「机器人与群」页：群级开关 / 管理指令管理员 / 根会话 / 项目归属，账号只记录开关
 		apiGroup.GET("/group-settings", s.handleAPIGroupSettings())
+		apiGroup.GET("/group-settings/:wid/:gid/members", s.handleAPIGroupMembers())
 		apiGroup.PUT("/group-settings/:wid/:gid", s.handleAPIUpdateGroupSettings())
 		apiGroup.GET("/workspace-settings", s.handleAPIWorkspaceSettings())
 		apiGroup.PUT("/workspace-settings/:wid", s.handleAPIUpdateWorkspaceSettings())

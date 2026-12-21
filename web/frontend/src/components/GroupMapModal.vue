@@ -51,19 +51,56 @@
 
         <view class="field">
           <text class="field-label">{{ t('groupSettings.mapModal.dispatchLabel') }}</text>
-          <view class="chip-input-wrap">
-            <input
-              class="input"
-              v-model="dispatchInput"
-              :placeholder="t('groupSettings.mapModal.dispatchPlaceholder')"
-              @confirm="addDispatch"
-            />
-            <view class="btn" @click="addDispatch"><text>{{ t('common.add') }}</text></view>
+          <view class="multi-select" :class="{ open: dispatchDropdownOpen }">
+            <view class="multi-trigger" :class="{ disabled: !selectedGroupId }" @click="toggleDispatchDropdown">
+              <text class="multi-value" v-if="dispatchAdmins.length > 0">
+                {{ t('groupSettings.adminsModal.selectedCount', { count: dispatchAdmins.length }) }}
+              </text>
+              <text class="multi-placeholder" v-else>
+                {{ selectedGroupId ? t('groupSettings.mapModal.dispatchPlaceholder') : t('groupSettings.mapModal.dispatchPickGroup') }}
+              </text>
+              <text class="multi-arrow">{{ dispatchDropdownOpen ? '▴' : '▾' }}</text>
+            </view>
+            <view class="multi-panel" v-if="dispatchDropdownOpen && selectedGroupId">
+              <view class="multi-search">
+                <input
+                  class="input"
+                  v-model="dispatchSearch"
+                  :placeholder="t('groupSettings.adminsModal.searchPlaceholder')"
+                />
+              </view>
+              <scroll-view scroll-y class="multi-list">
+                <view v-if="dispatchMembersLoading" class="multi-empty">
+                  <text>{{ t('common.loading') }}</text>
+                </view>
+                <template v-else>
+                  <view
+                    class="multi-option"
+                    v-for="m in filteredDispatchOptions"
+                    :key="m.user_id"
+                    :class="{ selected: dispatchAdmins.includes(m.user_id) }"
+                    @click="toggleDispatchMember(m.user_id)"
+                  >
+                    <view class="multi-option-main">
+                      <view class="multi-option-name-row">
+                        <text class="multi-option-name">{{ m.name }}</text>
+                        <text class="multi-option-tag" v-if="m.notInTable">{{ t('groupSettings.adminsModal.notInMembers') }}</text>
+                      </view>
+                      <text class="multi-option-id" v-if="!m.all">{{ m.user_id }}</text>
+                    </view>
+                    <text class="multi-check">{{ dispatchAdmins.includes(m.user_id) ? '✓' : '' }}</text>
+                  </view>
+                  <view v-if="filteredDispatchOptions.length === 0" class="multi-empty">
+                    <text>{{ dispatchSearch.trim() ? t('groupSettings.adminsModal.noMatch') : t('groupSettings.adminsModal.noDbMembers') }}</text>
+                  </view>
+                </template>
+              </scroll-view>
+            </view>
           </view>
           <view class="chips" style="margin-top: 8px">
             <template v-if="dispatchAdmins.length > 0">
-              <text class="chip mono" v-for="a in dispatchAdmins" :key="a">
-                {{ a }}<text class="chip-x" @click="removeDispatch(a)">×</text>
+              <text class="chip" v-for="a in dispatchAdmins" :key="a">
+                {{ dispatchMemberName(a) }}<text class="chip-x" @click="removeDispatch(a)">×</text>
               </text>
             </template>
             <text class="faint small" v-else>{{ t('groupSettings.mapModal.noDispatch') }}</text>
@@ -87,9 +124,19 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { fetchGroupMembers } from '@/api'
 import { useSuperAgentStore } from '@/stores/superAgent'
 import { useLocale } from '@/composables/useLocale'
-import type { GroupSettingView } from '@/api/types'
+import type { GroupMemberView, GroupSettingView } from '@/api/types'
+
+interface DispatchOption {
+  user_id: string
+  name: string
+  /** 通配项：本群所有人（*） */
+  all?: boolean
+  /** 旧配置里保留下来、但 members 表查不到的人 */
+  notInTable?: boolean
+}
 
 const props = defineProps<{
   visible: boolean
@@ -109,7 +156,10 @@ const selectedWsId = ref('')
 const selectedGroupId = ref('')
 const selectedProjectId = ref('')
 const dispatchAdmins = ref<string[]>([])
-const dispatchInput = ref('')
+const dispatchDropdownOpen = ref(false)
+const dispatchSearch = ref('')
+const dispatchMembers = ref<GroupMemberView[]>([])
+const dispatchMembersLoading = ref(false)
 const saving = ref(false)
 
 const activeProjects = computed(() => store.projects.filter((p) => p.status === 'active'))
@@ -146,6 +196,27 @@ const currentRow = computed<GroupSettingView | null>(() => {
 })
 
 const canUnmap = computed(() => !!currentRow.value?.project_id)
+const dispatchOptions = computed<DispatchOption[]>(() => {
+  const list: DispatchOption[] = [
+    { user_id: '*', name: t('groupSettings.mapModal.allMembers'), all: true },
+    ...dispatchMembers.value.map((m) => ({ user_id: m.user_id, name: m.name || m.user_id })),
+  ]
+  const seen = new Set(list.map((m) => m.user_id))
+  for (const id of dispatchAdmins.value) {
+    if (!seen.has(id)) {
+      list.push({ user_id: id, name: id, notInTable: true })
+      seen.add(id)
+    }
+  }
+  return list
+})
+const filteredDispatchOptions = computed(() => {
+  const q = dispatchSearch.value.trim().toLowerCase()
+  if (!q) return dispatchOptions.value
+  return dispatchOptions.value.filter(
+    (m) => m.name.toLowerCase().includes(q) || m.user_id.toLowerCase().includes(q),
+  )
+})
 const groupInfoText = computed(() => {
   if (props.mode !== 'group') return ''
   const name = store.groupNameOf(selectedWsId.value, selectedGroupId.value) || t('groupSettings.group.unnamed')
@@ -170,8 +241,15 @@ function findRow(wsId: string, gid: string): GroupSettingView | null {
   return rows.find((r) => r.group_id === gid) || null
 }
 
+function resetDispatchPicker() {
+  dispatchDropdownOpen.value = false
+  dispatchSearch.value = ''
+}
+
 function init() {
-  dispatchInput.value = ''
+  resetDispatchPicker()
+  dispatchMembers.value = []
+  dispatchMembersLoading.value = false
   if (props.mode === 'group') {
     selectedWsId.value = props.workspaceId || store.selectedWorkspaceId || ''
     selectedGroupId.value = props.groupId || ''
@@ -182,6 +260,7 @@ function init() {
       selectedProjectId.value = row.project_id || ''
       dispatchAdmins.value = [...(row.dispatch_admins || [])]
     }
+    void loadDispatchMembers(selectedWsId.value, selectedGroupId.value)
     return
   }
   // 从项目卡片进入：项目固定，先默认选当前账号、不选群
@@ -191,10 +270,30 @@ function init() {
   dispatchAdmins.value = []
 }
 
+async function loadDispatchMembers(wsId: string, groupId: string) {
+  dispatchMembers.value = []
+  dispatchMembersLoading.value = false
+  if (!wsId || !groupId) return
+  dispatchMembersLoading.value = true
+  try {
+    const data = await fetchGroupMembers(wsId, groupId)
+    if (selectedWsId.value === wsId && selectedGroupId.value === groupId) {
+      dispatchMembers.value = data.members || []
+    }
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  } finally {
+    if (selectedWsId.value === wsId && selectedGroupId.value === groupId) {
+      dispatchMembersLoading.value = false
+    }
+  }
+}
+
 watch(
   () => props.visible,
   (open) => {
     if (open) init()
+    else resetDispatchPicker()
   },
   { immediate: true },
 )
@@ -209,6 +308,9 @@ function onWorkspaceChange(e: any) {
   selectedWsId.value = store.workspaces[idx]?.id || ''
   selectedGroupId.value = ''
   dispatchAdmins.value = []
+  dispatchMembers.value = []
+  dispatchMembersLoading.value = false
+  resetDispatchPicker()
 }
 
 function onGroupChange(e: any) {
@@ -221,17 +323,31 @@ function onGroupChange(e: any) {
   } else {
     dispatchAdmins.value = []
   }
+  resetDispatchPicker()
+  void loadDispatchMembers(selectedWsId.value, selectedGroupId.value)
 }
 
-function addDispatch() {
-  const v = dispatchInput.value.trim()
-  if (!v) return
-  if (v === '*') {
-    dispatchAdmins.value = ['*']
-  } else if (!dispatchAdmins.value.includes('*') && !dispatchAdmins.value.includes(v)) {
-    dispatchAdmins.value = [...dispatchAdmins.value, v]
+function toggleDispatchDropdown() {
+  if (!selectedGroupId.value) return
+  dispatchDropdownOpen.value = !dispatchDropdownOpen.value
+}
+
+function toggleDispatchMember(userId: string) {
+  if (userId === '*') {
+    dispatchAdmins.value = dispatchAdmins.value.includes('*') ? [] : ['*']
+    return
   }
-  dispatchInput.value = ''
+  const current = dispatchAdmins.value.filter((x) => x !== '*')
+  if (current.includes(userId)) {
+    dispatchAdmins.value = current.filter((x) => x !== userId)
+  } else {
+    dispatchAdmins.value = [...current, userId]
+  }
+}
+
+function dispatchMemberName(userId: string): string {
+  const found = dispatchOptions.value.find((m) => m.user_id === userId)
+  return found?.name || userId
 }
 
 function removeDispatch(value: string) {
@@ -399,6 +515,120 @@ async function doUnmap() {
   background: #fff;
   box-sizing: border-box;
   height: 36px;
+}
+.multi-select {
+  position: relative;
+}
+.multi-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  border: 1px solid #d5dbe4;
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: #fff;
+  box-sizing: border-box;
+}
+.multi-trigger.disabled {
+  opacity: 0.6;
+}
+.multi-select.open .multi-trigger {
+  border-color: #4a9fd4;
+  box-shadow: 0 0 0 2px rgba(74, 159, 212, 0.15);
+}
+.multi-value {
+  font-size: 13px;
+  color: #1d3557;
+  font-weight: 600;
+}
+.multi-placeholder {
+  font-size: 13px;
+  color: #9aa3af;
+}
+.multi-arrow {
+  font-size: 12px;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+.multi-panel {
+  margin-top: 6px;
+  border: 1px solid #d5dbe4;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+}
+.multi-search {
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid #eef1f5;
+}
+.multi-search .input {
+  height: 32px;
+  font-size: 12.5px;
+}
+.multi-list {
+  max-height: 220px;
+}
+.multi-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #9aa3af;
+  line-height: 1.6;
+}
+.multi-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #f3f5f8;
+}
+.multi-option:last-child {
+  border-bottom: none;
+}
+.multi-option.selected {
+  background: #f0f8fd;
+}
+.multi-option-main {
+  min-width: 0;
+  flex: 1;
+}
+.multi-option-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.multi-option-name {
+  font-size: 13px;
+  color: #1f2a3d;
+  font-weight: 600;
+}
+.multi-option-tag {
+  font-size: 10px;
+  color: #b45309;
+  background: #fef3c7;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.multi-option-id {
+  display: block;
+  font-size: 11px;
+  color: #9aa3af;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.multi-check {
+  width: 18px;
+  text-align: center;
+  font-size: 14px;
+  color: #4a9fd4;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 .chip-input-wrap {
   display: flex;

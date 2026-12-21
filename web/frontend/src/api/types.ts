@@ -153,9 +153,21 @@ export interface GroupSettingView {
   chat_enabled: boolean
   task_enabled: boolean
   command_admins: string[]
+  /** 已配置管理员的显示名映射（user_id → 群名片/昵称）；成员表查不到的人不出现 */
+  command_admin_names?: Record<string, string>
   harness_session_id: string
   project_id: string
   dispatch_admins: string[]
+  /** 已配置派活管理员的显示名映射（user_id → 群名片/昵称）；成员表查不到的人不出现 */
+  dispatch_admin_names?: Record<string, string>
+}
+
+/** 群成员（members 表，管理指令管理员下拉的数据源） */
+export interface GroupMemberView {
+  user_id: string
+  name: string
+  member_ref?: string
+  updated_at?: number
 }
 
 /** 机器人账号级配置（record_only = 只记录不回复） */
@@ -199,6 +211,8 @@ export interface ProjectGroupView {
   workspace_id: string
   group_id: string
   dispatch_admins: string[]
+  /** 已配置派活管理员的显示名映射（user_id → 群名片/昵称） */
+  dispatch_admin_names?: Record<string, string>
   created_at: number
   updated_at: number
 }

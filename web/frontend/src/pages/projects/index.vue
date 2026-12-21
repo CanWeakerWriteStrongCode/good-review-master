@@ -115,7 +115,7 @@
                 <text class="mapped-name">{{ row.groupName }}</text>
                 <text class="faint small mono">{{ shortId(row.group_id) }}</text>
                 <text class="badge badge-gray">{{ row.workspaceName }}</text>
-                <text class="small muted">{{ t('projects.card.dispatch', { value: dispatchText(row.dispatch_admins) }) }}</text>
+                <text class="small muted">{{ t('projects.card.dispatch', { value: dispatchText(row) }) }}</text>
               </view>
               <view class="mapped-actions">
                 <view class="btn small" @click="goGroupConfig(row.workspace_id)">
@@ -356,9 +356,11 @@ function publishScopeLabel(scope: string): string {
   return scope === 'assigned_only' ? t('projects.publish.scopeAssigned') : t('projects.publish.scopeTenant')
 }
 
-function dispatchText(admins: string[]): string {
-  if (admins.includes('*')) return t('projects.card.dispatchAll')
-  if (admins.length > 0) return admins.join(', ')
+function dispatchText(row: MappedGroupRow): string {
+  if (row.dispatch_admins.includes('*')) return t('projects.card.dispatchAll')
+  if (row.dispatch_admins.length > 0) {
+    return row.dispatch_admins.map((id) => row.dispatch_admin_names?.[id] || id).join(', ')
+  }
   return t('projects.card.dispatchNone')
 }
 

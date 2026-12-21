@@ -100,7 +100,7 @@
                 <text class="chip">{{ t('groupSettings.group.everyone') }} *</text>
               </template>
               <template v-else-if="row.command_admins.length > 0">
-                <text class="chip mono" v-for="a in row.command_admins" :key="a">{{ a }}</text>
+                <text class="chip" v-for="a in row.command_admins" :key="a">{{ adminLabel(row, a) }}</text>
               </template>
               <text class="faint small" v-else>{{ t('groupSettings.group.noAdmins') }}</text>
             </view>
@@ -125,7 +125,7 @@
                   <text class="chip">{{ t('groupSettings.group.everyone') }} *</text>
                 </template>
                 <template v-else-if="row.dispatch_admins.length > 0">
-                  <text class="chip mono" v-for="a in row.dispatch_admins" :key="a">{{ a }}</text>
+                  <text class="chip" v-for="a in row.dispatch_admins" :key="a">{{ dispatchAdminLabel(row, a) }}</text>
                 </template>
                 <text class="faint small" v-else>{{ t('groupSettings.group.unrestrained') }}</text>
               </template>
@@ -177,10 +177,10 @@
           <view class="field">
             <text class="field-label">{{ t('groupSettings.adminsModal.who') }}</text>
             <view class="seg">
-              <view class="seg-item" :class="{ active: adminMode === 'all' }" @click="adminMode = 'all'">
+              <view class="seg-item" :class="{ active: adminMode === 'all' }" @click="setAdminMode('all')">
                 <text>{{ t('groupSettings.adminsModal.all') }}</text>
               </view>
-              <view class="seg-item" :class="{ active: adminMode === 'some' }" @click="adminMode = 'some'">
+              <view class="seg-item" :class="{ active: adminMode === 'some' }" @click="setAdminMode('some')">
                 <text>{{ t('groupSettings.adminsModal.some') }}</text>
               </view>
             </view>
@@ -188,20 +188,55 @@
 
           <view class="field" v-if="adminMode === 'some'">
             <text class="field-label">{{ t('groupSettings.adminsModal.memberLabel') }}</text>
-            <view class="chip-input-wrap">
-              <input
-                class="input"
-                v-model="adminInput"
-                :placeholder="t('groupSettings.adminsModal.inputPlaceholder')"
-                @confirm="addAdminMember"
-              />
-              <view class="btn" @click="addAdminMember"><text>{{ t('common.add') }}</text></view>
+            <view class="multi-select" :class="{ open: adminDropdownOpen }">
+              <view class="multi-trigger" @click="toggleAdminDropdown">
+                <text class="multi-value" v-if="adminMembers.length > 0">
+                  {{ t('groupSettings.adminsModal.selectedCount', { count: adminMembers.length }) }}
+                </text>
+                <text class="multi-placeholder" v-else>{{ t('groupSettings.adminsModal.selectPlaceholder') }}</text>
+                <text class="multi-arrow">{{ adminDropdownOpen ? '▴' : '▾' }}</text>
+              </view>
+              <view class="multi-panel" v-if="adminDropdownOpen">
+                <view class="multi-search">
+                  <input
+                    class="input"
+                    v-model="adminSearch"
+                    :placeholder="t('groupSettings.adminsModal.searchPlaceholder')"
+                  />
+                </view>
+                <scroll-view scroll-y class="multi-list">
+                  <view v-if="adminMembersLoading" class="multi-empty">
+                    <text>{{ t('common.loading') }}</text>
+                  </view>
+                  <view v-else-if="filteredAdminOptions.length === 0" class="multi-empty">
+                    <text>{{ adminSearch.trim() ? t('groupSettings.adminsModal.noMatch') : t('groupSettings.adminsModal.noDbMembers') }}</text>
+                  </view>
+                  <template v-else>
+                    <view
+                      class="multi-option"
+                      v-for="m in filteredAdminOptions"
+                      :key="m.user_id"
+                      :class="{ selected: adminMembers.includes(m.user_id) }"
+                      @click="toggleAdminMember(m.user_id)"
+                    >
+                      <view class="multi-option-main">
+                        <view class="multi-option-name-row">
+                          <text class="multi-option-name">{{ m.name }}</text>
+                          <text class="multi-option-tag" v-if="m.notInTable">{{ t('groupSettings.adminsModal.notInMembers') }}</text>
+                        </view>
+                        <text class="multi-option-id">{{ m.user_id }}</text>
+                      </view>
+                      <text class="multi-check">{{ adminMembers.includes(m.user_id) ? '✓' : '' }}</text>
+                    </view>
+                  </template>
+                </scroll-view>
+              </view>
             </view>
             <text class="field-help">{{ t('groupSettings.adminsModal.help') }}</text>
             <view class="chips" style="margin-top: 8px">
               <template v-if="adminMembers.length > 0">
-                <text class="chip mono" v-for="a in adminMembers" :key="a">
-                  {{ a }}<text class="chip-x" @click="removeAdminMember(a)">×</text>
+                <text class="chip" v-for="a in adminMembers" :key="a">
+                  {{ adminMemberName(a) }}<text class="chip-x" @click="removeAdminMember(a)">×</text>
                 </text>
               </template>
               <text class="faint small" v-else>{{ t('groupSettings.adminsModal.noMembers') }}</text>
@@ -240,13 +275,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
+import { fetchGroupMembers } from '@/api'
 import { useSuperAgentStore } from '@/stores/superAgent'
 import { useAuthStore } from '@/stores/auth'
 import { useLocale } from '@/composables/useLocale'
-import type { GroupSettingView } from '@/api/types'
+import type { GroupMemberView, GroupSettingView } from '@/api/types'
 import AppHeader from '@/components/AppHeader.vue'
 import TabBar from '@/components/TabBar.vue'
 import GroupMapModal from '@/components/GroupMapModal.vue'
+
+interface AdminOption {
+  user_id: string
+  name: string
+  /** 旧配置里保留下来、但 members 表查不到的人 */
+  notInTable?: boolean
+}
 
 const store = useSuperAgentStore()
 const authStore = useAuthStore()
@@ -261,8 +304,34 @@ const adminModalOpen = ref(false)
 const adminTarget = ref<{ wsId: string; groupId: string } | null>(null)
 const adminMode = ref<'all' | 'some'>('all')
 const adminMembers = ref<string[]>([])
-const adminInput = ref('')
+const adminDropdownOpen = ref(false)
+const adminSearch = ref('')
+const adminDbMembers = ref<GroupMemberView[]>([])
+const adminMembersLoading = ref(false)
 const adminSaving = ref(false)
+
+const adminOptions = computed<AdminOption[]>(() => {
+  const list: AdminOption[] = adminDbMembers.value.map((m) => ({
+    user_id: m.user_id,
+    name: m.name || m.user_id,
+  }))
+  const seen = new Set(list.map((m) => m.user_id))
+  for (const id of adminMembers.value) {
+    if (!seen.has(id)) {
+      list.push({ user_id: id, name: id, notInTable: true })
+      seen.add(id)
+    }
+  }
+  return list
+})
+
+const filteredAdminOptions = computed(() => {
+  const q = adminSearch.value.trim().toLowerCase()
+  if (!q) return adminOptions.value
+  return adminOptions.value.filter(
+    (m) => m.name.toLowerCase().includes(q) || m.user_id.toLowerCase().includes(q),
+  )
+})
 
 const recordOnlyOn = computed(() => !!store.selectedWorkspaceSetting?.record_only)
 
@@ -321,6 +390,19 @@ function groupTitle(row: GroupSettingView): string {
 
 function projectName(projectId: string): string {
   return store.projectOf(projectId)?.name || projectId
+}
+
+function adminLabel(row: GroupSettingView, userId: string): string {
+  return row.command_admin_names?.[userId] || userId
+}
+
+function dispatchAdminLabel(row: GroupSettingView, userId: string): string {
+  return row.dispatch_admin_names?.[userId] || userId
+}
+
+function adminMemberName(userId: string): string {
+  const found = adminOptions.value.find((m) => m.user_id === userId)
+  return found?.name || userId
 }
 
 function stateLabel(row: GroupSettingView): string {
@@ -397,26 +479,49 @@ function openAdminsModal(row: GroupSettingView) {
   adminTarget.value = { wsId: row.workspace_id, groupId: row.group_id }
   adminMode.value = row.command_admins.includes('*') ? 'all' : 'some'
   adminMembers.value = row.command_admins.filter((a) => a !== '*')
-  adminInput.value = ''
+  adminDropdownOpen.value = false
+  adminSearch.value = ''
+  adminDbMembers.value = []
+  adminMembersLoading.value = true
   adminModalOpen.value = true
+  void loadAdminMembers(row.workspace_id, row.group_id)
+}
+
+async function loadAdminMembers(wsId: string, groupId: string) {
+  try {
+    const data = await fetchGroupMembers(wsId, groupId)
+    if (adminTarget.value?.wsId === wsId && adminTarget.value?.groupId === groupId) {
+      adminDbMembers.value = data.members || []
+    }
+  } catch (e: any) {
+    notify(e?.message || t('common.unknown'))
+  } finally {
+    if (adminTarget.value?.wsId === wsId && adminTarget.value?.groupId === groupId) {
+      adminMembersLoading.value = false
+    }
+  }
 }
 
 function closeAdminsModal() {
   adminModalOpen.value = false
+  adminDropdownOpen.value = false
 }
 
-function addAdminMember() {
-  const v = adminInput.value.trim()
-  if (!v) return
-  if (v === '*') {
-    adminMode.value = 'all'
-    adminInput.value = ''
-    return
+function toggleAdminDropdown() {
+  adminDropdownOpen.value = !adminDropdownOpen.value
+}
+
+function setAdminMode(mode: 'all' | 'some') {
+  adminMode.value = mode
+  adminDropdownOpen.value = false
+}
+
+function toggleAdminMember(userId: string) {
+  if (adminMembers.value.includes(userId)) {
+    adminMembers.value = adminMembers.value.filter((x) => x !== userId)
+  } else {
+    adminMembers.value = [...adminMembers.value, userId]
   }
-  if (!adminMembers.value.includes(v)) {
-    adminMembers.value = [...adminMembers.value, v]
-  }
-  adminInput.value = ''
 }
 
 function removeAdminMember(value: string) {
@@ -948,6 +1053,117 @@ async function saveAdmins() {
 }
 .chip-input-wrap .input {
   flex: 1;
+}
+.multi-select {
+  position: relative;
+}
+.multi-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  border: 1px solid #d5dbe4;
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: #fff;
+  box-sizing: border-box;
+}
+.multi-select.open .multi-trigger {
+  border-color: #4a9fd4;
+  box-shadow: 0 0 0 2px rgba(74, 159, 212, 0.15);
+}
+.multi-value {
+  font-size: 13px;
+  color: #1d3557;
+  font-weight: 600;
+}
+.multi-placeholder {
+  font-size: 13px;
+  color: #9aa3af;
+}
+.multi-arrow {
+  font-size: 12px;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+.multi-panel {
+  margin-top: 6px;
+  border: 1px solid #d5dbe4;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+}
+.multi-search {
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid #eef1f5;
+}
+.multi-search .input {
+  height: 32px;
+  font-size: 12.5px;
+}
+.multi-list {
+  max-height: 220px;
+}
+.multi-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #9aa3af;
+  line-height: 1.6;
+}
+.multi-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #f3f5f8;
+}
+.multi-option:last-child {
+  border-bottom: none;
+}
+.multi-option.selected {
+  background: #f0f8fd;
+}
+.multi-option-main {
+  min-width: 0;
+  flex: 1;
+}
+.multi-option-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.multi-option-name {
+  font-size: 13px;
+  color: #1f2a3d;
+  font-weight: 600;
+}
+.multi-option-tag {
+  font-size: 10px;
+  color: #b45309;
+  background: #fef3c7;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.multi-option-id {
+  display: block;
+  font-size: 11px;
+  color: #9aa3af;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.multi-check {
+  width: 18px;
+  text-align: center;
+  font-size: 14px;
+  color: #4a9fd4;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 .seg {
   display: flex;

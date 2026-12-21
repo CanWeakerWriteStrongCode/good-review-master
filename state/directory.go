@@ -317,6 +317,56 @@ func (s *Scope) MemberCount(groupID string) int {
 	return count
 }
 
+// GroupMember 管理端群成员列表项（「管理指令管理员」多选下拉的数据源）。
+type GroupMember struct {
+	UserID    string `json:"user_id"`
+	Name      string `json:"name"`
+	MemberRef string `json:"member_ref,omitempty"`
+	UpdatedAt int64  `json:"updated_at,omitempty"`
+}
+
+// ListGroupMembers 列出某群在 members 表里已收录的成员（按显示名排序）。
+// 只返回当前 (workspace_id, group_id) 的人，不跨群；空 user_id 行跳过。
+func (s *Store) ListGroupMembers(workspaceID, groupID string) ([]GroupMember, error) {
+	if s == nil || s.closed.Load() || workspaceID == "" || groupID == "" {
+		return []GroupMember{}, nil
+	}
+	type memberListRow struct {
+		ID          int64  `gorm:"column:id"`
+		UserID      string `gorm:"column:user_id"`
+		DisplayName string `gorm:"column:display_name"`
+		Name        string `gorm:"column:name"`
+		UpdatedAt   int64  `gorm:"column:updated_at"`
+	}
+	var rows []memberListRow
+	err := s.db.Raw(`SELECT id, user_id, display_name, name, updated_at
+		FROM members
+		WHERE workspace_id = ? AND group_id = ? AND user_id <> ''
+		ORDER BY LOWER(COALESCE(NULLIF(TRIM(display_name), ''), NULLIF(TRIM(name), ''), user_id)) ASC, user_id ASC`,
+		workspaceID, groupID).Scan(&rows).Error
+	if err != nil {
+		s.noteFailure("列出群成员", err)
+		return nil, err
+	}
+	out := make([]GroupMember, 0, len(rows))
+	for _, row := range rows {
+		name := strings.TrimSpace(row.DisplayName)
+		if name == "" {
+			name = strings.TrimSpace(row.Name)
+		}
+		if name == "" {
+			name = row.UserID
+		}
+		out = append(out, GroupMember{
+			UserID:    row.UserID,
+			Name:      name,
+			MemberRef: FormatRef(RefMember, row.ID),
+			UpdatedAt: row.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
 // LoadMembers 返回 group → user → 显示名。
 func (s *Scope) LoadMembers() (map[string]map[string]string, error) {
 	if s == nil || s.store == nil {

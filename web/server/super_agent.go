@@ -44,25 +44,28 @@ type ProjectView struct {
 
 // ProjectGroupView 项目下的群映射与派活管理员。
 type ProjectGroupView struct {
-	ProjectID      string   `json:"project_id"`
-	WorkspaceID    string   `json:"workspace_id"`
-	GroupID        string   `json:"group_id"`
-	DispatchAdmins []string `json:"dispatch_admins"`
-	CreatedAt      int64    `json:"created_at"`
-	UpdatedAt      int64    `json:"updated_at"`
+	ProjectID          string            `json:"project_id"`
+	WorkspaceID        string            `json:"workspace_id"`
+	GroupID            string            `json:"group_id"`
+	DispatchAdmins     []string          `json:"dispatch_admins"`
+	DispatchAdminNames map[string]string `json:"dispatch_admin_names,omitempty"`
+	CreatedAt          int64             `json:"created_at"`
+	UpdatedAt          int64             `json:"updated_at"`
 }
 
 // GroupSettingView 「机器人与群」页的一行：群级开关、管理员、根会话与项目归属。
 type GroupSettingView struct {
-	WorkspaceID      string   `json:"workspace_id"`
-	GroupID          string   `json:"group_id"`
-	GroupName        string   `json:"group_name"`
-	ChatEnabled      bool     `json:"chat_enabled"`
-	TaskEnabled      bool     `json:"task_enabled"`
-	CommandAdmins    []string `json:"command_admins"`
-	HarnessSessionID string   `json:"harness_session_id"`
-	ProjectID        string   `json:"project_id"`
-	DispatchAdmins   []string `json:"dispatch_admins"`
+	WorkspaceID        string            `json:"workspace_id"`
+	GroupID            string            `json:"group_id"`
+	GroupName          string            `json:"group_name"`
+	ChatEnabled        bool              `json:"chat_enabled"`
+	TaskEnabled        bool              `json:"task_enabled"`
+	CommandAdmins      []string          `json:"command_admins"`
+	CommandAdminNames  map[string]string `json:"command_admin_names,omitempty"`
+	HarnessSessionID   string            `json:"harness_session_id"`
+	ProjectID          string            `json:"project_id"`
+	DispatchAdmins     []string          `json:"dispatch_admins"`
+	DispatchAdminNames map[string]string `json:"dispatch_admin_names,omitempty"`
 }
 
 // WorkspaceSettingView 账号级配置（record_only）。
@@ -109,6 +112,27 @@ func nonNilStrings(items []string) []string {
 		return []string{}
 	}
 	return items
+}
+
+// adminNamesFor 把管理员名单里的 user_id 映射成当前群成员显示名（"*" 与成员表查不到的人不出现）。
+func adminNamesFor(store *state.Store, workspaceID, groupID string, admins []string) map[string]string {
+	if store == nil || workspaceID == "" || groupID == "" || len(admins) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(admins))
+	for _, admin := range admins {
+		if admin != "" && admin != "*" {
+			ids = append(ids, admin)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	names := store.Scope(workspaceID).LookupMemberNames(groupID, ids)
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 // normalizeList 去空白、去空项、去重；返回值恒非 nil（显式清空名单用空切片表达）。
@@ -399,7 +423,9 @@ func (s *Server) handleAPIProject() gin.HandlerFunc {
 		}
 		groups := make([]ProjectGroupView, 0, len(rows))
 		for _, row := range rows {
-			groups = append(groups, viewProjectGroup(row))
+			view := viewProjectGroup(row)
+			view.DispatchAdminNames = adminNamesFor(store, row.WorkspaceID, row.GroupID, view.DispatchAdmins)
+			groups = append(groups, view)
 		}
 		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{
 			"project": viewProject(project),
@@ -536,7 +562,9 @@ func (s *Server) handleAPIMapGroup() gin.HandlerFunc {
 			}
 			return
 		}
-		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"group": viewProjectGroup(row)}})
+		view := viewProjectGroup(row)
+		view.DispatchAdminNames = adminNamesFor(store, wid, gid, view.DispatchAdmins)
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"group": view}})
 	}
 }
 
@@ -575,9 +603,11 @@ func (s *Server) groupSettingViewFor(store *state.Store, wid, gid string) GroupS
 		view.CommandAdmins = nonNilStrings(row.CommandAdminsList())
 		view.HarnessSessionID = row.HarnessSessionID
 	}
+	view.CommandAdminNames = adminNamesFor(store, wid, gid, view.CommandAdmins)
 	if pg, ok, err := store.ProjectOfGroup(wid, gid); err == nil && ok {
 		view.ProjectID = pg.ProjectID
 		view.DispatchAdmins = nonNilStrings(pg.DispatchAdminsList())
+		view.DispatchAdminNames = adminNamesFor(store, wid, gid, view.DispatchAdmins)
 	}
 	if ws, ok := s.workspaceView(wid); ok {
 		if ws.State != nil {
@@ -639,6 +669,35 @@ func (s *Server) handleAPIGroupSettings() gin.HandlerFunc {
 			out = append(out, s.groupSettingViewFor(store, wid, gid))
 		}
 		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"settings": out}})
+	}
+}
+
+// handleAPIGroupMembers 列出某群在 members 表里已收录的成员，供「管理指令管理员」多选下拉使用。
+func (s *Server) handleAPIGroupMembers() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		store := s.stateStore()
+		if store == nil {
+			failWrap(c, CodeInternal, errors.New("state.db 不可用"), nil)
+			return
+		}
+		wid := strings.TrimSpace(c.Param("wid"))
+		gid := strings.TrimSpace(c.Param("gid"))
+		if wid == "" || gid == "" {
+			fail(c, CodeSettingsInvalid, map[string]any{"Reason": "workspace_id 与 group_id 不能为空"})
+			return
+		}
+		if s.workspaces != nil {
+			if _, ok := s.workspaceView(wid); !ok {
+				fail(c, CodeWorkspaceNotFound, nil)
+				return
+			}
+		}
+		members, err := store.ListGroupMembers(wid, gid)
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"members": members}})
 	}
 }
 
