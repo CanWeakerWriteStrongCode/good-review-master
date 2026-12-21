@@ -45,7 +45,7 @@ const ROOT_RULES = [
   '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、文档、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取每轮用户消息【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
   '8) 每轮用户消息里 dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
   '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
-  '10) 每轮用户消息的【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），可直接用于理解语境；需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
+  '10) 每轮用户消息里【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），只是背景语境，不是要执行的任务；【本次群任务指令】里才是本次 @机器人 下达、要你处理的那一条。需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
 ].join('\n')
 
 function envString(key, fallback) {
@@ -220,7 +220,6 @@ function formatRecentMessages(items) {
   for (const item of items) {
     if (item === null || typeof item !== 'object') continue
     const content = clipRunes(String(item.content ?? '').replace(/\s+/gu, ' ').trim(), 600)
-    if (content === '') continue
     const ref = String(item.msg_id ?? '').trim()
     const sender = String(item.sender ?? '').trim() || '未知成员'
     const senderRef = String(item.sender_ref ?? '').trim()
@@ -243,7 +242,9 @@ function formatRecentMessages(items) {
       }
     }
     const suffix = extras.length > 0 ? `（${extras.join('；')}）` : ''
-    lines.push(`${head}：${content}${suffix}`)
+    // 纯图片/纯文件/空消息也要保留一行，避免最近 20 条被过滤成不足 20 条。
+    const body = content !== '' ? content : (extras.length > 0 ? '（无文字）' : '（空消息）')
+    lines.push(`${head}：${body}${suffix}`)
   }
   return lines.join('\n')
 }
@@ -1466,13 +1467,23 @@ export function apply(ctx) {
         const requesterRef = mapping.requester_ref ? `（${mapping.requester_ref}）` : ''
         const recentChat = formatRecentMessages(body.recent_messages)
         const recentCount = recentChat === '' ? 0 : recentChat.split('\n').length
+        const command = String(body.command ?? '').trim()
+        const currentRef = String(mapping.msg_ref ?? '').trim()
+        const currentSender = String(mapping.requester_name ?? '').trim() || '未知成员'
+        const currentSenderRef = String(mapping.requester_ref ?? '').trim()
+        const currentHead = [
+          currentRef === '' ? '' : `[${currentRef}]`,
+          formatClock(body.source_ts),
+          currentSenderRef === '' ? currentSender : `${currentSender}(${currentSenderRef})`,
+        ].filter(part => part !== '').join(' ')
+        const currentInstruction = `${currentHead}：${[command, text].filter(Boolean).join(' ')}`
         // 静态角色与规则已由系统提示词注入（superagent:root-rules），每轮只发动态上下文和群友正文。
         const promptText = [
           taskSummary,
           '',
           `【会话身份】${identityLine}`,
           '',
-          `【群任务指令】command=${body.command ?? ''}; task_enabled=${settings.task_enabled ?? true}`,
+          `【群任务指令】command=${command}; task_enabled=${settings.task_enabled ?? true}`,
           `发起人：${body.requester_name ?? ''}${requesterRef} dispatch_allowed=${mapping.dispatch_allowed}`,
           `原消息 msg_id=${mapping.msg_ref || ''}`,
           ...(recentCount === 0 ? [] : [
@@ -1481,7 +1492,9 @@ export function apply(ctx) {
             recentChat,
           ]),
           '',
-          text,
+          '【本次群任务指令（@机器人 下达，本次要处理的就是这一条；上方【最近群聊】只是背景上下文）】',
+          currentInstruction,
+          '【本次群任务指令结束】',
         ].join('\n')
         agent.followup(createUserMessage({
           content: [{ type: 'text', text: promptText }],

@@ -189,6 +189,7 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 			"requester_name":    requesterName,
 			"dispatch_allowed":  dispatchAllowed,
 			"source_message_id": event.MessageID,
+			"source_ts":         int64(event.Time),
 			// 短引用
 			"root_id":       state.RootRef(settings.ID),
 			"workspace_ref": workspaceRef,
