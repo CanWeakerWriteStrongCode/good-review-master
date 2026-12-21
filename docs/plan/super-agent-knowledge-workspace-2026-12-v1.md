@@ -237,24 +237,24 @@ projects.knowledge.path (local_docs) ──────┤
 
 ### Phase 1（核心）
 
-- [ ] `state.ProjectKnowledgeConfig` 增加 `repo_url`（及预留 `repo_ref`/`repo_path`），`normalizeKnowledge` 校验、前端项目弹窗与卡片、类型与语言包、单测/e2e；
-- [ ] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（`local_docs`）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
-- [ ] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_id>/{code,output,knowledge}` 布局；
-- [ ] 窗口隔离：`projectworkspace` worker 按活跃 `project_groups` 映射逐 `(workspace_id, project_id, group_id)` 同步；state 投影/消息查询、MCP 搜索/附件/文件/图片查看均按当前 `(workspace_id, group_id)` 收口；
-- [ ] MCP 聊天查询：`state` 搜索/上下文方法 + `knowledge.Service` + `mcpserver/knowledge.go` 工具注册 + 单测；
-- [ ] 插件提示词更新（聊天走 MCP、资料读 `knowledge/`），保留文件 MCP 工具兼容；
-- [ ] 沙箱：在目标部署环境实测 `workspace-write`；Linux 默认已启用 `workspace-write`，Windows 默认 `danger-full-access` 并记录所需权限前提；
-- [ ] 重启策略：主程序启动只复用/拉起不自动更新插件重启；提供手动重启脚本 `restart_harness.bat`（`scripts/start_harness.ps1 -Restart`）完成停旧 DSH → 更新 profile 插件 → 重新拉起。
+- [x] `state.ProjectKnowledgeConfig` 增加 `repo_url`（及预留 `repo_ref`/`repo_path`），`normalizeKnowledge` 校验、前端项目弹窗与卡片、类型与语言包、单测/e2e；
+- [x] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（`local_docs`）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
+- [x] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_id>/{code,output,knowledge}` 布局；
+- [x] 窗口隔离：`projectworkspace` worker 按活跃 `project_groups` 映射逐 `(workspace_id, project_id, group_id)` 同步；state 投影/消息查询、MCP 搜索/附件/文件/图片查看均按当前 `(workspace_id, group_id)` 收口；
+- [x] MCP 聊天查询：`state` 搜索/上下文方法 + `knowledge.Service` + `mcpserver/knowledge.go` 工具注册 + 单测；
+- [x] 插件提示词更新（聊天走 MCP、资料读 `knowledge/`），保留文件 MCP 工具兼容；
+- [x] 沙箱：在目标部署环境实测 `workspace-write`；Linux 默认已启用 `workspace-write`，Windows 默认 `danger-full-access` 并记录所需权限前提；
+- [x] 重启策略：主程序启动只复用/拉起不自动更新插件重启；提供手动重启脚本 `restart_harness.bat`（`scripts/start_harness.ps1 -Restart`）完成停旧 DSH → 更新 profile 插件 → 重新拉起。
 
 ### Phase 2（图片）
 
-- [ ] `image` 消息段入站表与图片下载 worker（内容寻址、去重、重试）；
-- [ ] `knowledge/images/` 投影 + manifest 关联消息与描述；
-- [ ] 验证 DSH 原生读图；如不支持，改造 `view_image` 支持 `scope + image_id`。
+- [x] `image` 消息段入站表与图片下载 worker（内容寻址、去重、重试）；
+- [x] `knowledge/images/` 投影 + manifest 关联消息与描述；
+- [x] 验证 DSH 原生读图；如不支持，改造 `view_image` 支持 `scope + image_id`。
 
 ### Phase 3（可选优化）
 
-- [ ] `repo_ref` / `repo_path` UI 暴露与同步；
+- [x] `repo_ref` / `repo_path` UI 暴露与同步；
 - [ ] 聊天检索 `pg_trgm`/FTS/embedding（RAG 仍独立评估，不在本计划内）；
 - [ ] 按任务阶段分配沙箱权限（计划/查询只读、执行可写）。
 
