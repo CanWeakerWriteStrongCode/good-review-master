@@ -72,11 +72,11 @@ projects.knowledge.path (local_docs) ──────┤
 - 可选后续字段（v1 可先只落库/不暴露 UI，或一并加输入框）：
   - `repo_ref`：分支/标签/提交，空 = 仓库默认分支；
   - `repo_path`：只同步仓库内某个子目录（如 `docs`），空 = 整个仓库；同步时用 git sparse-checkout 只保留该子树，并保留仓库内相对路径（`docs` 落到 `code/docs`）；
-  - `repo_credential_ref`：私有仓库凭据引用名（真实密钥放 `secret.yaml`，不存项目 JSON）。
+  - `repo_credential`：私有仓库的项目级凭据（已实现）：`{type: "token", username?, token}` 或 `{type: "ssh_key", private_key}`，随项目配置保存，管理端接口只返回脱敏状态（`has_token` / `has_private_key`），编辑时密钥留空表示保持不变。
 - v1 校验规则：
   - 只接受 git clone 能识别的写法：`https://`、`http://`、`ssh://`、`git://`、`file://`、SCP 风格 `git@host:path`、本机绝对路径（内部仓库）；
   - 拒绝空白、换行、控制字符、明显命令注入；长度上限 512；
-  - 不把真实 token/密码写进 `repo_url`（私有 HTTPS 用系统 git credential helper，SSH 用 ssh-agent）；
+  - 不把真实 token/密码写进 `repo_url`；HTTPS 凭据用 `GIT_CONFIG_COUNT` 注入临时 `credential.helper`，SSH 私钥写临时 0600 文件并用 `GIT_SSH_COMMAND` 指定，同步结束即清理，错误输出脱敏；
   - 留空表示不配置代码仓库。
 - 前端项目弹窗「知识来源（knowledge）」区域新增输入框「代码仓库地址」（placeholder 如 `https://git.example.com/team/repo.git`），保存到 `knowledge.repo_url`；项目卡片展示 repo_url。
 - 涉及文件：`state/project.go`、`web/server/super_agent.go`、`web/frontend/src/api/types.ts`、`web/frontend/src/pages/projects/index.vue`、`web/frontend/src/locale/zh-CN.ts`（及 en 语言包）、单测/e2e。
@@ -84,7 +84,7 @@ projects.knowledge.path (local_docs) ──────┤
 **关于“适配各个仓库写法”**：
 
 - 标准 Git 仓库**不需要按平台写适配器**：GitHub / GitLab / Gitee / Azure DevOps / 自建 Git 都走同一个 `git clone/fetch`；
-- 前提是运行机器已安装 `git`，私有仓库已配置好凭据（credential helper / SSH key）；
+- 前提是运行机器已安装 `git`；私有仓库可在项目配置里填写自己的凭据（HTTPS Token / SSH 私钥），未配置时沿用系统 credential helper / SSH agent；
 - 暂不支持的：SVN / Mercurial / 仅能网页下载 zip 的网盘链接、需要平台 OpenAPI 的归档下载——这些属于后续连接器，不在 v1；
 - 用户贴的是网页地址时，只要能 `git clone` 就接受；拉取失败把 stderr 摘要记日志并在项目同步状态中体现，不阻塞聊天/任务。
 
@@ -256,6 +256,7 @@ projects.knowledge.path (local_docs) ──────┤
 ### Phase 3（可选优化）
 
 - [x] `repo_ref` / `repo_path` UI 暴露与同步；
+- [x] 项目级仓库凭据 `repo_credential`（HTTPS Token / SSH 私钥）：项目弹窗配置、管理端脱敏返回、worker 按项目注入 git 鉴权；
 - [ ] 聊天检索 `pg_trgm`/FTS/embedding（RAG 仍独立评估，不在本计划内）；
 - [ ] 按任务阶段分配沙箱权限（计划/查询只读、执行可写）。
 
@@ -271,7 +272,7 @@ projects.knowledge.path (local_docs) ──────┤
 
 ## 8. 风险与待确认
 
-- **私有仓库鉴权**：v1 依赖系统 git credential helper / SSH agent；若需要多项目不同凭证，再启用 `repo_credential_ref` + `secret.yaml`。`repo_url` 中不应出现明文密码/token。
+- **私有仓库鉴权**：已支持在项目配置中按项目保存 `repo_credential`（HTTPS Token / 无口令 SSH 私钥），管理端只回显是否已配置；未配置时仍沿用系统 git credential helper / SSH agent。`repo_url` 中不应出现明文密码/token。注意 Token/私钥明文保存在 `state.db` 的 `projects.knowledge` JSON 中，需保护数据库文件与备份的访问权限。
 - **仓库体积**：大仓库全量 clone 会占空间；v1 用浅克隆 + 总大小上限，必要时只拉取 `repo_path`/摘要。
 - **图片查看能力**：需实测 DSH 原生 read 工具是否返回图像内容，决定是否保留 `view_image`。
 - **Windows 沙箱**：`workspace-write` 的 ACL 权限前提需在真实部署账号下验证；暂不能开启时维持 `danger-full-access`，并明确风险。

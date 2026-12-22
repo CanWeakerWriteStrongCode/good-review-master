@@ -30,16 +30,57 @@ import (
 
 var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+// RepoCredentialView 项目级仓库凭据的脱敏视图：只告诉前端配了哪种鉴权、密钥是否已保存。
+type RepoCredentialView struct {
+	Type          string `json:"type"`
+	Username      string `json:"username,omitempty"`
+	HasToken      bool   `json:"has_token,omitempty"`
+	HasPrivateKey bool   `json:"has_private_key,omitempty"`
+}
+
+// ProjectKnowledgeView 面板上的项目知识配置（不包含 Token / 私钥明文）。
+type ProjectKnowledgeView struct {
+	Type           string              `json:"type,omitempty"`
+	Path           string              `json:"path,omitempty"`
+	BaseURL        string              `json:"base_url,omitempty"`
+	CredentialRef  string              `json:"credential_ref,omitempty"`
+	RepoURL        string              `json:"repo_url,omitempty"`
+	RepoRef        string              `json:"repo_ref,omitempty"`
+	RepoPath       string              `json:"repo_path,omitempty"`
+	RepoCredential *RepoCredentialView `json:"repo_credential,omitempty"`
+}
+
+func viewKnowledge(cfg state.ProjectKnowledgeConfig) ProjectKnowledgeView {
+	out := ProjectKnowledgeView{
+		Type:          cfg.Type,
+		Path:          cfg.Path,
+		BaseURL:       cfg.BaseURL,
+		CredentialRef: cfg.CredentialRef,
+		RepoURL:       cfg.RepoURL,
+		RepoRef:       cfg.RepoRef,
+		RepoPath:      cfg.RepoPath,
+	}
+	if cred := cfg.RepoCredential; cred != nil && strings.TrimSpace(cred.Type) != "" {
+		out.RepoCredential = &RepoCredentialView{
+			Type:          cred.Type,
+			Username:      cred.Username,
+			HasToken:      strings.TrimSpace(cred.Token) != "",
+			HasPrivateKey: strings.TrimSpace(cred.PrivateKey) != "",
+		}
+	}
+	return out
+}
+
 // ProjectView 面板上的项目。
 type ProjectView struct {
-	ProjectID   string                       `json:"project_id"`
-	Name        string                       `json:"name"`
-	Description string                       `json:"description"`
-	Status      string                       `json:"status"`
-	Knowledge   state.ProjectKnowledgeConfig `json:"knowledge"`
-	Publish     state.ProjectPublishConfig   `json:"publish"`
-	CreatedAt   int64                        `json:"created_at"`
-	UpdatedAt   int64                        `json:"updated_at"`
+	ProjectID   string                     `json:"project_id"`
+	Name        string                     `json:"name"`
+	Description string                     `json:"description"`
+	Status      string                     `json:"status"`
+	Knowledge   ProjectKnowledgeView       `json:"knowledge"`
+	Publish     state.ProjectPublishConfig `json:"publish"`
+	CreatedAt   int64                      `json:"created_at"`
+	UpdatedAt   int64                      `json:"updated_at"`
 }
 
 // ProjectGroupView 项目下的群映射与派活管理员。
@@ -89,7 +130,7 @@ func viewProject(p state.Project) ProjectView {
 		Name:        p.Name,
 		Description: p.Description,
 		Status:      p.Status,
-		Knowledge:   p.KnowledgeConfig(),
+		Knowledge:   viewKnowledge(p.KnowledgeConfig()),
 		Publish:     p.PublishConfig(),
 		CreatedAt:   p.CreatedAt,
 		UpdatedAt:   p.UpdatedAt,
@@ -189,7 +230,43 @@ func canonicalJSONObject(raw json.RawMessage) (string, bool, error) {
 	return string(compact), true, nil
 }
 
-func normalizeKnowledge(raw string) (string, error) {
+// normalizeRepoCredential 规范化项目级仓库凭据：
+//   - 未传或全空 → nil（清空凭据）；
+//   - 编辑时 Token / 私钥留空 → 沿用该项目上一次保存的同类密钥；
+//   - token 模式未填用户名 → 补默认 oauth2。
+func normalizeRepoCredential(in, prev *state.ProjectRepoCredential) *state.ProjectRepoCredential {
+	if in == nil {
+		return nil
+	}
+	out := &state.ProjectRepoCredential{
+		Type:       strings.TrimSpace(in.Type),
+		Username:   strings.TrimSpace(in.Username),
+		Token:      strings.TrimSpace(in.Token),
+		PrivateKey: strings.TrimSpace(in.PrivateKey),
+	}
+	if out.Type == "" {
+		if out.Username == "" && out.Token == "" && out.PrivateKey == "" {
+			return nil
+		}
+		return out
+	}
+	switch out.Type {
+	case state.RepoCredentialTypeToken:
+		if out.Username == "" {
+			out.Username = state.DefaultRepoTokenUsername
+		}
+		if out.Token == "" && prev != nil && prev.Type == state.RepoCredentialTypeToken {
+			out.Token = strings.TrimSpace(prev.Token)
+		}
+	case state.RepoCredentialTypeSSHKey:
+		if out.PrivateKey == "" && prev != nil && prev.Type == state.RepoCredentialTypeSSHKey {
+			out.PrivateKey = strings.TrimSpace(prev.PrivateKey)
+		}
+	}
+	return out
+}
+
+func normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfig) (string, error) {
 	cfg := state.ProjectKnowledgeConfig{}
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -203,6 +280,7 @@ func normalizeKnowledge(raw string) (string, error) {
 	cfg.RepoURL = strings.TrimSpace(cfg.RepoURL)
 	cfg.RepoRef = strings.TrimSpace(cfg.RepoRef)
 	cfg.RepoPath = strings.TrimSpace(cfg.RepoPath)
+	cfg.RepoCredential = normalizeRepoCredential(cfg.RepoCredential, prev.RepoCredential)
 	if err := state.ValidateRepoURL(cfg.RepoURL); err != nil {
 		return "", err
 	}
@@ -210,6 +288,9 @@ func normalizeKnowledge(raw string) (string, error) {
 		return "", err
 	}
 	if err := state.ValidateRepoPath(cfg.RepoPath); err != nil {
+		return "", err
+	}
+	if err := state.ValidateRepoCredential(cfg.RepoURL, cfg.RepoCredential); err != nil {
 		return "", err
 	}
 	switch cfg.Type {
@@ -290,7 +371,7 @@ func mergeProjectRequest(out state.Project, req projectRequest) (state.Project, 
 			return out, "knowledge " + err.Error()
 		}
 		if present {
-			normalized, err := normalizeKnowledge(raw)
+			normalized, err := normalizeKnowledge(raw, out.KnowledgeConfig())
 			if err != nil {
 				return out, err.Error()
 			}

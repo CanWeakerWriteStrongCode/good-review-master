@@ -44,13 +44,23 @@ func (Project) TableName() string { return "projects" }
 // ProjectKnowledgeConfig 是 projects.knowledge 的结构。
 // RepoURL 独立于 Type：一个项目可以同时配置本地文档（local_docs）和代码仓库。
 type ProjectKnowledgeConfig struct {
-	Type          string `json:"type,omitempty"`
-	Path          string `json:"path,omitempty"`
-	BaseURL       string `json:"base_url,omitempty"`
-	CredentialRef string `json:"credential_ref,omitempty"`
-	RepoURL       string `json:"repo_url,omitempty"`
-	RepoRef       string `json:"repo_ref,omitempty"`
-	RepoPath      string `json:"repo_path,omitempty"`
+	Type           string                 `json:"type,omitempty"`
+	Path           string                 `json:"path,omitempty"`
+	BaseURL        string                 `json:"base_url,omitempty"`
+	CredentialRef  string                 `json:"credential_ref,omitempty"`
+	RepoURL        string                 `json:"repo_url,omitempty"`
+	RepoRef        string                 `json:"repo_ref,omitempty"`
+	RepoPath       string                 `json:"repo_path,omitempty"`
+	RepoCredential *ProjectRepoCredential `json:"repo_credential,omitempty"`
+}
+
+// ProjectRepoCredential 是单个项目自己的代码仓库鉴权凭据，随 projects.knowledge 一起保存。
+// 管理端接口只返回脱敏状态（是否已配置），不会回传 Token / PrivateKey 明文。
+type ProjectRepoCredential struct {
+	Type       string `json:"type,omitempty"`        // token（HTTPS Token/密码）| ssh_key（SSH 私钥）
+	Username   string `json:"username,omitempty"`    // token 模式的用户名，缺省 oauth2
+	Token      string `json:"token,omitempty"`       // HTTPS Token / 密码
+	PrivateKey string `json:"private_key,omitempty"` // SSH 私钥（PEM / OpenSSH 格式，不支持带口令的私钥）
 }
 
 // ProjectPublishConfig 是 projects.publish 的结构。

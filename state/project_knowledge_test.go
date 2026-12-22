@@ -74,3 +74,51 @@ func TestValidateRepoRef与RepoPath(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRepoCredential(t *testing.T) {
+	const fakeKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----"
+
+	if err := ValidateRepoCredential("", nil); err != nil {
+		t.Fatalf("nil 凭据应通过：%v", err)
+	}
+	valid := []struct {
+		url  string
+		cred *ProjectRepoCredential
+	}{
+		{"https://github.com/org/repo.git", &ProjectRepoCredential{Type: "token", Token: "ghp_abc123"}},
+		{"http://git.example.com/team/repo", &ProjectRepoCredential{Type: "token", Username: "oauth2", Token: "tok"}},
+		{"git@github.com:org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: fakeKey}},
+		{"ssh://git@git.example.com/org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: fakeKey}},
+	}
+	for _, tc := range valid {
+		if err := ValidateRepoCredential(tc.url, tc.cred); err != nil {
+			t.Errorf("ValidateRepoCredential(%q, %+v) 应通过，实际 err=%v", tc.url, tc.cred, err)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		url  string
+		cred *ProjectRepoCredential
+	}{
+		{"缺 type 但有 token", "https://github.com/org/repo.git", &ProjectRepoCredential{Token: "tok"}},
+		{"缺仓库地址", "", &ProjectRepoCredential{Type: "token", Token: "tok"}},
+		{"token 模式配 ssh 地址", "git@github.com:org/repo.git", &ProjectRepoCredential{Type: "token", Token: "tok"}},
+		{"token 为空", "https://github.com/org/repo.git", &ProjectRepoCredential{Type: "token"}},
+		{"token 含空白", "https://github.com/org/repo.git", &ProjectRepoCredential{Type: "token", Token: "a b"}},
+		{"token 模式带私钥", "https://github.com/org/repo.git", &ProjectRepoCredential{Type: "token", Token: "tok", PrivateKey: fakeKey}},
+		{"ssh 模式配 https 地址", "https://github.com/org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: fakeKey}},
+		{"ssh 模式配本地路径", "D:/repos/demo", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: fakeKey}},
+		{"ssh 私钥为空", "git@github.com:org/repo.git", &ProjectRepoCredential{Type: "ssh_key"}},
+		{"ssh 私钥格式不对", "git@github.com:org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: "not-a-key"}},
+		{"ssh 私钥带口令", "git@github.com:org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: "-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n-----END ENCRYPTED PRIVATE KEY-----"}},
+		{"ssh 模式带 token", "git@github.com:org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: fakeKey, Token: "tok"}},
+		{"ssh 模式带用户名", "git@github.com:org/repo.git", &ProjectRepoCredential{Type: "ssh_key", PrivateKey: fakeKey, Username: "git"}},
+		{"未知类型", "https://github.com/org/repo.git", &ProjectRepoCredential{Type: "basic", Token: "tok"}},
+	}
+	for _, tc := range invalid {
+		if err := ValidateRepoCredential(tc.url, tc.cred); err == nil {
+			t.Errorf("%s：应被拒绝", tc.name)
+		}
+	}
+}

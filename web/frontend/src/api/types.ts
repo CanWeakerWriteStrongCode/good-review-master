@@ -177,6 +177,24 @@ export interface WorkspaceSettingView {
   record_only: boolean
 }
 
+/** 项目级仓库凭据（请求体：写入时携带 Token / 私钥明文） */
+export interface RepoCredentialConfig {
+  /** token（HTTPS Token/密码）| ssh_key（SSH 私钥） */
+  type?: string
+  /** token 模式的用户名，缺省 oauth2 */
+  username?: string
+  token?: string
+  private_key?: string
+}
+
+/** 项目级仓库凭据（响应视图：只返回是否已配置，不返回明文） */
+export interface RepoCredentialView {
+  type?: string
+  username?: string
+  has_token?: boolean
+  has_private_key?: boolean
+}
+
 export interface ProjectKnowledgeConfig {
   type?: string
   path?: string
@@ -185,6 +203,11 @@ export interface ProjectKnowledgeConfig {
   repo_url?: string
   repo_ref?: string
   repo_path?: string
+  repo_credential?: RepoCredentialConfig
+}
+
+export interface ProjectKnowledgeView extends Omit<ProjectKnowledgeConfig, 'repo_credential'> {
+  repo_credential?: RepoCredentialView
 }
 
 export interface ProjectPublishConfig {
@@ -199,7 +222,7 @@ export interface ProjectView {
   name: string
   description: string
   status: string
-  knowledge: ProjectKnowledgeConfig
+  knowledge: ProjectKnowledgeView
   publish: ProjectPublishConfig
   created_at: number
   updated_at: number

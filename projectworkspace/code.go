@@ -64,12 +64,17 @@ func syncProjectCode(ctx context.Context, knowledge state.ProjectKnowledgeConfig
 	if _, err := exec.LookPath("git"); err != nil {
 		return fail(errors.New("未找到 git 命令，无法同步代码仓库（请先安装 git 并加入 PATH）"))
 	}
+	auth, err := prepareGitAuth(url, knowledge.RepoCredential)
+	if err != nil {
+		return fail(err)
+	}
+	defer auth.Close()
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		return fail(fmt.Errorf("创建项目工作目录失败：%w", err))
 	}
 
 	if strings.TrimSpace(prevState.RepoURL) == url && isGitRepo(dest) {
-		conflict, commit, err := updateCodeRepo(ctx, dest, url, ref, repoPath)
+		conflict, commit, err := updateCodeRepo(ctx, dest, url, ref, repoPath, auth)
 		stateOut.ConflictOverwritten = conflict
 		if err != nil {
 			return fail(err)
@@ -79,7 +84,7 @@ func syncProjectCode(ctx context.Context, knowledge state.ProjectKnowledgeConfig
 		return codeManifestEntry(projectID, url, ref, repoPath, commit), stateOut
 	}
 
-	commit, err := cloneCodeRepo(ctx, dest, url, ref, repoPath)
+	commit, err := cloneCodeRepo(ctx, dest, url, ref, repoPath, auth)
 	if err != nil {
 		return fail(err)
 	}
@@ -127,12 +132,12 @@ func isGitRepo(dest string) bool {
 	return err == nil && (info.IsDir() || info.Mode().IsRegular())
 }
 
-func updateCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string) (conflict bool, commit string, err error) {
-	if status, statusErr := runGit(ctx, "", "-C", dest, "status", "--porcelain"); statusErr == nil && strings.TrimSpace(status) != "" {
+func updateCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string, auth *gitAuth) (conflict bool, commit string, err error) {
+	if status, statusErr := runGit(ctx, dest, "status", "--porcelain"); statusErr == nil && strings.TrimSpace(status) != "" {
 		conflict = true
 	}
-	if _, setErr := runGit(ctx, "", "-C", dest, "remote", "set-url", "origin", repoURL); setErr != nil {
-		if _, addErr := runGit(ctx, "", "-C", dest, "remote", "add", "origin", repoURL); addErr != nil {
+	if _, setErr := runGit(ctx, dest, "remote", "set-url", "origin", repoURL); setErr != nil {
+		if _, addErr := runGit(ctx, dest, "remote", "add", "origin", repoURL); addErr != nil {
 			return conflict, "", fmt.Errorf("设置 git remote 失败：%v", setErr)
 		}
 	}
@@ -140,26 +145,26 @@ func updateCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string
 	if target == "" {
 		target = "HEAD"
 	}
-	if _, err := runGit(ctx, "", "-C", dest, "fetch", "--depth", "1", "--no-tags", "origin", target); err != nil {
+	if _, err := runGitAuth(ctx, dest, auth, "fetch", "--depth", "1", "--no-tags", "origin", target); err != nil {
 		return conflict, "", fmt.Errorf("git fetch 失败：%w", err)
 	}
 	if err := validateRepoPathInTree(ctx, dest, "FETCH_HEAD", repoPath); err != nil {
 		return conflict, "", err
 	}
-	if _, err := runGit(ctx, "", "-C", dest, "reset", "--hard", "FETCH_HEAD"); err != nil {
+	if _, err := runGit(ctx, dest, "reset", "--hard", "FETCH_HEAD"); err != nil {
 		return conflict, "", fmt.Errorf("git reset 失败：%w", err)
 	}
 	if err := applyCodeRepoPath(ctx, dest, repoPath); err != nil {
 		return conflict, "", err
 	}
-	out, err := runGit(ctx, "", "-C", dest, "rev-parse", "HEAD")
+	out, err := runGit(ctx, dest, "rev-parse", "HEAD")
 	if err != nil {
 		return conflict, "", fmt.Errorf("读取 git commit 失败：%w", err)
 	}
 	return conflict, strings.TrimSpace(out), nil
 }
 
-func cloneCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string) (string, error) {
+func cloneCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string, auth *gitAuth) (string, error) {
 	parent := filepath.Dir(dest)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return "", err
@@ -171,7 +176,7 @@ func cloneCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string)
 	if err := os.Remove(tmpDir); err != nil {
 		return "", fmt.Errorf("准备临时目录失败：%w", err)
 	}
-	if err := cloneCodeAtRef(ctx, tmpDir, repoURL, repoRef); err != nil {
+	if err := cloneCodeAtRef(ctx, tmpDir, repoURL, repoRef, auth); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return "", fmt.Errorf("git clone 失败：%w", err)
 	}
@@ -214,7 +219,7 @@ func cloneCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string)
 	if backup != "" {
 		_ = removeDir(backup)
 	}
-	out, err := runGit(ctx, "", "-C", dest, "rev-parse", "HEAD")
+	out, err := runGit(ctx, dest, "rev-parse", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("读取 git commit 失败：%w", err)
 	}
@@ -223,13 +228,13 @@ func cloneCodeRepo(ctx context.Context, dest, repoURL, repoRef, repoPath string)
 
 // cloneCodeAtRef 克隆指定引用：分支/标签走 clone --branch；提交哈希（如短 SHA）
 // 无法被 --branch 识别时，回退到 init + fetch 指定提交 + detach checkout。
-func cloneCodeAtRef(ctx context.Context, dest, repoURL, repoRef string) error {
+func cloneCodeAtRef(ctx context.Context, dest, repoURL, repoRef string, auth *gitAuth) error {
 	args := []string{"clone", "--depth", "1"}
 	if repoRef != "" {
 		args = append(args, "--branch", repoRef)
 	}
 	args = append(args, "--", repoURL, dest)
-	_, err := runGit(ctx, "", args...)
+	_, err := runGitAuth(ctx, "", auth, args...)
 	if err == nil || repoRef == "" || !looksLikeCommitHash(repoRef) {
 		return err
 	}
@@ -245,10 +250,10 @@ func cloneCodeAtRef(ctx context.Context, dest, repoURL, repoRef string) error {
 	if _, err := runGit(ctx, "", "-C", dest, "remote", "add", "origin", repoURL); err != nil {
 		return err
 	}
-	if _, err := runGit(ctx, "", "-C", dest, "fetch", "--depth", "1", "--no-tags", "origin", repoRef); err != nil {
+	if _, err := runGitAuth(ctx, dest, auth, "fetch", "--depth", "1", "--no-tags", "origin", repoRef); err != nil {
 		return err
 	}
-	if _, err := runGit(ctx, "", "-C", dest, "checkout", "--detach", "FETCH_HEAD"); err != nil {
+	if _, err := runGit(ctx, dest, "checkout", "--detach", "FETCH_HEAD"); err != nil {
 		return err
 	}
 	return nil
@@ -312,6 +317,12 @@ func applyCodeRepoPath(ctx context.Context, dest, repoPath string) error {
 
 // runGit 执行无 shell 的 git 命令：禁用 hooks、禁止交互提示、默认 5 分钟超时。
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitAuth(ctx, dir, nil, args...)
+}
+
+// runGitAuth 与 runGit 相同，额外注入本次同步的临时鉴权环境（见 auth.go），
+// 并在错误输出中脱敏密钥。
+func runGitAuth(ctx context.Context, dir string, auth *gitAuth, args ...string) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	fullArgs := append([]string{"-c", "core.hooksPath="}, args...)
@@ -319,7 +330,11 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	if auth != nil {
+		env = append(env, auth.env...)
+	}
+	cmd.Env = env
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -332,6 +347,9 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 		detail := clipText(out, maxGitError)
 		if detail == "" {
 			detail = err.Error()
+		}
+		if auth != nil {
+			detail = auth.redact(detail)
 		}
 		return out, fmt.Errorf("%s", detail)
 	}

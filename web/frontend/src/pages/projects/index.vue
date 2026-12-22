@@ -74,6 +74,9 @@
                 <text class="faint small" v-if="p.knowledge.repo_path">
                   {{ t('projects.knowledge.repoPath', { path: p.knowledge.repo_path }) }}
                 </text>
+                <text class="faint small" v-if="p.knowledge.repo_credential && p.knowledge.repo_credential.type">
+                  {{ repoCredLabel(p.knowledge.repo_credential) }}
+                </text>
               </template>
               <text class="faint small" v-if="!hasKnowledge(p)">{{ t('projects.knowledge.none') }}</text>
             </view>
@@ -222,6 +225,48 @@
             </view>
           </view>
 
+          <view class="field">
+            <text class="field-label">{{ t('projects.modal.repoAuthLabel') }}</text>
+            <view class="seg">
+              <view class="seg-item" :class="{ active: pfRepoAuth === '' }" @click="pfRepoAuth = ''">
+                <text>{{ t('projects.modal.repoAuthNone') }}</text>
+              </view>
+              <view class="seg-item" :class="{ active: pfRepoAuth === 'token' }" @click="pfRepoAuth = 'token'">
+                <text>{{ t('projects.modal.repoAuthToken') }}</text>
+              </view>
+              <view class="seg-item" :class="{ active: pfRepoAuth === 'ssh_key' }" @click="pfRepoAuth = 'ssh_key'">
+                <text>{{ t('projects.modal.repoAuthSsh') }}</text>
+              </view>
+            </view>
+            <text class="field-help">{{ t('projects.modal.repoAuthHelp') }}</text>
+          </view>
+
+          <template v-if="pfRepoAuth === 'token'">
+            <view class="form-row">
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.repoTokenUserLabel') }}</text>
+                <input class="input mono" v-model="pfRepoUser" :placeholder="t('projects.modal.repoTokenUserPlaceholder')" />
+              </view>
+              <view class="field">
+                <text class="field-label">
+                  {{ t('projects.modal.repoTokenLabel') }}<text class="req" v-if="!hasSavedRepoToken">*</text>
+                </text>
+                <input class="input mono" type="password" v-model="pfRepoTok" :placeholder="tokenPlaceholder" />
+              </view>
+            </view>
+            <text class="field-help repo-auth-help">{{ t('projects.modal.repoTokenHelp') }}</text>
+          </template>
+
+          <template v-if="pfRepoAuth === 'ssh_key'">
+            <view class="field">
+              <text class="field-label">
+                {{ t('projects.modal.repoKeyLabel') }}<text class="req" v-if="!hasSavedRepoKey">*</text>
+              </text>
+              <textarea class="textarea mono" v-model="pfRepoKey" :placeholder="keyPlaceholder" />
+              <text class="field-help">{{ t('projects.modal.repoKeyHelp') }}</text>
+            </view>
+          </template>
+
           <view class="field" style="margin-top: 14px">
             <text class="field-label">{{ t('projects.modal.publishLabel') }}</text>
             <view class="form-row">
@@ -266,7 +311,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useSuperAgentStore } from '@/stores/superAgent'
 import { useAuthStore } from '@/stores/auth'
 import { useLocale } from '@/composables/useLocale'
-import type { ProjectGroupView, ProjectRequest, ProjectView } from '@/api/types'
+import type {
+  ProjectGroupView,
+  ProjectRequest,
+  ProjectView,
+  RepoCredentialConfig,
+  RepoCredentialView,
+} from '@/api/types'
 import AppHeader from '@/components/AppHeader.vue'
 import TabBar from '@/components/TabBar.vue'
 import GroupMapModal from '@/components/GroupMapModal.vue'
@@ -297,6 +348,13 @@ const pfKnowCred = ref('')
 const pfKnowRepo = ref('')
 const pfKnowRepoRef = ref('')
 const pfKnowRepoPath = ref('')
+const pfRepoAuth = ref<'' | 'token' | 'ssh_key'>('')
+const pfRepoUser = ref('')
+const pfRepoTok = ref('')
+const pfRepoKey = ref('')
+const savedCredType = ref('')
+const savedHasToken = ref(false)
+const savedHasKey = ref(false)
 const publishProvider = ref<'' | 'feishu_docs' | 'tencent_docs'>('')
 const publishScope = ref<'tenant_readable' | 'assigned_only'>('tenant_readable')
 const pfFolder = ref('')
@@ -322,6 +380,27 @@ const visibleProjects = computed(() =>
 const modalTitle = computed(() =>
   editingPid.value ? t('projects.modal.editTitle') : t('projects.modal.createTitle'),
 )
+
+// 编辑已有凭据时，密钥输入框留空表示保持不变。
+const hasSavedRepoToken = computed(() => savedCredType.value === 'token' && savedHasToken.value)
+const hasSavedRepoKey = computed(() => savedCredType.value === 'ssh_key' && savedHasKey.value)
+const tokenPlaceholder = computed(() =>
+  hasSavedRepoToken.value
+    ? t('projects.modal.repoTokenSavedPlaceholder')
+    : t('projects.modal.repoTokenPlaceholder'),
+)
+const keyPlaceholder = computed(() =>
+  hasSavedRepoKey.value
+    ? t('projects.modal.repoKeySavedPlaceholder')
+    : t('projects.modal.repoKeyPlaceholder'),
+)
+
+function repoCredLabel(cred: RepoCredentialView): string {
+  if (cred.type === 'token') {
+    return t('projects.knowledge.repoCredToken', { user: cred.username || 'oauth2' })
+  }
+  return t('projects.knowledge.repoCredSsh')
+}
 
 function notify(message: string) {
   uni.showToast({ title: message, icon: 'none', duration: 2200 })
@@ -436,6 +515,14 @@ function openProjectModal(projectId: string) {
   pfKnowRepo.value = k.repo_url || ''
   pfKnowRepoRef.value = k.repo_ref || ''
   pfKnowRepoPath.value = k.repo_path || ''
+  const rc = k.repo_credential || {}
+  pfRepoAuth.value = rc.type === 'token' || rc.type === 'ssh_key' ? rc.type : ''
+  pfRepoUser.value = rc.type === 'token' ? rc.username || '' : ''
+  pfRepoTok.value = ''
+  pfRepoKey.value = ''
+  savedCredType.value = rc.type || ''
+  savedHasToken.value = !!rc.has_token
+  savedHasKey.value = !!rc.has_private_key
   const pb = (p && p.publish) || {}
   publishProvider.value = pb.provider === 'feishu_docs' || pb.provider === 'tencent_docs' ? pb.provider : ''
   publishScope.value = pb.permission_scope === 'assigned_only' ? 'assigned_only' : 'tenant_readable'
@@ -498,10 +585,37 @@ async function saveProject() {
   const repoUrl = pfKnowRepo.value.trim()
   const repoRef = pfKnowRepoRef.value.trim()
   const repoPath = pfKnowRepoPath.value.trim()
+  if (pfRepoAuth.value !== '' && !repoUrl) {
+    notify(t('projects.modal.errRepoUrlRequired'))
+    return
+  }
   if (repoUrl) {
     req.knowledge = { ...(req.knowledge || {}), repo_url: repoUrl }
     if (repoRef) req.knowledge = { ...(req.knowledge || {}), repo_ref: repoRef }
     if (repoPath) req.knowledge = { ...(req.knowledge || {}), repo_path: repoPath }
+    if (pfRepoAuth.value === 'token') {
+      const cred: RepoCredentialConfig = { type: 'token' }
+      const user = pfRepoUser.value.trim()
+      if (user) cred.username = user
+      const tok = pfRepoTok.value.trim()
+      if (tok) {
+        cred.token = tok
+      } else if (!hasSavedRepoToken.value) {
+        notify(t('projects.modal.errRepoTokenRequired'))
+        return
+      }
+      req.knowledge = { ...(req.knowledge || {}), repo_credential: cred }
+    } else if (pfRepoAuth.value === 'ssh_key') {
+      const cred: RepoCredentialConfig = { type: 'ssh_key' }
+      const key = pfRepoKey.value.trim()
+      if (key) {
+        cred.private_key = key
+      } else if (!hasSavedRepoKey.value) {
+        notify(t('projects.modal.errRepoKeyRequired'))
+        return
+      }
+      req.knowledge = { ...(req.knowledge || {}), repo_credential: cred }
+    }
   }
 
   if (publishProvider.value !== '') {
@@ -921,6 +1035,9 @@ async function saveProject() {
   color: #9aa3af;
   margin-top: 4px;
   line-height: 1.5;
+}
+.repo-auth-help {
+  margin: -6px 0 12px;
 }
 .input {
   width: 100%;

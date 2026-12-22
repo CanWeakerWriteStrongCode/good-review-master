@@ -20,7 +20,22 @@ const (
 	MaxRepoRefLength = 256
 	// MaxRepoPathLength repo_path 长度上限。
 	MaxRepoPathLength = 256
+	// MaxRepoTokenLength HTTPS Token/密码长度上限。
+	MaxRepoTokenLength = 4096
+	// MaxRepoPrivateKeyLength SSH 私钥长度上限。
+	MaxRepoPrivateKeyLength = 16384
+	// MaxRepoUsernameLength 仓库鉴权用户名长度上限。
+	MaxRepoUsernameLength = 128
 )
+
+// 代码仓库鉴权方式。
+const (
+	RepoCredentialTypeToken  = "token"
+	RepoCredentialTypeSSHKey = "ssh_key"
+)
+
+// DefaultRepoTokenUsername HTTPS Token 模式未填用户名时的默认值（GitHub / GitLab / Gitea 均可用）。
+const DefaultRepoTokenUsername = "oauth2"
 
 var (
 	scpRepoPattern   = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s]+$`)
@@ -151,4 +166,94 @@ func ValidateRepoPath(raw string) error {
 		}
 	}
 	return nil
+}
+
+// ValidateRepoCredential 校验项目级仓库凭据；cred 为 nil 表示未配置。
+//
+//   - token：HTTPS/HTTP 仓库使用，token 必填，username 可选（缺省 oauth2）；
+//   - ssh_key：SSH 仓库（ssh:// 或 git@host:path）使用，私钥必填且不支持带口令的私钥。
+func ValidateRepoCredential(repoURL string, cred *ProjectRepoCredential) error {
+	if cred == nil {
+		return nil
+	}
+	repoURL = strings.TrimSpace(repoURL)
+	credType := strings.TrimSpace(cred.Type)
+	if credType == "" {
+		if strings.TrimSpace(cred.Token) != "" || strings.TrimSpace(cred.PrivateKey) != "" || strings.TrimSpace(cred.Username) != "" {
+			return errors.New("repo_credential 缺少 type（可选 token / ssh_key）")
+		}
+		return nil
+	}
+	if repoURL == "" {
+		return errors.New("配置仓库凭据前请先填写代码仓库地址（repo_url）")
+	}
+	switch credType {
+	case RepoCredentialTypeToken:
+		if strings.TrimSpace(cred.PrivateKey) != "" {
+			return errors.New("token 鉴权模式不能同时填写私钥")
+		}
+		lower := strings.ToLower(repoURL)
+		if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+			return errors.New("HTTPS Token 鉴权仅适用于 https:// 或 http:// 仓库地址；SSH 地址请改用 SSH 私钥")
+		}
+		token := strings.TrimSpace(cred.Token)
+		if token == "" {
+			return errors.New("HTTPS Token 鉴权需要填写 Token 或密码")
+		}
+		if len(token) > MaxRepoTokenLength {
+			return fmt.Errorf("仓库 Token 长度不能超过 %d 个字符", MaxRepoTokenLength)
+		}
+		for _, r := range token {
+			if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+				return errors.New("仓库 Token 不能包含空白、换行或控制字符")
+			}
+		}
+		username := strings.TrimSpace(cred.Username)
+		if username != "" {
+			if len(username) > MaxRepoUsernameLength {
+				return fmt.Errorf("仓库用户名长度不能超过 %d 个字符", MaxRepoUsernameLength)
+			}
+			for _, r := range username {
+				if unicode.IsSpace(r) || r < 0x20 || r == 0x7f || r == ':' {
+					return errors.New("仓库用户名不能包含空白、冒号或控制字符")
+				}
+			}
+		}
+		return nil
+	case RepoCredentialTypeSSHKey:
+		if strings.TrimSpace(cred.Token) != "" {
+			return errors.New("SSH 私钥鉴权模式不能同时填写 Token")
+		}
+		if strings.TrimSpace(cred.Username) != "" {
+			return errors.New("SSH 私钥鉴权不需要用户名（用户名请写在 repo_url 中，如 git@host:org/repo.git）")
+		}
+		lower := strings.ToLower(repoURL)
+		if !strings.HasPrefix(lower, "ssh://") && !scpRepoPattern.MatchString(repoURL) {
+			return errors.New("SSH 私钥鉴权仅适用于 ssh:// 或 git@host:path 仓库地址")
+		}
+		key := strings.TrimSpace(cred.PrivateKey)
+		if key == "" {
+			return errors.New("SSH 私钥鉴权需要填写私钥内容")
+		}
+		if len(key) > MaxRepoPrivateKeyLength {
+			return fmt.Errorf("SSH 私钥长度不能超过 %d 个字符", MaxRepoPrivateKeyLength)
+		}
+		if !strings.HasPrefix(key, "-----BEGIN ") || !strings.Contains(key, "PRIVATE KEY-----") {
+			return errors.New("SSH 私钥格式不正确（应为 -----BEGIN ... PRIVATE KEY----- 开头的 PEM/OpenSSH 私钥）")
+		}
+		if strings.Contains(key, "ENCRYPTED") {
+			return errors.New("不支持带口令的 SSH 私钥，请生成无口令的专用 deploy key")
+		}
+		for _, r := range key {
+			if r < 0x20 && r != '\n' && r != '\r' && r != '\t' {
+				return errors.New("SSH 私钥包含不支持的控制字符")
+			}
+			if r == 0x7f {
+				return errors.New("SSH 私钥包含不支持的控制字符")
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("不支持的 repo_credential.type：%s（可选 token / ssh_key）", credType)
+	}
 }

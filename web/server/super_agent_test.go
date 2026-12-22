@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"good-review-master/config"
@@ -243,6 +244,135 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	}
 	if env := e.do(t, http.MethodDelete, "/api/projects/"+created.ProjectID, nil); env.Code != int(CodeProjectNotFound) {
 		t.Fatalf("重复删除应返回 %d：%+v", CodeProjectNotFound, env)
+	}
+}
+
+func Test项目级仓库凭据保存与脱敏(t *testing.T) {
+	e := newAdminTestEnv(t)
+	store := e.server.stateStore()
+	const token = "ghp_super_secret_token"
+	const fakeKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----"
+
+	env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_cred",
+		"name":       "私有仓库项目",
+		"knowledge": map[string]any{
+			"repo_url":        "https://git.example.com/team/repo.git",
+			"repo_credential": map[string]any{"type": "token", "token": token},
+		},
+	})
+	if env.Code != 200 {
+		t.Fatalf("保存 token 凭据失败：%+v", env)
+	}
+	if strings.Contains(string(env.Data), token) {
+		t.Fatalf("项目接口响应不应返回 Token 明文：%s", string(env.Data))
+	}
+	created := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if created.Knowledge.RepoCredential == nil || created.Knowledge.RepoCredential.Type != "token" ||
+		!created.Knowledge.RepoCredential.HasToken || created.Knowledge.RepoCredential.Username != "oauth2" {
+		t.Fatalf("凭据视图不对：%+v", created.Knowledge.RepoCredential)
+	}
+	project, ok, err := store.GetProject("proj_cred")
+	if err != nil || !ok {
+		t.Fatalf("读取项目失败：%v", err)
+	}
+	if cred := project.KnowledgeConfig().RepoCredential; cred == nil || cred.Token != token {
+		t.Fatalf("项目 JSON 应保存 token 供 worker 使用：%+v", cred)
+	}
+
+	// 编辑时 Token 留空：沿用已保存的 Token。
+	env = e.do(t, http.MethodPut, "/api/projects/proj_cred", map[string]any{
+		"knowledge": map[string]any{
+			"repo_url":        "https://git.example.com/team/repo.git",
+			"repo_credential": map[string]any{"type": "token", "token": ""},
+		},
+	})
+	if env.Code != 200 {
+		t.Fatalf("留空 Token 更新失败：%+v", env)
+	}
+	project, _, _ = store.GetProject("proj_cred")
+	if cred := project.KnowledgeConfig().RepoCredential; cred == nil || cred.Token != token {
+		t.Fatalf("留空 Token 应沿用旧值：%+v", cred)
+	}
+
+	// 切换为 SSH 私钥：响应只暴露 has_private_key，不回传私钥。
+	env = e.do(t, http.MethodPut, "/api/projects/proj_cred", map[string]any{
+		"knowledge": map[string]any{
+			"repo_url":        "git@git.example.com:team/repo.git",
+			"repo_credential": map[string]any{"type": "ssh_key", "private_key": fakeKey},
+		},
+	})
+	if env.Code != 200 {
+		t.Fatalf("保存 SSH 私钥失败：%+v", env)
+	}
+	if strings.Contains(string(env.Data), "BEGIN OPENSSH") {
+		t.Fatalf("项目接口响应不应返回私钥明文：%s", string(env.Data))
+	}
+	updated := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	credView := updated.Knowledge.RepoCredential
+	if credView == nil || credView.Type != "ssh_key" || !credView.HasPrivateKey || credView.HasToken {
+		t.Fatalf("SSH 凭据视图不对：%+v", credView)
+	}
+
+	// 不传 repo_credential = 清空凭据。
+	env = e.do(t, http.MethodPut, "/api/projects/proj_cred", map[string]any{
+		"knowledge": map[string]any{"repo_url": "git@git.example.com:team/repo.git"},
+	})
+	if env.Code != 200 {
+		t.Fatalf("清空凭据失败：%+v", env)
+	}
+	project, _, _ = store.GetProject("proj_cred")
+	if project.KnowledgeConfig().RepoCredential != nil {
+		t.Fatalf("不传 repo_credential 应清空凭据：%+v", project.KnowledgeConfig().RepoCredential)
+	}
+	cleared := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if cleared.Knowledge.RepoCredential != nil {
+		t.Fatalf("清空后视图不应有凭据：%+v", cleared.Knowledge.RepoCredential)
+	}
+
+	// 非法组合被拒。
+	badCases := []struct {
+		name      string
+		knowledge map[string]any
+	}{
+		{"token 配 SSH 地址", map[string]any{
+			"repo_url":        "git@git.example.com:team/repo.git",
+			"repo_credential": map[string]any{"type": "token", "token": "tok"},
+		}},
+		{"SSH 私钥配 HTTPS 地址", map[string]any{
+			"repo_url":        "https://git.example.com/team/repo.git",
+			"repo_credential": map[string]any{"type": "ssh_key", "private_key": fakeKey},
+		}},
+		{"token 缺失", map[string]any{
+			"repo_url":        "https://git.example.com/team/repo.git",
+			"repo_credential": map[string]any{"type": "token"},
+		}},
+		{"未知凭据类型", map[string]any{
+			"repo_url":        "https://git.example.com/team/repo.git",
+			"repo_credential": map[string]any{"type": "basic", "token": "tok"},
+		}},
+		{"没有仓库地址却配凭据", map[string]any{
+			"repo_credential": map[string]any{"type": "token", "token": "tok"},
+		}},
+		{"带口令的私钥", map[string]any{
+			"repo_url":        "git@git.example.com:team/repo.git",
+			"repo_credential": map[string]any{"type": "ssh_key", "private_key": "-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n-----END ENCRYPTED PRIVATE KEY-----"},
+		}},
+		{"repo_credential 缺少 type", map[string]any{
+			"repo_url":        "https://git.example.com/team/repo.git",
+			"repo_credential": map[string]any{"token": "tok"},
+		}},
+	}
+	for _, tc := range badCases {
+		if env := e.do(t, http.MethodPut, "/api/projects/proj_cred", map[string]any{"knowledge": tc.knowledge}); env.Code != int(CodeProjectInvalid) {
+			t.Fatalf("%s：期望 %d，实际 %+v", tc.name, CodeProjectInvalid, env)
+		}
 	}
 }
 
