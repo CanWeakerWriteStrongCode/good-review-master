@@ -21,8 +21,10 @@
  * 任务事件、会话映射）落到本地 outbox 队列并持久化；子代理完成的结果照常记录。项目重新启动后，
  * 插件探测到 /internal/qq/health 恢复即按顺序补发，同时刷新群窗口映射。
  */
-import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import http from 'node:http'
 import path from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -42,7 +44,7 @@ const ROOT_RULES = [
   '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
   '5) #修改任务：在每轮用户消息的【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
   '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
-  '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；项目云文档（OSS/MinIO）用 mcp__good-review__search_project_docs 检索、mcp__good-review__read_project_doc 传 path 读正文、mcp__good-review__list_project_docs 列出（若本地 knowledge/docs/ 已同步也可直接读）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取每轮用户消息【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
+  '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件和图片，只读不要改）里的相对 path 本地文件；项目云文档（OSS/MinIO）先用 mcp__good-review__list_project_docs / search_project_docs 查清单，要看具体文件用本地工具 download_project_doc（传清单里的 path）按需下载到本地 knowledge/docs/，拿到返回的本地 path 后用本地文件工具读取；代码仓库用本地工具 pull_project_code 拉到本地 code/（已克隆默认不覆盖本地修改，需要最新传 refresh=true）后用本地文件或 git 命令查看修改；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用云文档 MCP 时只传 scope（取【会话身份】里的 scope 值）；本地工具 download_project_doc / pull_project_code 不用传 scope（自动识别当前会话身份）；资料里没有的内容就如实说没有，禁止编造。',
   '8) 每轮用户消息里 dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
   '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
   '10) 每轮用户消息里【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），只是背景语境，不是要执行的任务；【本次群任务指令】里才是本次 @机器人 下达、要你处理的那一条。需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
@@ -538,7 +540,7 @@ export function apply(ctx) {
     // 每次续聊都带上任务身份（短号即 MCP scope），冷恢复/旧任务也能通过 MCP 校验。
     const identity = [
       `任务身份：task_id=${ref}; scope=${ref}`,
-      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；查群文件、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；项目云文档（OSS/MinIO）用 good-review MCP 的 list_project_docs / search_project_docs / read_project_doc（传返回的 path）经云存储接口读取，本地 knowledge/docs/ 已同步时也可直接读 manifest.docs；list/search/read_project_file 等文件 MCP 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id。',
+      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 good-review MCP 的 list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取正文；代码仓库用本地工具 pull_project_code 拉到本地 code/（默认保留本地已有副本不覆盖，需更新传 refresh=true）后查看；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），本地工具 download_project_doc / pull_project_code 不传 scope；不要修改 knowledge/ 里的群文件与图片，不要编造资料里没有的内容。',
     ].join('\n')
     await subagents.sendMessage(execAgent(mapping), childId, [{ type: 'text', text: `${text}\n${identity}` }], { signal })
   }
@@ -991,7 +993,7 @@ export function apply(ctx) {
         `任务身份：task_id=${ref}; scope=${ref}`,
         `任务标题：${args.title}`,
         `任务说明：${args.brief}`,
-        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context（按 m<id> 取上下文）；查群文件、图片、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、knowledge/docs/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；项目云文档（OSS/MinIO）用 mcp__good-review__list_project_docs / search_project_docs / read_project_doc（传返回的 path）经云存储接口读取，云 harness 或本地 knowledge/docs/ 未同步时都用这组工具；图片条目见 manifest.images（含 msg_id、发送人、时间、description 描述与 path）；若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口，填错或越权会被拒绝。',
+        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context；群文件、图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 good-review MCP 的 list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取；代码仓库用本地工具 pull_project_code 拉到本地 code/（默认不覆盖本地副本，需最新传 refresh=true）后查看；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），本地工具 download_project_doc / pull_project_code 不传 scope，MCP 会按 scope 校验子代理身份；不要修改 knowledge/ 里的群文件与图片，禁止编造。',
         '最后只输出计划文本，计划里必须写明唯一的产物文档名 doc_name（如 文档a.md）。',
       ].join('\n')
       let activation
@@ -1087,7 +1089,7 @@ export function apply(ctx) {
         '你是本群的只读项目查询子代理，只回答这一次查询，不进入计划/评审流程，不写产物、不修改任何任务或配置。',
         `任务身份：task_id=${ref}; scope=${ref}`,
         `群成员的问题：${question}`,
-        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按 manifest 里的 path（相对当前 cwd）直接用本地文件工具读取，不要修改 knowledge/ 目录；项目云文档（OSS/MinIO）用 mcp__good-review__list_project_docs / search_project_docs / read_project_doc（传返回的 path）经云存储接口读取，云 harness 不依赖本地目录；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口。',
+        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 mcp__good-review__list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取；代码仓库用本地工具 pull_project_code 拉到本地 code/（只读参考用）后查看；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（任务号 t<id>），本地工具 download_project_doc / pull_project_code 不传 scope，不要修改 knowledge/ 目录，禁止编造。',
         '不要写文件、不要改任务、不要发送群消息。若问题需要查看本机实时状态（如正在运行的程序/进程数）：直接用 pwsh 工具执行只读命令，例如 `Get-Process | Select-Object -ExpandProperty Name | Sort-Object -Unique` 或 `(Get-Process).Count`。不要用 cua_run_code 里的 child_process/exec 调用系统命令——PTC 环境禁止创建子进程，会全部失败、白费轮次。禁止任何修改操作。',
         '最后只输出一份可直接发到群里的中文最终回答：先给结论，再列依据/来源；不要把思考过程、英文草稿或工具排查过程写进正文；查不到就如实说明查不到，禁止编造。',
       ].join('\n')
@@ -1385,6 +1387,360 @@ export function apply(ctx) {
       })
       if (synced.data?.task !== undefined) rememberTask(synced.data.task)
       return `已取消任务 ${taskRef(task)}`
+    },
+  }), {})
+
+  // ---------- 按需拉取云文档与代码仓库（本地工具，在 harness 本机落盘，兼容本地与跨机云 harness） ----------
+
+  const pullLocks = new Map()
+  function withPullLock(key, fn) {
+    const prev = pullLocks.get(key) || Promise.resolve()
+    const next = prev.catch(() => undefined).then(fn)
+    const done = next.finally(() => {
+      if (pullLocks.get(key) === done) pullLocks.delete(key)
+    })
+    pullLocks.set(key, done)
+    return next
+  }
+
+  function toPosixPath(p) {
+    return String(p).replace(/\\/gu, '/')
+  }
+
+  function assertInsideDir(rootDir, targetPath) {
+    const rootAbs = path.resolve(rootDir)
+    const targetAbs = path.resolve(targetPath)
+    const rel = path.relative(rootAbs, targetAbs)
+    if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+      throw new Error(`目标路径越界，拒绝写入：${targetPath}`)
+    }
+    return targetAbs
+  }
+
+  function writeFileAtomicLocal(targetPath, data) {
+    const dir = path.dirname(targetPath)
+    fs.mkdirSync(dir, { recursive: true })
+    // 拒绝跟随符号链接写出目录
+    try {
+      if (fs.lstatSync(targetPath).isSymbolicLink()) throw new Error(`目标文件是符号链接，拒绝覆盖：${targetPath}`)
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err
+    }
+    const tmp = path.join(dir, `.pull-${process.pid}-${randomUUID()}.tmp`)
+    try {
+      fs.writeFileSync(tmp, data)
+      try {
+        fs.renameSync(tmp, targetPath)
+      } catch {
+        fs.rmSync(targetPath, { force: true })
+        fs.renameSync(tmp, targetPath)
+      }
+    } finally {
+      try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    }
+  }
+
+  function sha256BufferHex(buf) {
+    return createHash('sha256').update(buf).digest('hex')
+  }
+
+  // resolveCallerPullContext 从调用工具的执行上下文反查当前会话 scope 与群窗口工作目录（根会话与子代理通用）。
+  async function resolveCallerPullContext(exec) {
+    const candidateIds = [
+      exec?.sessionId, exec?.agent?.id, exec?.agent?.sessionId, exec?.agent?.session?.id,
+    ].map(v => String(v ?? '').trim()).filter(Boolean)
+
+    // 1) 根会话：bySession 直接命中（session_id = agent id）
+    for (const id of candidateIds) {
+      const m = bySession.get(id)
+      if (m !== undefined) {
+        const scope = String(m.root_id ?? '').trim()
+        if (scope === '') throw new Error('当前群窗口根会话缺少 root_id（r<id>），无法校验知识范围')
+        const ws = await ensureMappingWorkspace(m)
+        const windowDir = ws?.path || path.join(sessionCwd, workspaceSpecFor(m).dir)
+        return { scope, windowDir }
+      }
+    }
+
+    // 2) 子代理：按 childId 匹配 activations（内存）或持久化 taskCache.external_id
+    let foundRef = ''
+    let foundTask = null
+    for (const [ref, info] of activations.entries()) {
+      if (info && candidateIds.includes(String(info.childId))) {
+        foundRef = ref
+        break
+      }
+    }
+    if (foundRef === '') {
+      for (const [ref, task] of taskCache.entries()) {
+        if (task && task.external_id && candidateIds.includes(String(task.external_id))) {
+          foundRef = ref
+          foundTask = task
+          break
+        }
+      }
+    }
+    if (foundRef === '') {
+      throw new Error('无法识别当前调用会话的知识身份（既非已映射群根会话，也非本插件派生的子代理会话）')
+    }
+    const refKey = foundRef
+    const scope = refKey.startsWith('t') ? refKey : taskRef(foundTask || { id: Number(refKey.slice(1)) })
+    const task = foundTask || taskCache.get(refKey) || {}
+    let workspaceId = String(task.workspace_id ?? '')
+    let groupId = String(task.group_id ?? '')
+    let projectId = String(task.project_id ?? '')
+
+    // 复用同群根会话 mapping（含 group_ref 群短号、project_id 等），保证窗口目录完全一致
+    let rootMapping
+    for (const m of bySession.values()) {
+      if (groupId !== '' && m.group_id === groupId && (workspaceId === '' || m.workspace_id === workspaceId)) {
+        rootMapping = m
+        break
+      }
+    }
+    // 若缓存里没有 task 详情，向 Go 查一次拿 workspace_id / group_id
+    if (rootMapping === undefined && (workspaceId === '' || groupId === '')) {
+      const data = await goRequest(`/internal/tasks/get?task_id=${encodeURIComponent(scope)}`, { signal: exec?.signal })
+      const t = data?.task || {}
+      workspaceId = String(t.workspace_id || '')
+      groupId = String(t.group_id || '')
+      projectId = String(t.project_id || projectId || '')
+      for (const m of bySession.values()) {
+        if (m.workspace_id === workspaceId && m.group_id === groupId) {
+          rootMapping = m
+          break
+        }
+      }
+    }
+
+    if (rootMapping !== undefined) {
+      const ws = await ensureMappingWorkspace(rootMapping)
+      const windowDir = ws?.path || path.join(sessionCwd, workspaceSpecFor(rootMapping).dir)
+      return { scope, windowDir }
+    }
+    if (workspaceId === '' || groupId === '') throw new Error('子代理所属群窗口信息不完整，无法定位工作目录')
+    const dirSpec = workspaceSpecFor({ workspace_id: workspaceId, project_id: projectId, group_id: groupId })
+    const dir = path.join(sessionCwd, dirSpec.dir)
+    fs.mkdirSync(dir, { recursive: true })
+    return { scope, windowDir: dir }
+  }
+
+  function runGitCommand(args, { cwd, envExtra, timeoutMs = 120000, signal, secrets = [] }) {
+    return new Promise((resolve, reject) => {
+      const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...envExtra }
+      execFile('git', args, {
+        cwd, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024,
+        ...(signal ? { signal } : {}),
+      }, (error, stdout, stderr) => {
+        const redact = (text) => {
+          let out = String(text ?? '')
+          for (const sec of secrets) {
+            if (sec && String(sec).length >= 4) out = out.split(String(sec)).join('***')
+          }
+          return out.trim().slice(-800)
+        }
+        if (error) {
+          const detail = redact(stderr || error.message || 'git 执行失败')
+          const err = new Error(`git ${args[0] || ''} 失败：${detail || '无详细输出'}`)
+          reject(err)
+          return
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') })
+      })
+    })
+  }
+
+  // prepareLocalGitAuth 构造不写入 remote URL 的临时 git 鉴权环境；返回清理函数。
+  function prepareLocalGitAuth(src) {
+    const credType = String(src.cred_type || '').trim()
+    const envExtra = { GIT_TERMINAL_PROMPT: '0' }
+    const secrets = [src.token, src.private_key].filter(Boolean)
+    let keyFile = ''
+    if (credType === 'token') {
+      const token = String(src.token || '')
+      if (token === '') throw new Error('项目配置了 HTTPS Token 凭据，但服务端下发为空')
+      const user = String(src.username || 'oauth2')
+      const basic = Buffer.from(`${user}:${token}`, 'utf8').toString('base64')
+      secrets.push(basic)
+      // 通过 GIT_CONFIG_* 环境变量注入 header（不出现在进程命令行参数里），并绑定到本仓库 URL 前缀防跳转泄露。
+      const base = Number.parseInt(envExtra.GIT_CONFIG_COUNT || process.env.GIT_CONFIG_COUNT || '0', 10) || 0
+      envExtra.GIT_CONFIG_COUNT = String(base + 2)
+      envExtra[`GIT_CONFIG_KEY_${base}`] = 'credential.helper'
+      envExtra[`GIT_CONFIG_VALUE_${base}`] = ''
+      envExtra[`GIT_CONFIG_KEY_${base + 1}`] = `http.${src.repo_url}.extraHeader`
+      envExtra[`GIT_CONFIG_VALUE_${base + 1}`] = `Authorization: Basic ${basic}`
+    } else if (credType === 'ssh_key') {
+      const pk = String(src.private_key || '')
+      if (pk === '') throw new Error('项目配置了 SSH 私钥凭据，但服务端下发为空')
+      keyFile = path.join(os.tmpdir(), `gr-repo-key-${randomUUID()}`)
+      fs.writeFileSync(keyFile, pk.endsWith('\n') ? pk : pk + '\n', { mode: 0o600 })
+      try { fs.chmodSync(keyFile, 0o600) } catch { /* Windows 权限模型不同，尽力而为 */ }
+      const quotedKey = `"${keyFile.replace(/"/gu, '')}"`
+      envExtra.GIT_SSH_COMMAND = `ssh -i ${quotedKey} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`
+    }
+    return {
+      envExtra,
+      secrets,
+      cleanup() {
+        if (keyFile) {
+          try { fs.rmSync(keyFile, { force: true }) } catch { /* ignore */ }
+        }
+      },
+    }
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'download_project_doc',
+    description: '把项目云对象存储文档（OSS/MinIO）按相对路径下载到当前工作目录 knowledge/docs/ 下。先调 MCP list_project_docs / search_project_docs 查清单，把返回的 path 传给本工具；下载完成后按返回的本地 path 用本地文件工具读取。身份由系统自动校验，不需要也不接受 scope。',
+    parameters: {
+      path: { type: 'string', required: true, description: '文档根目录内的相对路径，如 guide/intro.md（来自 list_project_docs / search_project_docs 返回的 path）' },
+      refresh: { type: 'boolean', description: '可选：true 强制覆盖本地文件；默认 false（本地已有且内容完全一致时直接复用）' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const info = await resolveCallerPullContext(exec)
+      const relPath = String(args.path ?? '').trim()
+      if (relPath === '' || relPath.includes('\\') || relPath.startsWith('/')) {
+        throw new Error('path 必须是 list_project_docs / search_project_docs 返回的相对路径，不能以 / 开头或含反斜杠')
+      }
+      const docsRoot = path.resolve(info.windowDir, 'knowledge', 'docs')
+      const dest = assertInsideDir(docsRoot, path.resolve(docsRoot, relPath))
+      return await withPullLock(`doc:${dest}`, async () => {
+        const token = harnessToken()
+        let response
+        try {
+          response = await fetch(`${goBaseUrl()}/internal/knowledge/doc/download`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(token === '' ? {} : { authorization: `Bearer ${token}` }),
+            },
+            body: JSON.stringify({ scope: info.scope, path: relPath }),
+            signal: exec?.signal,
+          })
+        } catch (err) {
+          throw new Error(`连接 good-review 下载接口失败：${err?.message ?? String(err)}`)
+        }
+        if (!response.ok) {
+          let msg = `HTTP ${response.status}`
+          try {
+            const data = await response.json()
+            if (data?.error) msg = String(data.error)
+          } catch { /* ignore non-json */ }
+          throw new Error(`下载云文档失败：${msg}`)
+        }
+        const buf = Buffer.from(await response.arrayBuffer())
+        const sha = sha256BufferHex(buf)
+        let localSha = ''
+        try {
+          if (fs.statSync(dest).isFile()) localSha = sha256BufferHex(fs.readFileSync(dest))
+        } catch { /* 不存在则写 */ }
+        const changed = localSha !== sha
+        if (changed) writeFileAtomicLocal(dest, buf)
+        const relOut = toPosixPath(path.relative(info.windowDir, dest))
+        return JSON.stringify({
+          ok: true,
+          path: relOut,
+          abs_path: dest,
+          size: buf.length,
+          sha256: sha,
+          changed,
+          message: changed ? '已下载到当前工作目录，请用本地文件工具按 path 读取' : '本地已有相同内容副本，可直接用本地文件工具按 path 读取',
+        })
+      })
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'pull_project_code',
+    description: '把当前项目配置的代码仓库（知识来源里的代码仓库配置）克隆/拉取到当前工作目录的 code/ 目录，返回本地路径、分支与 commit。首次拉取后本地保留；已克隆时默认不覆盖本地修改（返回现有副本），传 refresh=true 才 fetch 远端最新并更新。可用本地文件工具或 git 命令查看 code/。',
+    parameters: {
+      ref: { type: 'string', description: '可选：指定分支、标签或提交（默认使用项目配置的 repo_ref，未配置则用远端默认分支）' },
+      refresh: { type: 'boolean', description: '可选：true 时拉取远端最新并强制更新本地 code/（会丢弃本地未提交修改）；默认 false' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const info = await resolveCallerPullContext(exec)
+      const src = await goRequest('/internal/knowledge/repo/git-source', {
+        method: 'POST',
+        body: { scope: info.scope },
+        signal: exec?.signal,
+      })
+      if (!src || !src.repo_url) throw new Error('服务端未返回代码仓库地址')
+
+      const codeDir = assertInsideDir(info.windowDir, path.join(info.windowDir, 'code'))
+      return await withPullLock(`code:${codeDir}`, async () => {
+        const auth = prepareLocalGitAuth(src)
+        try {
+          const opt = { cwd: codeDir, envExtra: auth.envExtra, secrets: auth.secrets, signal: exec?.signal }
+          let isGit = fs.existsSync(path.join(codeDir, '.git'))
+          if (isGit) {
+            let existingHead = ''
+            try {
+              const head = await runGitCommand(['rev-parse', '--verify', 'HEAD'], { ...opt, timeoutMs: 15000 })
+              existingHead = head.stdout.trim()
+            } catch { existingHead = '' }
+            if (existingHead === '') {
+              // 上次 init 后 fetch 失败的半成品仓库：重新走完整拉取流程
+              isGit = false
+            } else if (args.refresh !== true) {
+              const head = { stdout: existingHead }
+              return JSON.stringify({
+                ok: true,
+                path: 'code',
+                abs_path: codeDir,
+                commit: head.stdout.trim(),
+                repo_subdir: src.repo_path || '',
+                updated: false,
+                message: 'code/ 已有本地仓库副本，未覆盖本地修改；如需同步远端最新请传 refresh=true',
+              })
+            }
+            const wantRef = String(args.ref || src.repo_ref || 'HEAD').trim() || 'HEAD'
+            await runGitCommand(['fetch', '--depth', '1', 'origin', wantRef], { ...opt, timeoutMs: 180000 })
+            await runGitCommand(['reset', '--hard', 'FETCH_HEAD'], { ...opt, timeoutMs: 30000 })
+            const head = await runGitCommand(['rev-parse', 'HEAD'], { ...opt, timeoutMs: 15000 })
+            return JSON.stringify({
+              ok: true,
+              path: 'code',
+              abs_path: codeDir,
+              commit: head.stdout.trim(),
+              ref: wantRef,
+              repo_subdir: src.repo_path || '',
+              updated: true,
+              message: '已从远端拉取并更新 code/ 到指定引用（保留未跟踪文件）',
+            })
+          }
+
+          // 首次拉取：在 code/ 内 init + shallow fetch + checkout（兼容 code/ 已存在但为空的目录）
+          fs.mkdirSync(codeDir, { recursive: true })
+          const wantRef = String(args.ref || src.repo_ref || 'HEAD').trim() || 'HEAD'
+          await runGitCommand(['init'], { ...opt, timeoutMs: 30000 })
+          try {
+            await runGitCommand(['remote', 'add', 'origin', src.repo_url], { ...opt, timeoutMs: 15000 })
+          } catch {
+            await runGitCommand(['remote', 'set-url', 'origin', src.repo_url], { ...opt, timeoutMs: 15000 })
+          }
+          try {
+            await runGitCommand(['fetch', '--depth', '1', 'origin', wantRef], { ...opt, timeoutMs: 240000 })
+          } catch (err) {
+            throw new Error(`${err.message}（若远端地址在云 harness 网络不可达，请确认仓库地址对 harness 所在网络可访问）`)
+          }
+          await runGitCommand(['checkout', '--force', 'FETCH_HEAD'], { ...opt, timeoutMs: 60000 })
+          const head = await runGitCommand(['rev-parse', 'HEAD'], { ...opt, timeoutMs: 15000 })
+          return JSON.stringify({
+            ok: true,
+            path: 'code',
+            abs_path: codeDir,
+            commit: head.stdout.trim(),
+            ref: wantRef,
+            repo_subdir: src.repo_path || '',
+            updated: true,
+            message: '代码仓库已克隆到当前工作目录 code/（浅克隆，后续本地查看不会自动联网更新）',
+          })
+        } finally {
+          auth.cleanup()
+        }
+      })
     },
   }), {})
 

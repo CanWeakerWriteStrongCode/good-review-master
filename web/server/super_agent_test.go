@@ -40,7 +40,7 @@ func newAdminTestEnv(t *testing.T) *adminTestEnv {
 	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{MaxCacheMsg: 10, Database: testutil.Database(t), CredentialKey: "test-credential-key"}
+	cfg := &config.Config{MaxCacheMsg: 10, Database: testutil.Database(t), CredentialKey: "test-credential-key", HarnessToken: "test-harness-token"}
 	snapshot := staticSnapshot(cfg)
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
 		testutil.NewFakeLLM(), nil, nil, context.Background())
@@ -851,5 +851,43 @@ func Test项目对象存储凭据加密与连接测试(t *testing.T) {
 	}](t, env)
 	if testRes2.OK || testRes2.Error == "" {
 		t.Fatalf("连接失败应返回 ok=false 与 error：%+v", testRes2)
+	}
+}
+
+func Test项目知识来源多标签并存保存(t *testing.T) {
+	env := newAdminTestEnv(t)
+	body := map[string]any{
+		"project_id": "proj_multi_know",
+		"name":       "多知识来源项目",
+		"knowledge": map[string]any{
+			"type":     "object_storage",
+			"storage":  objectStorageFixture(),
+			"base_url": "https://rag.example.com",
+			"repo_url": "https://github.com/org/repo.git",
+			"repo_ref": "main",
+		},
+	}
+	res := env.do(t, http.MethodPost, "/api/projects", body)
+	if res.Code != 200 {
+		t.Fatalf("三种知识来源同时保存应成功：%+v", res)
+	}
+	proj := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, res).Project
+	if proj.Knowledge.Type != "object_storage" || proj.Knowledge.Storage == nil ||
+		proj.Knowledge.BaseURL != "https://rag.example.com" || proj.Knowledge.RepoURL != "https://github.com/org/repo.git" {
+		t.Fatalf("并存 knowledge 未完整保存：%+v", proj.Knowledge)
+	}
+	res2 := env.do(t, http.MethodPut, "/api/projects/"+proj.ProjectID, map[string]any{
+		"knowledge": map[string]any{"base_url": "https://rag.example.com"},
+	})
+	if res2.Code != 200 {
+		t.Fatalf("仅 RAG 保存失败：%+v", res2)
+	}
+	proj2 := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, res2).Project
+	if proj2.Knowledge.Type != "rag" || proj2.Knowledge.Storage != nil || proj2.Knowledge.RepoURL != "" {
+		t.Fatalf("仅 RAG 时旧来源未清理：%+v", proj2.Knowledge)
 	}
 }

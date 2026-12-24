@@ -124,7 +124,7 @@ projects.knowledge.storage (object_storage) ─► S3 List/Get 增量同步（�
   - 启动时全量扫描一次；之后定时（如 1–5 分钟）触发增量同步；按活跃项目的 `project_groups` 映射逐窗口同步，而不是只按项目同步；
   - 按 `(workspace_id, project_id, group_id)` 加互斥锁，避免并发写同一窗口资料区；
   - **files/**：查询**当前窗口群** `status=downloaded` 的 `message_files`，按内容寻址 `local_path` 硬链接到目标（跨盘/失败回退复制）；目标名 `<file_id>_<sanitized_file_name>`，保留扩展名；已有相同 sha256 的路径跳过；数据库里删除/移除映射的旧文件做清理（可配置保留期）；
-  - **docs/**：当 `knowledge.type=object_storage` 时，用项目 `storage` 凭据（解密后）通过 S3 接口（ListObjectsV2 / GetObject，SigV4 签名）把 `prefix` 下对象增量同步到每个窗口的 `knowledge/docs/`（按 ETag+Size 跳过未变更对象，过滤 `.git`/路径穿越/危险文件名，单文件上限 20MB）；远端列表失败保留旧副本并在状态文件记错误，切换到非 object_storage 时清理 `docs/`；
+  - **docs/ 与 code/（已改为按需拉取）**：后台 worker 不再预同步或定期更新云文档与代码仓库，只在 `manifest.json` 索引 `files/`、`images/`；模型先经 MCP `list_project_docs`/`search_project_docs` 查云文档清单，再调插件本地工具 `download_project_doc` 把单个文档下载到本地 `knowledge/docs/` 读，或调 `pull_project_code` 把项目代码仓库浅克隆到本地 `code/`（`refresh=true` 才强制更新）。
   - **code/**：当 `repo_url` 非空时，用 `git` CLI 在窗口 cwd 的 `code/` 初始化/更新独立工作副本：
     - 首次：`git clone --depth 1 [--branch <ref>] <repo_url> <dest>`（`ref` 为提交哈希时回退到 `git init` + `git fetch --depth 1 origin <ref>` + detach checkout），禁用 hooks（`-c core.hooksPath=`/临时空目录），`GIT_TERMINAL_PROMPT=0`，不经过 shell，`exec.Command` 传参数；配置 `repo_path` 时校验子目录存在并用 sparse-checkout 只保留该子树；
     - 后续：`git -C dest remote set-url origin <repo_url>` + `git fetch --depth 1 origin <ref|HEAD>` + `git reset --hard FETCH_HEAD`（或 `checkout --force`）+ 应用 `repo_path` sparse-checkout；`repo_url` 变化则清空重克隆；已有本地修改时不强制覆盖，记录冲突状态交给任务处理；

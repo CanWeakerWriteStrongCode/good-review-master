@@ -1,20 +1,23 @@
-// Package projectworkspace 把项目知识投影到 harness 群窗口工作区，供 DSH 直接读文件。
+// Package projectworkspace 把群文件/群图片投影到 harness 群窗口工作区，供 DSH 直接读文件。
 //
-// 后台 worker 与 groupfiles.Worker 类似：启动时全量扫描一次，之后定时（默认 2 分钟）增量同步；
-// 按 active 项目的 (workspace_id, project_id, group_id) 群窗口逐个同步，窗口之间互不影响。同步内容：
+// 后台 worker 启动时全量扫描一次，之后定时（默认 2 分钟）增量投影；按 active 项目的
+// (workspace_id, project_id, group_id) 群窗口逐个处理，窗口之间互不影响。
 //
-//	projects/<workspace_id>/<project_id>/<group_ref>/code/        repo_url 的 git 浅克隆/更新（可写区）
+// 敏捷按需拉取改造：云对象存储文档（knowledge/docs/）与代码仓库（code/）不再由后台 worker 预同步
+// 或定期更新，初始保持干净，由模型通过插件本地工具 download_project_doc / pull_project_code 按需拉取。
+// worker 只维护以下内容，绝不改动 docs/ 和 code/ 里的按需拉取文件：
+//
 //	projects/<workspace_id>/<project_id>/<group_ref>/output/      任务产物目录
-//	projects/<workspace_id>/<project_id>/<group_ref>/knowledge/  当前群窗口资料区（按只读约定）
+//	projects/<workspace_id>/<project_id>/<group_ref>/knowledge/  当前群窗口资料区
 //	  files/     当前群窗口已下载群文件（硬链接/复制 + manifest）
 //	  images/    当前群窗口已下载群图片（硬链接/复制 + manifest + 描述）
-//	  docs/      object_storage 对象存储文档增量同步（逐窗口各一份；云 harness 也可直接走 MCP 文档工具）
-//	  manifest.json / .sync.json
+//	  manifest.json / .sync.json（只索引 files / images）
 package projectworkspace
 
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,7 +29,6 @@ import (
 	"good-review-master/config"
 	harnessmgr "good-review-master/harness"
 	"good-review-master/logutil"
-	"good-review-master/secretbox"
 	"good-review-master/state"
 )
 
@@ -310,19 +312,9 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 
 	manifestPath := filepath.Join(knowledgeDir, ManifestFileName)
 	statePath := filepath.Join(knowledgeDir, SyncStateFileName)
-	var prevManifest Manifest
-	if !readJSON(manifestPath, &prevManifest) {
-		prevManifest = Manifest{
-			WorkspaceID: workspaceID, ProjectID: projectID, GroupID: groupID,
-			Files: []ManifestEntry{}, Images: []ManifestEntry{}, Docs: []ManifestEntry{},
-		}
-	}
-	var prevState SyncState
+	prevState := SyncState{}
 	if !readJSON(statePath, &prevState) {
-		prevState = SyncState{
-			WorkspaceID: workspaceID, ProjectID: projectID, GroupID: groupID,
-			Sources: map[string]SourceState{},
-		}
+		prevState = SyncState{Sources: map[string]SourceState{}}
 	}
 	prevSource := func(name string) SourceState {
 		if prevState.Sources == nil {
@@ -332,36 +324,9 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	}
 
 	now := w.now().Unix()
-	knowledge := project.KnowledgeConfig()
-	plainKnowledge, credDecErr := state.DecryptProjectKnowledgeSecrets(knowledge, secretbox.DeriveKey(w.credentialPassphrase()))
-
 	filesEntries, filesErr := syncProjectFiles(w.store, w.filesRoot(), root, projectID, workspaceID, groupID, groupSeg)
 	imagesEntries, imagesErr := syncProjectImages(w.store, w.filesRoot(), root, projectID, workspaceID, groupID, groupSeg)
-	codePrev := prevSource(SourceCode)
-	var (
-		docsEntries []ManifestEntry
-		docsErr     error
-		codeEntry   *ManifestEntry
-		codeState   SourceState
-	)
-	if credDecErr != nil {
-		credErr := fmt.Errorf("项目凭据解密失败：%w", credDecErr)
-		docsEntries, docsErr = priorDocs(&prevManifest), credErr
-		codeState = SourceState{OK: false, Error: credErr.Error()}
-	} else {
-		docsEntries, docsErr = syncProjectDocs(ctx, plainKnowledge, &prevManifest, root, projectID, workspaceID, groupSeg)
-		codeEntry, codeState = syncProjectCode(ctx, plainKnowledge, codePrev, &prevManifest, root, projectID, workspaceID, groupSeg)
-	}
-	// repo_url 清空时 syncProjectCode 会删除旧工作副本；窗口仍固定保留空 code/ 目录。
-	codeDir := filepath.Join(windowDir, CodeDirName)
-	if _, err := os.Stat(codeDir); os.IsNotExist(err) {
-		if mkErr := os.MkdirAll(codeDir, 0o755); mkErr != nil && codeState.OK {
-			codeState.OK = false
-			codeState.Error = fmt.Sprintf("重建群窗口 code 目录失败：%v", mkErr)
-		}
-	}
 
-	sources := map[string]SourceState{}
 	filesState := SourceState{OK: filesErr == nil, Count: len(filesEntries)}
 	if filesErr != nil {
 		filesState.Error = filesErr.Error()
@@ -369,8 +334,6 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	} else {
 		filesState.LastSyncAt = now
 	}
-	sources[SourceFiles] = filesState
-
 	imagesState := SourceState{OK: imagesErr == nil, Count: len(imagesEntries)}
 	if imagesErr != nil {
 		imagesState.Error = imagesErr.Error()
@@ -378,29 +341,6 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	} else {
 		imagesState.LastSyncAt = now
 	}
-	sources[SourceImages] = imagesState
-
-	docsState := SourceState{OK: docsErr == nil, Count: len(docsEntries)}
-	if knowledge.Type == state.KnowledgeTypeObjectStorage {
-		if knowledge.Storage != nil {
-			docsState.SourcePath = knowledge.Storage.StorageURI()
-		}
-	}
-	if docsErr != nil {
-		docsState.Error = docsErr.Error()
-		docsState.LastSyncAt = prevSource(SourceDocs).LastSyncAt
-	} else {
-		docsState.LastSyncAt = now
-	}
-	sources[SourceDocs] = docsState
-
-	if codeState.OK {
-		codeState.Error = ""
-		codeState.LastSyncAt = now
-	} else {
-		codeState.LastSyncAt = codePrev.LastSyncAt
-	}
-	sources[SourceCode] = codeState
 
 	if filesEntries == nil {
 		filesEntries = []ManifestEntry{}
@@ -408,9 +348,7 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	if imagesEntries == nil {
 		imagesEntries = []ManifestEntry{}
 	}
-	if docsEntries == nil {
-		docsEntries = []ManifestEntry{}
-	}
+	// docs / code 改为按需拉取：manifest 不再写入后台预同步条目（knowledge/docs 与 code 目录内容由插件按需拉取工具维护）。
 	manifest := Manifest{
 		WorkspaceID: workspaceID,
 		ProjectID:   projectID,
@@ -418,15 +356,18 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 		GeneratedAt: now,
 		Files:       filesEntries,
 		Images:      imagesEntries,
-		Docs:        docsEntries,
-		Code:        codeEntry,
+		Docs:        []ManifestEntry{},
+		Code:        nil,
 	}
 	stateDoc := SyncState{
 		WorkspaceID: workspaceID,
 		ProjectID:   projectID,
 		GroupID:     groupID,
 		UpdatedAt:   now,
-		Sources:     sources,
+		Sources: map[string]SourceState{
+			SourceFiles:  filesState,
+			SourceImages: imagesState,
+		},
 	}
 	if err := writeJSONAtomic(manifestPath, manifest, 0o644); err != nil {
 		return fmt.Errorf("写入 manifest.json 失败：%w", err)
@@ -434,18 +375,12 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	if err := writeJSONAtomic(statePath, stateDoc, 0o644); err != nil {
 		return fmt.Errorf("写入 .sync.json 失败：%w", err)
 	}
-	errs := make([]string, 0, 4)
+	errs := make([]string, 0, 2)
 	if filesErr != nil {
 		errs = append(errs, "files: "+filesErr.Error())
 	}
 	if imagesErr != nil {
 		errs = append(errs, "images: "+imagesErr.Error())
-	}
-	if docsErr != nil {
-		errs = append(errs, "docs: "+docsErr.Error())
-	}
-	if !codeState.OK {
-		errs = append(errs, "code: "+codeState.Error)
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("%s", strings.Join(errs, "；"))
@@ -453,16 +388,21 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	return nil
 }
 
-func (w *Worker) credentialPassphrase() string {
-	if w != nil && w.cfg != nil {
-		if cfg := w.cfg(); cfg != nil {
-			if pass := strings.TrimSpace(cfg.CredentialKey); pass != "" {
-				return pass
-			}
-			return cfg.JWTSecret
-		}
+func removeDir(dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil {
+		return nil
 	}
-	return ""
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if !entry.IsDir() {
+			_ = os.Chmod(path, 0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 func (w *Worker) root() string {

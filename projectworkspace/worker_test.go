@@ -5,15 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,7 +16,6 @@ import (
 	"good-review-master/conversation"
 	"good-review-master/internal/testutil"
 	"good-review-master/logutil"
-	"good-review-master/secretbox"
 	"good-review-master/state"
 )
 
@@ -395,432 +389,76 @@ func TestImages按群窗口投影描述与清理(t *testing.T) {
 	}
 }
 
-func TestDocs从对象存储增量同步失败保留与清理(t *testing.T) {
+// 后台 worker 不再预同步 docs / code，也不改动模型按需拉取的 knowledge/docs 与 code 文件。
+// 后台 worker 不再预同步 docs / code，也不改动模型按需拉取的 knowledge/docs 与 code 文件。
+func TestDocs与Code不后台预同步且不覆盖按需文件(t *testing.T) {
 	env := newWorkspaceEnv(t)
-	var mu sync.Mutex
-	objects := map[string][2]string{
-		"docs/a.md":      {"# A", "etag-a1"},
-		"docs/sub/b.txt": {"B", "etag-b1"},
-		"docs/.git/cfg":  {"secret", "etag-git"},
-	}
-	failList := false
-	getCount := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.URL.Path == "/docs-bucket" {
-			if failList {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`<Error><Code>SlowDown</Code><Message>please retry</Message></Error>`))
-				return
-			}
-			var sb strings.Builder
-			sb.WriteString(`<ListBucketResult><IsTruncated>false</IsTruncated>`)
-			keys := make([]string, 0, len(objects))
-			for k := range objects {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				v := objects[k]
-				sb.WriteString(fmt.Sprintf(`<Contents><Key>%s</Key><Size>%d</Size><ETag>&quot;%s&quot;</ETag></Contents>`, k, len(v[0]), v[1]))
-			}
-			sb.WriteString(`</ListBucketResult>`)
-			_, _ = w.Write([]byte(sb.String()))
-			return
-		}
-		rel := strings.TrimPrefix(r.URL.Path, "/docs-bucket/docs/")
-		v, ok := objects["docs/"+rel]
-		if !ok || strings.Contains(r.URL.Path, "/.git/") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		getCount++
-		_, _ = w.Write([]byte(v[0]))
-	}))
-	defer srv.Close()
+	groupID := "group_doc_1"
+	env.saveProjectKnowledge(t, "proj_docs", state.ProjectKnowledgeConfig{})
+	env.mapGroup(t, "proj_docs", "ws1", groupID)
 
-	// 密文 SK 落库，验证 worker 同步前能正确解密并签名。
-	rawKnowledge, err := state.EncryptProjectKnowledgeSecrets(state.ProjectKnowledgeConfig{
+	// 预置“模型按需拉取”的本地文件（即便项目配了 object_storage 与 repo_url 也不应被动到）。
+	groupSeg := env.groupSeg("ws1", groupID)
+	winDir := WindowDir(env.workspaceRoot, "ws1", "proj_docs", groupSeg)
+	pullDoc := filepath.Join(winDir, "knowledge", "docs", "keep.md")
+	if err := os.MkdirAll(filepath.Dir(pullDoc), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pullDoc, []byte("pulled by model"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pulledCode := filepath.Join(winDir, "code", "main.go")
+	if err := os.MkdirAll(filepath.Dir(pulledCode), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pulledCode, []byte("package main // pulled"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env.saveProjectKnowledge(t, "proj_docs", state.ProjectKnowledgeConfig{
 		Type: state.KnowledgeTypeObjectStorage,
 		Storage: &state.ProjectObjectStorage{
-			Provider: state.StorageProviderMinIO, Endpoint: srv.URL, Region: "us-east-1",
-			Bucket: "docs-bucket", Prefix: "docs", AccessKeyID: "test-ak", SecretAccessKey: "test-sk",
-			PathStyle: "path",
+			Provider: state.StorageProviderMinIO, Endpoint: "http://127.0.0.1:59999", Bucket: "b",
+			AccessKeyID: "ak", SecretAccessKey: "sk", PathStyle: "path",
 		},
-	}, secretbox.DeriveKey("worker-test-credential-key"))
+	})
+	// 同时给 DB 写入 repo_url（模拟历史数据），worker 同样不应尝试拉取或清理。
+	p, ok, err := env.store.GetProject("proj_docs")
+	if err != nil || !ok {
+		t.Fatalf("GetProject: ok=%v err=%v", ok, err)
+	}
+	kc := p.KnowledgeConfig()
+	kc.RepoURL = "https://github.com/nonexistent/repo.git"
+	raw, err := json.Marshal(kc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.saveProjectKnowledge(t, "proj_docs", rawKnowledge)
-	env.mapGroup(t, "proj_docs", "ws1", "g1")
-	env.mapGroup(t, "proj_docs", "ws1", "g2")
-	if synced, failed := env.syncOnce(t); synced != 2 || failed != 0 {
-		t.Fatalf("SyncOnce = (%d, %d)", synced, failed)
-	}
-	for _, groupID := range []string{"g1", "g2"} {
-		manifest := readManifest(t, env.workspaceRoot, "ws1", "proj_docs", groupID)
-		if len(manifest.Docs) != 2 {
-			t.Fatalf("%s manifest.Docs = %+v", groupID, manifest.Docs)
-		}
-		docsDir := filepath.Join(KnowledgeDir(env.workspaceRoot, "ws1", "proj_docs", groupID), DocsDirName)
-		if _, err := os.Stat(filepath.Join(docsDir, ".git")); !os.IsNotExist(err) {
-			t.Fatalf("%s .git 不应被同步：%v", groupID, err)
-		}
-		for _, entry := range manifest.Docs {
-			full := filepath.Join(WindowDir(env.workspaceRoot, "ws1", "proj_docs", groupID), filepath.FromSlash(entry.Path))
-			if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() || entry.SHA256 == "" || entry.Kind != "doc" || entry.Source != "object_storage" {
-				t.Fatalf("%s 文档投影条目不对：%+v, err=%v", groupID, entry, err)
-			}
-		}
-	}
-
-	// ETag 未变化时不重新下载。
-	mu.Lock()
-	getCount = 0
-	mu.Unlock()
-	if _, failed := env.syncOnce(t); failed != 0 {
-		t.Fatalf("未变更重复同步失败：%d", failed)
-	}
-	mu.Lock()
-	if getCount != 0 {
-		mu.Unlock()
-		t.Fatalf("ETag 未变时不应重复下载，实际下载 %d 次", getCount)
-	}
-
-	// 修改并删除源对象后各窗口增量更新。
-	objects["docs/a.md"] = [2]string{"# A2", "etag-a2"}
-	delete(objects, "docs/sub/b.txt")
-	mu.Unlock()
-	if _, failed := env.syncOnce(t); failed != 0 {
-		t.Fatalf("增量同步失败：%d", failed)
-	}
-	for _, groupID := range []string{"g1", "g2"} {
-		docsDir := filepath.Join(KnowledgeDir(env.workspaceRoot, "ws1", "proj_docs", groupID), DocsDirName)
-		if data, err := os.ReadFile(filepath.Join(docsDir, "a.md")); err != nil || string(data) != "# A2" {
-			t.Fatalf("%s 更新后内容不对：%q, %v", groupID, string(data), err)
-		}
-		if _, err := os.Stat(filepath.Join(docsDir, "sub", "b.txt")); !os.IsNotExist(err) {
-			t.Fatalf("%s 删除的源文档投影应被清理：%v", groupID, err)
-		}
-		if _, err := os.Stat(filepath.Join(docsDir, "sub")); !os.IsNotExist(err) {
-			t.Fatalf("%s 空目录应被清理：%v", groupID, err)
-		}
-	}
-
-	// 对象存储列表不可用（503）时保留上一版副本、manifest 条目和错误状态。
-	mu.Lock()
-	failList = true
-	mu.Unlock()
-	if synced, failed := env.syncOnce(t); synced != 0 || failed != 2 {
-		t.Fatalf("远端 503 扫描 = (%d, %d)，want (0, 2)", synced, failed)
-	}
-	stateDoc := readSyncState(t, env.workspaceRoot, "ws1", "proj_docs", "g1")
-	if stateDoc.Sources[SourceDocs].OK || stateDoc.Sources[SourceDocs].Error == "" {
-		t.Fatalf("docs 失败状态未记录：%+v", stateDoc.Sources[SourceDocs])
-	}
-	manifest := readManifest(t, env.workspaceRoot, "ws1", "proj_docs", "g1")
-	if len(manifest.Docs) != 1 {
-		t.Fatalf("失败时应保留旧 manifest.Docs：%+v", manifest.Docs)
-	}
-	docsDir := filepath.Join(KnowledgeDir(env.workspaceRoot, "ws1", "proj_docs", "g1"), DocsDirName)
-	if data, err := os.ReadFile(filepath.Join(docsDir, "a.md")); err != nil || string(data) != "# A2" {
-		t.Fatalf("失败时应保留旧副本：%q, %v", string(data), err)
-	}
-
-	// 知识类型切换为 rag 后各窗口清理 docs 投影。
-	env.saveProjectKnowledge(t, "proj_docs", state.ProjectKnowledgeConfig{Type: "rag", BaseURL: "http://rag.example.com"})
-	if synced, failed := env.syncOnce(t); synced != 2 || failed != 0 {
-		t.Fatalf("切换 rag 同步 = (%d, %d)", synced, failed)
-	}
-	for _, groupID := range []string{"g1", "g2"} {
-		docsDir := filepath.Join(KnowledgeDir(env.workspaceRoot, "ws1", "proj_docs", groupID), DocsDirName)
-		if _, err := os.Stat(docsDir); !os.IsNotExist(err) {
-			t.Fatalf("%s 切换 rag 后 docs 目录应被清理：%v", groupID, err)
-		}
-	}
-}
-
-func gitAvailable(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("未安装 git，跳过 git 同步测试")
-	}
-}
-
-func runGitTest(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=tester@example.com",
-		"GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=tester@example.com",
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v 失败：%v\n%s", args, err, string(out))
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func initGitRepo(t *testing.T, content string) string {
-	t.Helper()
-	dir := t.TempDir()
-	runGitTest(t, dir, "init")
-	runGitTest(t, dir, "config", "user.name", "Tester")
-	runGitTest(t, dir, "config", "user.email", "tester@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(content), 0o644); err != nil {
+	p.Knowledge = string(raw)
+	if _, err := env.store.SaveProject(p); err != nil {
 		t.Fatal(err)
 	}
-	runGitTest(t, dir, "add", "-A")
-	runGitTest(t, dir, "commit", "-m", "init")
-	return dir
-}
 
-func TestCode按群窗口独立克隆更新失败保留与清理(t *testing.T) {
-	gitAvailable(t)
-	env := newWorkspaceEnv(t)
-	repoDir := initGitRepo(t, "v1")
-	env.saveProjectKnowledge(t, "proj_code", state.ProjectKnowledgeConfig{RepoURL: repoDir})
-	env.mapGroup(t, "proj_code", "ws1", "g1")
-	env.mapGroup(t, "proj_code", "ws1", "g2")
-	if synced, failed := env.syncOnce(t); synced != 2 || failed != 0 {
-		t.Fatalf("首次 clone SyncOnce = (%d, %d)", synced, failed)
+	synced, failed := env.syncOnce(t)
+	if synced != 1 || failed != 0 {
+		t.Fatalf("syncOnce = (%d, %d), want (1, 0)", synced, failed)
 	}
-	codeDir1 := filepath.Join(WindowDir(env.workspaceRoot, "ws1", "proj_code", "g1"), CodeDirName)
-	codeDir2 := filepath.Join(WindowDir(env.workspaceRoot, "ws1", "proj_code", "g2"), CodeDirName)
-	for _, codeDir := range []string{codeDir1, codeDir2} {
-		if data, err := os.ReadFile(filepath.Join(codeDir, "README.md")); err != nil || string(data) != "v1" {
-			t.Fatalf("clone 内容不对：%q, %v", string(data), err)
-		}
+	if data, err := os.ReadFile(pullDoc); err != nil || string(data) != "pulled by model" {
+		t.Fatalf("按需拉取的 docs 文件被动了：%q err=%v", data, err)
 	}
-	manifest := readManifest(t, env.workspaceRoot, "ws1", "proj_code", "g1")
-	if manifest.Code == nil || manifest.Code.Path != "code" || manifest.Code.Commit == "" || manifest.Code.RepoURL != repoDir {
-		t.Fatalf("manifest code 不对：%+v", manifest.Code)
+	if data, err := os.ReadFile(pulledCode); err != nil || string(data) != "package main // pulled" {
+		t.Fatalf("按需拉取的 code 文件被动了：%q err=%v", data, err)
 	}
-	oldCommit := manifest.Code.Commit
-	stateDoc := readSyncState(t, env.workspaceRoot, "ws1", "proj_code", "g1")
-	if !stateDoc.Sources[SourceCode].OK || stateDoc.Sources[SourceCode].Commit != oldCommit {
-		t.Fatalf("sync state code 不对：%+v", stateDoc.Sources[SourceCode])
+	manifest := readManifest(t, env.workspaceRoot, "ws1", "proj_docs", groupSeg)
+	if len(manifest.Docs) != 0 || manifest.Code != nil {
+		t.Fatalf("manifest 不应再包含后台预同步的 docs/code：%+v", manifest)
 	}
-
-	// 源仓库新增提交后每个窗口各自更新；g1 的本地脏修改被强制覆盖并记录冲突状态。
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("v2"), 0o644); err != nil {
-		t.Fatal(err)
+	st := readSyncState(t, env.workspaceRoot, "ws1", "proj_docs", groupSeg)
+	if _, ok := st.Sources[SourceDocs]; ok {
+		t.Fatal(".sync.json 不应再包含 docs 预同步源")
 	}
-	if err := os.WriteFile(filepath.Join(repoDir, "new.txt"), []byte("new"), 0o644); err != nil {
-		t.Fatal(err)
+	if _, ok := st.Sources[SourceCode]; ok {
+		t.Fatal(".sync.json 不应再包含 code 预同步源")
 	}
-	runGitTest(t, repoDir, "add", "-A")
-	runGitTest(t, repoDir, "commit", "-m", "v2")
-	if err := os.WriteFile(filepath.Join(codeDir1, "README.md"), []byte("local dirty"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := env.worker.SyncProject(context.Background(), "proj_code"); err != nil {
-		t.Fatalf("更新同步失败：%v", err)
-	}
-	for _, codeDir := range []string{codeDir1, codeDir2} {
-		if data, err := os.ReadFile(filepath.Join(codeDir, "README.md")); err != nil || string(data) != "v2" {
-			t.Fatalf("更新后内容不对：%q, %v", string(data), err)
-		}
-		if data, err := os.ReadFile(filepath.Join(codeDir, "new.txt")); err != nil || string(data) != "new" {
-			t.Fatalf("新文件未同步：%q, %v", string(data), err)
-		}
-	}
-	stateDoc = readSyncState(t, env.workspaceRoot, "ws1", "proj_code", "g1")
-	if !stateDoc.Sources[SourceCode].ConflictOverwritten {
-		t.Fatalf("应记录本地修改被覆盖：%+v", stateDoc.Sources[SourceCode])
-	}
-	goodCommit := stateDoc.Sources[SourceCode].Commit
-	if goodCommit == "" || goodCommit == oldCommit {
-		t.Fatalf("commit 未更新：before=%q after=%q", oldCommit, goodCommit)
-	}
-
-	// 远端不可用（fetch 失败）时各窗口保留上一版工作副本并记错误。
-	hiddenRepo := repoDir + "-hidden"
-	if err := os.Rename(repoDir, hiddenRepo); err != nil {
-		t.Fatal(err)
-	}
-	if synced, failed := env.syncOnce(t); synced != 0 || failed != 2 {
-		t.Fatalf("远端失败扫描 = (%d, %d)，want (0, 2)", synced, failed)
-	}
-	for _, codeDir := range []string{codeDir1, codeDir2} {
-		if data, err := os.ReadFile(filepath.Join(codeDir, "README.md")); err != nil || string(data) != "v2" {
-			t.Fatalf("失败后旧副本应保留：%q, %v", string(data), err)
-		}
-	}
-	stateDoc = readSyncState(t, env.workspaceRoot, "ws1", "proj_code", "g1")
-	if stateDoc.Sources[SourceCode].OK || stateDoc.Sources[SourceCode].Error == "" {
-		t.Fatalf("code 失败状态未记录：%+v", stateDoc.Sources[SourceCode])
-	}
-	manifest = readManifest(t, env.workspaceRoot, "ws1", "proj_code", "g1")
-	if manifest.Code == nil || manifest.Code.Commit != goodCommit {
-		t.Fatalf("失败后 manifest 应保留旧 commit：%+v", manifest.Code)
-	}
-
-	// repo_url 改成不存在的仓库：重新 clone 失败也要保留旧副本。
-	env.saveProjectKnowledge(t, "proj_code", state.ProjectKnowledgeConfig{RepoURL: filepath.Join(t.TempDir(), "missing-repo")})
-	if _, failed := env.syncOnce(t); failed != 2 {
-		t.Fatalf("新地址 clone 失败应计入 failed")
-	}
-	if data, err := os.ReadFile(filepath.Join(codeDir1, "README.md")); err != nil || string(data) != "v2" {
-		t.Fatalf("clone 失败后旧副本应保留：%q, %v", string(data), err)
-	}
-
-	// 清空 repo_url 后删除受管的代码工作副本，窗口保留空 code/ 目录。
-	env.saveProjectKnowledge(t, "proj_code", state.ProjectKnowledgeConfig{})
-	if synced, failed := env.syncOnce(t); synced != 2 || failed != 0 {
-		t.Fatalf("清空 repo_url 同步 = (%d, %d)", synced, failed)
-	}
-	for _, codeDir := range []string{codeDir1, codeDir2} {
-		if isGitRepo(codeDir) {
-			t.Fatalf("清空 repo_url 后不应保留旧 git 副本：%s", codeDir)
-		}
-		if _, err := os.Stat(filepath.Join(codeDir, "README.md")); !os.IsNotExist(err) {
-			t.Fatalf("清空 repo_url 后旧文件应被清理：%v", err)
-		}
-		if info, err := os.Stat(codeDir); err != nil || !info.IsDir() {
-			t.Fatalf("窗口应保留空 code/ 目录：%v", err)
-		}
-	}
-	manifest = readManifest(t, env.workspaceRoot, "ws1", "proj_code", "g1")
-	if manifest.Code != nil {
-		t.Fatalf("清空后 manifest.Code 应为空：%+v", manifest.Code)
-	}
-}
-
-func TestCode按RepoRef与RepoPath同步(t *testing.T) {
-	gitAvailable(t)
-	env := newWorkspaceEnv(t)
-	repoDir := t.TempDir()
-	runGitTest(t, repoDir, "init")
-	runGitTest(t, repoDir, "config", "user.name", "Tester")
-	runGitTest(t, repoDir, "config", "user.email", "tester@example.com")
-	writeRepoFile := func(rel, content string) {
-		t.Helper()
-		full := filepath.Join(repoDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	removeRepoFile := func(rel string) {
-		t.Helper()
-		if err := os.Remove(filepath.Join(repoDir, filepath.FromSlash(rel))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeRepoFile("README.md", "v1-root")
-	writeRepoFile("docs/guide.md", "v1-docs")
-	writeRepoFile("docs/api/ref.md", "v1-api")
-	writeRepoFile("src/main.go", "v1-src")
-	runGitTest(t, repoDir, "add", "-A")
-	runGitTest(t, repoDir, "commit", "-m", "v1")
-	commit1 := runGitTest(t, repoDir, "rev-parse", "HEAD")
-	runGitTest(t, repoDir, "tag", "-a", "v1", "-m", "release v1")
-
-	runGitTest(t, repoDir, "checkout", "-b", "feature/v2")
-	writeRepoFile("docs/guide.md", "v2-docs")
-	removeRepoFile("docs/api/ref.md")
-	writeRepoFile("src/main.go", "v2-src")
-	writeRepoFile("src/new.go", "v2-new")
-	runGitTest(t, repoDir, "add", "-A")
-	runGitTest(t, repoDir, "commit", "-m", "v2")
-	commit2 := runGitTest(t, repoDir, "rev-parse", "HEAD")
-
-	// 用提交哈希首次克隆并只同步 docs/ 子目录。
-	env.saveProjectKnowledge(t, "proj_ref", state.ProjectKnowledgeConfig{
-		RepoURL: repoDir, RepoRef: commit1, RepoPath: "docs",
-	})
-	env.mapGroup(t, "proj_ref", "ws1", "g1")
-	if synced, failed := env.syncOnce(t); synced != 1 || failed != 0 {
-		t.Fatalf("提交哈希 + 子目录首次同步 = (%d, %d)", synced, failed)
-	}
-	codeDir := filepath.Join(WindowDir(env.workspaceRoot, "ws1", "proj_ref", "g1"), CodeDirName)
-	assertFile := func(rel, want string) {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(codeDir, filepath.FromSlash(rel)))
-		if err != nil || string(data) != want {
-			t.Fatalf("%s 内容 = %q, %v；want %q", rel, string(data), err, want)
-		}
-	}
-	assertAbsent := func(rel string) {
-		t.Helper()
-		if _, err := os.Stat(filepath.Join(codeDir, filepath.FromSlash(rel))); !os.IsNotExist(err) {
-			t.Fatalf("%s 不应存在：%v", rel, err)
-		}
-	}
-	assertFile("docs/guide.md", "v1-docs")
-	assertFile("docs/api/ref.md", "v1-api")
-	assertAbsent("src")
-	assertAbsent("README.md")
-	manifest := readManifest(t, env.workspaceRoot, "ws1", "proj_ref", "g1")
-	if manifest.Code == nil || manifest.Code.Path != "code" || manifest.Code.Commit != commit1 ||
-		manifest.Code.RepoRef != commit1 || manifest.Code.RepoPath != "docs" {
-		t.Fatalf("manifest code 不对：%+v", manifest.Code)
-	}
-	stateDoc := readSyncState(t, env.workspaceRoot, "ws1", "proj_ref", "g1")
-	if !stateDoc.Sources[SourceCode].OK || stateDoc.Sources[SourceCode].RepoRef != commit1 ||
-		stateDoc.Sources[SourceCode].RepoPath != "docs" {
-		t.Fatalf("sync state code 不对：%+v", stateDoc.Sources[SourceCode])
-	}
-
-	// 切换分支并切换子目录：旧子目录被清理，只保留新子目录。
-	env.saveProjectKnowledge(t, "proj_ref", state.ProjectKnowledgeConfig{
-		RepoURL: repoDir, RepoRef: "feature/v2", RepoPath: "src",
-	})
-	if err := env.worker.SyncProject(context.Background(), "proj_ref"); err != nil {
-		t.Fatalf("切换分支/子目录同步失败：%v", err)
-	}
-	assertFile("src/main.go", "v2-src")
-	assertFile("src/new.go", "v2-new")
-	assertAbsent("docs")
-	assertAbsent("README.md")
-	manifest = readManifest(t, env.workspaceRoot, "ws1", "proj_ref", "g1")
-	if manifest.Code == nil || manifest.Code.Commit != commit2 ||
-		manifest.Code.RepoRef != "feature/v2" || manifest.Code.RepoPath != "src" {
-		t.Fatalf("切换后 manifest code 不对：%+v", manifest.Code)
-	}
-
-	// 切回标签并清空 repo_path：恢复完整工作副本。
-	env.saveProjectKnowledge(t, "proj_ref", state.ProjectKnowledgeConfig{
-		RepoURL: repoDir, RepoRef: "v1", RepoPath: "",
-	})
-	if err := env.worker.SyncProject(context.Background(), "proj_ref"); err != nil {
-		t.Fatalf("切换标签/清空子目录同步失败：%v", err)
-	}
-	assertFile("README.md", "v1-root")
-	assertFile("docs/guide.md", "v1-docs")
-	assertFile("src/main.go", "v1-src")
-	assertAbsent("src/new.go")
-	manifest = readManifest(t, env.workspaceRoot, "ws1", "proj_ref", "g1")
-	if manifest.Code == nil || manifest.Code.Commit != commit1 ||
-		manifest.Code.RepoRef != "v1" || manifest.Code.RepoPath != "" {
-		t.Fatalf("标签同步后 manifest code 不对：%+v", manifest.Code)
-	}
-
-	// repo_path 不存在或不是目录：本次同步失败且保留上一版副本。
-	env.saveProjectKnowledge(t, "proj_ref", state.ProjectKnowledgeConfig{
-		RepoURL: repoDir, RepoRef: "v1", RepoPath: "missing/dir",
-	})
-	if err := env.worker.SyncProject(context.Background(), "proj_ref"); err == nil {
-		t.Fatalf("不存在的 repo_path 应同步失败")
-	}
-	assertFile("README.md", "v1-root")
-	assertFile("docs/guide.md", "v1-docs")
-	stateDoc = readSyncState(t, env.workspaceRoot, "ws1", "proj_ref", "g1")
-	if stateDoc.Sources[SourceCode].OK || stateDoc.Sources[SourceCode].Error == "" {
-		t.Fatalf("repo_path 失败状态未记录：%+v", stateDoc.Sources[SourceCode])
-	}
-	env.saveProjectKnowledge(t, "proj_ref", state.ProjectKnowledgeConfig{
-		RepoURL: repoDir, RepoRef: "v1", RepoPath: "README.md",
-	})
-	if err := env.worker.SyncProject(context.Background(), "proj_ref"); err == nil {
-		t.Fatalf("指向文件的 repo_path 应同步失败")
-	}
-	assertFile("README.md", "v1-root")
 }
 
 func TestLegacy2D布局目录清理(t *testing.T) {

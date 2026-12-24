@@ -49,17 +49,17 @@ var (
 func (s *Server) registerDocTools(server *mcp.Server) {
 	server.AddTool(&mcp.Tool{
 		Name:        "list_project_docs",
-		Description: "列出当前 scope 所属项目的云对象存储文档（OSS / MinIO，通过对象存储接口读取，不依赖本地目录），返回相对路径 path、文件名、大小。只需传 scope，不要传 workspace_id / group_id / project_id。",
+		Description: "列出当前 scope 所属项目的云对象存储文档清单（只返回相对路径 path、文件名、大小，不下载正文）。想看具体文件时，把返回的 path 传给本地工具 download_project_doc 下载到当前工作目录后再用本地文件工具读。只需传 scope。",
 		InputSchema: listProjectDocsSchema,
 	}, s.handleListProjectDocs)
 	server.AddTool(&mcp.Tool{
 		Name:        "search_project_docs",
-		Description: "在当前 scope 所属项目的云对象存储文档中按关键词检索（文件名/路径 + 文本正文），正文命中返回 snippet。只需传 scope 与 query。",
+		Description: "在当前 scope 所属项目的云对象存储文档中按关键词检索清单（文件名/路径 + 文本片段 snippet，不落盘）。要看完整文件用本地工具 download_project_doc（传返回的 path）下载到本地阅读。只需传 scope 与 query。",
 		InputSchema: searchProjectDocsSchema,
 	}, s.handleSearchProjectDocs)
 	server.AddTool(&mcp.Tool{
 		Name:        "read_project_doc",
-		Description: "读取当前 scope 所属项目的云对象存储文档正文（文本类格式，按 max_chars 截断）。path 传 list_project_docs / search_project_docs 返回的 path；只需传 scope 与 path。",
+		Description: "快速预览云文档文本正文（不落盘、按 max_chars 截断，不支持二进制）。需要完整文档、二进制文件或留在本地工作目录的文件副本时，改用本地工具 download_project_doc（传 path）下载后用本地文件工具读取。",
 		InputSchema: readProjectDocSchema,
 	}, s.handleReadProjectDoc)
 }

@@ -14,6 +14,7 @@ import (
 	"good-review-master/apppath"
 	"good-review-master/config"
 	"good-review-master/config/store"
+	"good-review-master/knowledge"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
 	"good-review-master/workspace"
@@ -36,6 +37,9 @@ type Server struct {
 	startedAt    time.Time   // 供 /api/diagnostics 报运行时长
 	// localeReload 盯着 locales/ 目录，一变就重读。生命周期由 RunLocaleWatch 接住。
 	localeReload *store.Observer
+	// pullKnowledgeSvc 供 harness 按需拉取云文档/仓库凭据的内部接口复用。
+	pullKnowledgeOnce sync.Once
+	pullKnowledgeSvc  *knowledge.Service
 }
 
 // New 创建 Web 服务器实例。

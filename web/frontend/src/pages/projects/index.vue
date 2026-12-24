@@ -59,11 +59,11 @@
                 <text class="faint small">{{ storageProviderShortLabel(p.knowledge.storage.provider) }}</text>
                 <text class="mono small">{{ storageBucketLabel(p.knowledge.storage) }}</text>
               </template>
-              <template v-else-if="p.knowledge && p.knowledge.type === 'local_docs'">
+              <template v-if="p.knowledge && p.knowledge.type === 'local_docs'">
                 <text class="badge badge-gray">{{ t('projects.knowledge.legacyLocal') }}</text>
                 <text class="faint small">{{ t('projects.knowledge.legacyLocalHint') }}</text>
               </template>
-              <template v-else-if="p.knowledge && p.knowledge.type === 'rag'">
+              <template v-if="p.knowledge && (p.knowledge.type === 'rag' || p.knowledge.base_url)">
                 <text class="badge badge-purple">{{ t('projects.knowledge.rag') }}</text>
                 <text class="mono small">{{ p.knowledge.base_url }}</text>
                 <text class="faint small" v-if="p.knowledge.credential_ref">
@@ -182,19 +182,35 @@
           <view class="field">
             <text class="field-label">{{ t('projects.modal.knowledgeLabel') }}</text>
             <view class="seg">
-              <view class="seg-item" :class="{ active: knowType === '' }" @click="knowType = ''">
-                <text>{{ t('projects.modal.knowNone') }}</text>
-              </view>
-              <view class="seg-item" :class="{ active: knowType === 'object_storage' }" @click="knowType = 'object_storage'">
+              <view class="seg-item" :class="{ active: knowTab === 'object_storage' }" @click="knowTab = 'object_storage'">
                 <text>{{ t('projects.modal.knowObjectStorage') }}</text>
+                <text v-if="knowUseStorage" class="know-dot"></text>
               </view>
-              <view class="seg-item" :class="{ active: knowType === 'rag' }" @click="knowType = 'rag'">
+              <view class="seg-item" :class="{ active: knowTab === 'repo' }" @click="knowTab = 'repo'">
+                <text>{{ t('projects.modal.knowRepo') }}</text>
+                <text v-if="knowUseRepo" class="know-dot"></text>
+              </view>
+              <view class="seg-item" :class="{ active: knowTab === 'rag' }" @click="knowTab = 'rag'">
                 <text>{{ t('projects.modal.knowRag') }}</text>
+                <text v-if="knowUseRag" class="know-dot"></text>
               </view>
             </view>
+            <text class="field-help">{{ t('projects.modal.knowTabHint') }}</text>
           </view>
 
-          <template v-if="knowType === 'object_storage'">
+
+                    <view v-show="knowTab === 'object_storage'">
+            <view class="know-enable-row">
+              <view class="seg">
+                <view class="seg-item" :class="{ active: knowUseStorage }" @click="knowUseStorage = true">
+                  <text>{{ t('projects.modal.knowSourceEnable') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: !knowUseStorage }" @click="knowUseStorage = false">
+                  <text>{{ t('projects.modal.knowSourceDisable') }}</text>
+                </view>
+              </view>
+            </view>
+            <template v-if="knowUseStorage">
             <view class="field">
               <text class="field-label">{{ t('projects.modal.storageProviderLabel') }}</text>
               <view class="seg">
@@ -270,9 +286,96 @@
                 >{{ storageTestMsg }}</text>
               </view>
             </view>
-          </template>
+            </template>
+          </view>
 
-          <template v-if="knowType === 'rag'">
+          <view v-show="knowTab === 'repo'">
+            <view class="know-enable-row">
+              <view class="seg">
+                <view class="seg-item" :class="{ active: knowUseRepo }" @click="knowUseRepo = true">
+                  <text>{{ t('projects.modal.knowSourceEnable') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: !knowUseRepo }" @click="knowUseRepo = false">
+                  <text>{{ t('projects.modal.knowSourceDisable') }}</text>
+                </view>
+              </view>
+            </view>
+            <template v-if="knowUseRepo">
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.repoLabel') }}<text class="req">*</text></text>
+              <input class="input mono" v-model="pfKnowRepo" :placeholder="t('projects.modal.repoPlaceholder')" />
+              <text class="field-help">{{ t('projects.modal.repoHelp') }}</text>
+            </view>
+
+            <view class="form-row">
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.repoRefLabel') }}</text>
+                <input class="input mono" v-model="pfKnowRepoRef" :placeholder="t('projects.modal.repoRefPlaceholder')" />
+                <text class="field-help">{{ t('projects.modal.repoRefHelp') }}</text>
+              </view>
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.repoPathLabel') }}</text>
+                <input class="input mono" v-model="pfKnowRepoPath" :placeholder="t('projects.modal.repoPathPlaceholder')" />
+                <text class="field-help">{{ t('projects.modal.repoPathHelp') }}</text>
+              </view>
+            </view>
+
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.repoAuthLabel') }}</text>
+              <view class="seg">
+                <view class="seg-item" :class="{ active: pfRepoAuth === '' }" @click="pfRepoAuth = ''">
+                  <text>{{ t('projects.modal.repoAuthNone') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: pfRepoAuth === 'token' }" @click="pfRepoAuth = 'token'">
+                  <text>{{ t('projects.modal.repoAuthToken') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: pfRepoAuth === 'ssh_key' }" @click="pfRepoAuth = 'ssh_key'">
+                  <text>{{ t('projects.modal.repoAuthSsh') }}</text>
+                </view>
+              </view>
+              <text class="field-help">{{ t('projects.modal.repoAuthHelp') }}</text>
+            </view>
+
+            <template v-if="pfRepoAuth === 'token'">
+              <view class="form-row">
+                <view class="field">
+                  <text class="field-label">{{ t('projects.modal.repoTokenUserLabel') }}</text>
+                  <input class="input mono" v-model="pfRepoUser" :placeholder="t('projects.modal.repoTokenUserPlaceholder')" />
+                </view>
+                <view class="field">
+                  <text class="field-label">
+                    {{ t('projects.modal.repoTokenLabel') }}<text class="req" v-if="!hasSavedRepoToken">*</text>
+                  </text>
+                  <input class="input mono" type="password" v-model="pfRepoTok" :placeholder="tokenPlaceholder" />
+                </view>
+              </view>
+              <text class="field-help repo-auth-help">{{ t('projects.modal.repoTokenHelp') }}</text>
+            </template>
+
+            <template v-if="pfRepoAuth === 'ssh_key'">
+              <view class="field">
+                <text class="field-label">
+                  {{ t('projects.modal.repoKeyLabel') }}<text class="req" v-if="!hasSavedRepoKey">*</text>
+                </text>
+                <textarea class="textarea mono" v-model="pfRepoKey" :placeholder="keyPlaceholder" />
+                <text class="field-help">{{ t('projects.modal.repoKeyHelp') }}</text>
+              </view>
+            </template>
+            </template>
+          </view>
+
+          <view v-show="knowTab === 'rag'">
+            <view class="know-enable-row">
+              <view class="seg">
+                <view class="seg-item" :class="{ active: knowUseRag }" @click="knowUseRag = true">
+                  <text>{{ t('projects.modal.knowSourceEnable') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: !knowUseRag }" @click="knowUseRag = false">
+                  <text>{{ t('projects.modal.knowSourceDisable') }}</text>
+                </view>
+              </view>
+            </view>
+            <template v-if="knowUseRag">
             <view class="field">
               <text class="field-label">{{ t('projects.modal.ragBaseLabel') }}<text class="req">*</text></text>
               <input class="input mono" v-model="pfKnowBase" :placeholder="t('projects.modal.ragBasePlaceholder')" />
@@ -282,68 +385,8 @@
               <input class="input mono" v-model="pfKnowCred" :placeholder="t('projects.modal.ragCredPlaceholder')" />
               <text class="field-help">{{ t('projects.modal.ragCredHelp') }}</text>
             </view>
-          </template>
-
-          <view class="field">
-            <text class="field-label">{{ t('projects.modal.repoLabel') }}</text>
-            <input class="input mono" v-model="pfKnowRepo" :placeholder="t('projects.modal.repoPlaceholder')" />
-            <text class="field-help">{{ t('projects.modal.repoHelp') }}</text>
+            </template>
           </view>
-
-          <view class="form-row">
-            <view class="field">
-              <text class="field-label">{{ t('projects.modal.repoRefLabel') }}</text>
-              <input class="input mono" v-model="pfKnowRepoRef" :placeholder="t('projects.modal.repoRefPlaceholder')" />
-              <text class="field-help">{{ t('projects.modal.repoRefHelp') }}</text>
-            </view>
-            <view class="field">
-              <text class="field-label">{{ t('projects.modal.repoPathLabel') }}</text>
-              <input class="input mono" v-model="pfKnowRepoPath" :placeholder="t('projects.modal.repoPathPlaceholder')" />
-              <text class="field-help">{{ t('projects.modal.repoPathHelp') }}</text>
-            </view>
-          </view>
-
-          <view class="field">
-            <text class="field-label">{{ t('projects.modal.repoAuthLabel') }}</text>
-            <view class="seg">
-              <view class="seg-item" :class="{ active: pfRepoAuth === '' }" @click="pfRepoAuth = ''">
-                <text>{{ t('projects.modal.repoAuthNone') }}</text>
-              </view>
-              <view class="seg-item" :class="{ active: pfRepoAuth === 'token' }" @click="pfRepoAuth = 'token'">
-                <text>{{ t('projects.modal.repoAuthToken') }}</text>
-              </view>
-              <view class="seg-item" :class="{ active: pfRepoAuth === 'ssh_key' }" @click="pfRepoAuth = 'ssh_key'">
-                <text>{{ t('projects.modal.repoAuthSsh') }}</text>
-              </view>
-            </view>
-            <text class="field-help">{{ t('projects.modal.repoAuthHelp') }}</text>
-          </view>
-
-          <template v-if="pfRepoAuth === 'token'">
-            <view class="form-row">
-              <view class="field">
-                <text class="field-label">{{ t('projects.modal.repoTokenUserLabel') }}</text>
-                <input class="input mono" v-model="pfRepoUser" :placeholder="t('projects.modal.repoTokenUserPlaceholder')" />
-              </view>
-              <view class="field">
-                <text class="field-label">
-                  {{ t('projects.modal.repoTokenLabel') }}<text class="req" v-if="!hasSavedRepoToken">*</text>
-                </text>
-                <input class="input mono" type="password" v-model="pfRepoTok" :placeholder="tokenPlaceholder" />
-              </view>
-            </view>
-            <text class="field-help repo-auth-help">{{ t('projects.modal.repoTokenHelp') }}</text>
-          </template>
-
-          <template v-if="pfRepoAuth === 'ssh_key'">
-            <view class="field">
-              <text class="field-label">
-                {{ t('projects.modal.repoKeyLabel') }}<text class="req" v-if="!hasSavedRepoKey">*</text>
-              </text>
-              <textarea class="textarea mono" v-model="pfRepoKey" :placeholder="keyPlaceholder" />
-              <text class="field-help">{{ t('projects.modal.repoKeyHelp') }}</text>
-            </view>
-          </template>
 
           <view class="field" style="margin-top: 14px">
             <text class="field-label">{{ t('projects.modal.publishLabel') }}</text>
@@ -422,7 +465,10 @@ const editingPid = ref('')
 const pfId = ref('')
 const pfName = ref('')
 const pfDesc = ref('')
-const knowType = ref<'' | 'object_storage' | 'rag'>('')
+const knowTab = ref<'object_storage' | 'repo' | 'rag'>('object_storage')
+const knowUseStorage = ref(false)
+const knowUseRepo = ref(false)
+const knowUseRag = ref(false)
 const pfStProvider = ref<'aliyun_oss' | 'minio' | 's3'>('aliyun_oss')
 const pfStEndpoint = ref('https://s3.oss-cn-hangzhou.aliyuncs.com')
 const pfStRegion = ref('cn-hangzhou')
@@ -562,7 +608,7 @@ onMounted(async () => {
 
 function hasKnowledge(p: ProjectView): boolean {
   const k = p.knowledge || {}
-  return k.type === 'object_storage' || k.type === 'rag' || !!k.repo_url
+  return k.type === 'object_storage' || k.type === 'rag' || !!k.repo_url || !!k.base_url
 }
 
 function shortId(id: string): string {
@@ -650,7 +696,16 @@ function openProjectModal(projectId: string) {
   pfName.value = p ? p.name : ''
   pfDesc.value = p ? p.description : ''
   const k = (p && p.knowledge) || {}
-  knowType.value = k.type === 'object_storage' || k.type === 'local_docs' ? 'object_storage' : k.type === 'rag' ? 'rag' : ''
+  knowUseStorage.value = k.type === 'object_storage' || k.type === 'local_docs' || !!k.storage
+  knowUseRepo.value = !!k.repo_url
+  knowUseRag.value = k.type === 'rag' || !!k.base_url
+  knowTab.value = knowUseStorage.value
+    ? 'object_storage'
+    : knowUseRepo.value
+      ? 'repo'
+      : knowUseRag.value
+        ? 'rag'
+        : 'object_storage'
   const st = k.storage || {}
   pfStProvider.value = st.provider === 'minio' || st.provider === 's3' ? st.provider : 'aliyun_oss'
   pfStEndpoint.value = st.endpoint || defaultStorageEndpoint(pfStProvider.value)
@@ -667,8 +722,8 @@ function openProjectModal(projectId: string) {
   storageTesting.value = false
   storageTestOK.value = false
   storageTestMsg.value = ''
-  pfKnowBase.value = k.type === 'rag' ? k.base_url || '' : ''
-  pfKnowCred.value = k.type === 'rag' ? k.credential_ref || '' : ''
+  pfKnowBase.value = k.base_url || ''
+  pfKnowCred.value = k.credential_ref || ''
   pfKnowRepo.value = k.repo_url || ''
   pfKnowRepoRef.value = k.repo_ref || ''
   pfKnowRepoPath.value = k.repo_path || ''
@@ -783,24 +838,26 @@ async function saveProject() {
     publish: {},
   }
 
-  if (knowType.value === 'object_storage') {
+  if (knowUseStorage.value) {
     const storage = buildStoragePayload()
     if (!storage) return
-    req.knowledge = { type: 'object_storage', storage }
-  } else if (knowType.value === 'rag') {
+    req.knowledge = { ...(req.knowledge || {}), type: 'object_storage', storage }
+  }
+  if (knowUseRag.value) {
     const base = pfKnowBase.value.trim()
     if (!/^https?:\/\//.test(base)) {
       notify(t('projects.modal.errBaseRequired'))
       return
     }
-    req.knowledge = { type: 'rag', base_url: base }
+    req.knowledge = { ...(req.knowledge || {}), base_url: base }
+    if (!knowUseStorage.value) req.knowledge.type = 'rag'
     const cred = pfKnowCred.value.trim()
     if (cred) req.knowledge.credential_ref = cred
   }
-  const repoUrl = pfKnowRepo.value.trim()
-  const repoRef = pfKnowRepoRef.value.trim()
-  const repoPath = pfKnowRepoPath.value.trim()
-  if (pfRepoAuth.value !== '' && !repoUrl) {
+  const repoUrl = knowUseRepo.value ? pfKnowRepo.value.trim() : ''
+  const repoRef = knowUseRepo.value ? pfKnowRepoRef.value.trim() : ''
+  const repoPath = knowUseRepo.value ? pfKnowRepoPath.value.trim() : ''
+  if (knowUseRepo.value && !repoUrl) {
     notify(t('projects.modal.errRepoUrlRequired'))
     return
   }
@@ -1341,5 +1398,18 @@ async function saveProject() {
   .form-row {
     grid-template-columns: 1fr;
   }
+}
+.know-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #16a34a;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.know-enable-row {
+  margin-bottom: 14px;
+  max-width: 280px;
 }
 </style>

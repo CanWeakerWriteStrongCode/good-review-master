@@ -376,14 +376,47 @@ func (s *Server) normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfi
 			return "", fmt.Errorf("knowledge 必须是 JSON 对象")
 		}
 	}
-	cfg.Type = strings.TrimSpace(cfg.Type)
+	rawType := strings.TrimSpace(cfg.Type)
+	switch rawType {
+	case "", state.KnowledgeTypeObjectStorage, "rag":
+	default:
+		return "", fmt.Errorf("不支持的 knowledge.type：%s（可选 object_storage / rag）", rawType)
+	}
 	cfg.Path = strings.TrimSpace(cfg.Path)
 	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
 	cfg.CredentialRef = strings.TrimSpace(cfg.CredentialRef)
 	cfg.RepoURL = strings.TrimSpace(cfg.RepoURL)
 	cfg.RepoRef = strings.TrimSpace(cfg.RepoRef)
 	cfg.RepoPath = strings.TrimSpace(cfg.RepoPath)
-	cfg.RepoCredential = normalizeRepoCredential(cfg.RepoCredential, prev.RepoCredential)
+	if cfg.Path != "" {
+		return "", errors.New("本地目录 path（local_docs）已弃用，文档请改用云对象存储 object_storage")
+	}
+
+	// 多来源可同时配置：云对象存储（storage）、代码仓库（repo_url/repo_*）、RAG（base_url/credential_ref）
+	// 彼此独立保存在同一 knowledge JSON 中。type 仅作为云文档读取兼容标记：
+	// 配了云存储就是 object_storage，只有 RAG 时才是 rag。
+	hasStorage := cfg.Storage != nil || rawType == state.KnowledgeTypeObjectStorage
+	if hasStorage {
+		st, stErr := normalizeObjectStorage(cfg.Storage, prev.Storage, s.credentialKey())
+		if stErr != nil {
+			return "", stErr
+		}
+		cfg.Storage = st
+	} else {
+		cfg.Storage = nil
+	}
+
+	if cfg.BaseURL != "" {
+		if !strings.HasPrefix(cfg.BaseURL, "http://") && !strings.HasPrefix(cfg.BaseURL, "https://") {
+			return "", errors.New("rag.base_url 必须以 http:// 或 https:// 开头")
+		}
+	} else {
+		if rawType == "rag" {
+			return "", errors.New("rag 需要配置 base_url")
+		}
+		cfg.CredentialRef = ""
+	}
+
 	if err := state.ValidateRepoURL(cfg.RepoURL); err != nil {
 		return "", err
 	}
@@ -393,6 +426,12 @@ func (s *Server) normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfi
 	if err := state.ValidateRepoPath(cfg.RepoPath); err != nil {
 		return "", err
 	}
+	cfg.RepoCredential = normalizeRepoCredential(cfg.RepoCredential, prev.RepoCredential)
+	if cfg.RepoURL == "" {
+		cfg.RepoRef = ""
+		cfg.RepoPath = ""
+	}
+
 	key := s.credentialKey()
 	// 仓库凭据统一解密到明文后再校验（兼容旧明文与本次新填明文 + 旧密文混合的情况）。
 	plainForRepo, err := state.DecryptProjectKnowledgeSecrets(cfg, key)
@@ -403,36 +442,13 @@ func (s *Server) normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfi
 		return "", err
 	}
 
-	switch cfg.Type {
-	case "":
-		// repo_url 独立于 type：只配置代码仓库时 type 可以为空。
-		if cfg.Path != "" || cfg.BaseURL != "" || cfg.CredentialRef != "" || cfg.Storage != nil {
-			return "", errors.New("knowledge.type 为空时不能配置 path / base_url / credential_ref / storage")
-		}
-		cfg.Storage = nil
-	case state.KnowledgeTypeObjectStorage:
-		if cfg.Path != "" || cfg.BaseURL != "" || cfg.CredentialRef != "" {
-			return "", errors.New("object_storage 不需要 path（本地目录已弃用）/ base_url / credential_ref")
-		}
-		st, stErr := normalizeObjectStorage(cfg.Storage, prev.Storage, key)
-		if stErr != nil {
-			return "", stErr
-		}
-		cfg.Storage = st
-		cfg.Path = ""
-	case "rag":
-		if cfg.BaseURL == "" {
-			return "", errors.New("rag 需要配置 base_url")
-		}
-		if !strings.HasPrefix(cfg.BaseURL, "http://") && !strings.HasPrefix(cfg.BaseURL, "https://") {
-			return "", errors.New("rag.base_url 必须以 http:// 或 https:// 开头")
-		}
-		if cfg.Path != "" || cfg.Storage != nil {
-			return "", errors.New("rag 不需要 path / storage")
-		}
-		cfg.Storage = nil
+	switch {
+	case cfg.Storage != nil:
+		cfg.Type = state.KnowledgeTypeObjectStorage
+	case cfg.BaseURL != "":
+		cfg.Type = "rag"
 	default:
-		return "", fmt.Errorf("不支持的 knowledge.type：%s（可选 object_storage / rag）", cfg.Type)
+		cfg.Type = ""
 	}
 	// 落库前统一加密敏感字段（已加密的旧密文自动跳过，幂等）。
 	stored, err := state.EncryptProjectKnowledgeSecrets(cfg, key)
