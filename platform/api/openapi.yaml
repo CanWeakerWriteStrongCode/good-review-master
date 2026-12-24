@@ -2,10 +2,12 @@ openapi: 3.0.3
 info:
   title: Cloud Harness Platform API
   description: |
-    云 Harness 平台对外 API（P0 骨架）。
+    云 Harness 平台对外 API（v1）。
     默认服务前缀为 `/v1`（由服务端 `platform.base_path` 决定，默认 `/v1`）。
+    认证：`Authorization: Bearer <API Key | JWT>`（API Key 形如 `hk_...`，按 scopes 授权；JWT 为管理端全权限令牌）。
     所有响应携带 `X-Request-ID`；错误统一返回 HTTP 状态码与 `{code,type,message,request_id}` 信封。
-  version: 0.3.0
+    列表接口支持 `limit` 与 `cursor`（分页结果在响应顶层携带 `next_cursor`）；写接口支持 `Idempotency-Key`。
+  version: 1.0.0
 servers:
   - url: /v1
 tags:
@@ -253,6 +255,76 @@ paths:
         - { name: limit, in: query, schema: { type: integer, default: 100 } }
       responses:
         '200': { description: 审计列表 }
+  /api-keys:
+    get:
+      tags: [platform]
+      summary: 列出 API Key（需 JWT 或 apikeys:admin scope）
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: API Key 列表（不含明文与哈希） } }
+    post:
+      tags: [platform]
+      summary: 创建 API Key（明文 key 仅返回一次）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                app_id: { type: string }
+                name: { type: string }
+                scopes: { type: array, items: { type: string }, example: ["sessions:read", "sessions:write", "runs:write"] }
+                expires_in_days: { type: integer }
+      responses:
+        '201': { description: 新签发的 API Key（含一次性明文 key） }
+  /api-keys/{id}:
+    delete:
+      tags: [platform]
+      summary: 吊销 API Key
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 已吊销 } }
+  /webhooks:
+    get:
+      tags: [platform]
+      summary: 列出 Webhook 订阅（不回传 secret）
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: 订阅列表 } }
+    post:
+      tags: [platform]
+      summary: 创建 Webhook 订阅（secret 仅返回一次；事件带 HMAC-SHA256 签名与指数退避重试）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                app_id: { type: string }
+                url: { type: string }
+                events: { type: array, items: { type: string }, example: ["run.completed", "message.delta"] }
+      responses:
+        '201': { description: 创建的订阅（含一次性 secret） }
+  /webhooks/{id}:
+    delete:
+      tags: [platform]
+      summary: 删除 Webhook 订阅
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 已删除 } }
+  /usage:
+    get:
+      tags: [platform]
+      summary: 查询用量汇总（按 metric/unit 聚合，需 usage:read）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: app_id, in: query, schema: { type: string } }
+        - { name: session_id, in: query, schema: { type: string } }
+      responses: { '200': { description: 用量汇总列表 } }
   /health:
     get:
       tags: [health]

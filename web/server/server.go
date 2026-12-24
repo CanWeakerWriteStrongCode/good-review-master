@@ -18,6 +18,7 @@ import (
 	"good-review-master/logutil"
 	"good-review-master/onebot"
 	platformsession "good-review-master/platform/session"
+	webhookservice "good-review-master/platform/webhook"
 	"good-review-master/state"
 	"good-review-master/workspace"
 
@@ -44,9 +45,10 @@ type Server struct {
 	pullKnowledgeSvc  *knowledge.Service
 
 	// 云 Harness 平台会话服务（platform.enabled=true 时构建）。
-	platformMu         sync.Mutex
-	platformSessionSvc *platformsession.Service
-	platformStore      *state.Store // 测试可注入；空则用 workspaces.StateStore()
+	platformMu          sync.Mutex
+	platformSessionSvc  *platformsession.Service
+	platformWebhookDisp *webhookservice.Dispatcher
+	platformStore       *state.Store // 测试可注入；空则用 workspaces.StateStore()
 }
 
 // New 创建 Web 服务器实例。
@@ -244,6 +246,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	logutil.Info("正在关闭 Web 管理面板...")
+	s.platformMu.Lock()
+	disp := s.platformWebhookDisp
+	s.platformMu.Unlock()
+	if disp != nil {
+		disp.Close()
+	}
 	return s.httpServer.Shutdown(ctx)
 }
 

@@ -27,7 +27,7 @@
 | **P0** | 平台基座与契约骨架（✅ 已完成） | Stage 1 | 3-5 人日 | `platform/` 包边界、`tenants/apps` 表与默认租户、`/v1` 路由与鉴权中间件、OpenAPI 骨架、开关与迁移 |
 | **P1** | 会话 / Run / 事件最小闭环（本地 harness，✅ 代码与模拟插件 e2e 完成，待真实 DSH 联调） | Stage 1 | 8-10 人日 | `platform_sessions/platform_runs/platform_session_events` 表、`LocalProcessProvider`、`POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、Run 取消、SSE 事件流、幂等键、插件 `/platform/inbound` 桥接 |
 | **P2** | 模板、知识源与 Git 代理租户化（✅ 代码与 e2e 已完成） | Stage 2 | 8-10 人日 | `platform_templates/platform_knowledge_sources/platform_audit_logs/platform_artifacts` 表、模板 CRUD/版本/回滚、知识源按 App 配置与加密脱敏、Git 代理平台令牌（`psess~` scope 绑定 session/source）、Secret Broker 雏形、`objectstore` 换 `minio-go/v7` |
-| **P3** | API 契约冻结、Webhook 与 SDK/CLI | Stage 2 | 6-8 人日 | `api_keys/webhooks/usage_records` 表、API Key + scopes、Webhook 签名重试、SSE `Last-Event-ID` 续传、OpenAPI 定稿、Go/TS/Python SDK + `harnessctl`、限流与用量 |
+| **P3** | API 契约冻结、Webhook 与 SDK/CLI（✅ 已完成；拆仓决策：暂不拆仓，继续同仓 `platform/`） | Stage 2 | 6-8 人日 | `platform_api_keys/platform_webhooks/platform_usage_records` 表、API Key + scopes、API Key 限流、Webhook 签名重试、SSE `Last-Event-ID` 续传（P1 已落）、OpenAPI 1.0.0 定稿、Go/TS/Python SDK + `harnessctl`、cursor 分页与用量统计 |
 | **P4** | 远程沙箱 Provider 与调度 | Stage 3 | 12-15 人日 | `sandbox_instances` 表、`SandboxProvider` 接口 + `DockerProvider` PoC + `OpenSandbox`/`agent-sandbox` 之一、`Template→SandboxSpec`、调度/预热/TTL/孤儿回收、短期沙箱令牌、生命周期钩子 |
 | **P5** | 多租户治理、管理台与拆仓评估 | Stage 4 起步 | 8-10 人日 | 租户/App/API Key/模板/会话/审计/用量管理台页面、配额与用量报表、OTel 指标、可选强隔离/快照、拆仓决策与执行 |
 
@@ -208,7 +208,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 | P0 | 24 | `tenants`、`apps`（seed 默认租户/App） |
 | P1 | 25 | `platform_sessions`、`platform_runs`、`platform_session_events`（落地加 `platform_` 前缀避免与业务表混淆） |
 | P2 | 26 | `platform_templates`、`platform_knowledge_sources`、`platform_audit_logs`、`platform_artifacts` |
-| P3 | 27 | `api_keys`、`webhooks`、`usage_records` |
+| P3 | 27 | `platform_api_keys`、`platform_webhooks`、`platform_usage_records` |
 | P4 | 28 | `sandbox_instances`、`snapshots` |
 | P5 | 29（如需） | 配额/告警/审计保留策略等辅助表 |
 

@@ -39,16 +39,21 @@ type GitProxyIssuerAPI interface {
 
 func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 	if opts.TemplateService != nil {
-		auth.GET("/templates", func(c *gin.Context) {
+		auth.GET("/templates", requireScope("templates:read"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			views, err := opts.TemplateService.ListLatest(c.Request.Context(), tenantID)
 			if err != nil {
 				writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "server_error", "查询模板失败")
 				return
 			}
-			writeOK(c, views)
+			page, next, err := paginateItems(views, c.Query("cursor"), c.Query("limit"))
+			if err != nil {
+				writeError(c, http.StatusBadRequest, "INVALID_CURSOR", "invalid_request", "分页 cursor 无效")
+				return
+			}
+			writePage(c, http.StatusOK, page, next)
 		})
-		auth.POST("/templates", func(c *gin.Context) {
+		auth.POST("/templates", requireScope("templates:write"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			var in templatesvc.Input
 			if err := c.ShouldBindJSON(&in); err != nil {
@@ -62,7 +67,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 			}
 			writeData(c, http.StatusCreated, v)
 		})
-		auth.GET("/templates/:id", func(c *gin.Context) {
+		auth.GET("/templates/:id", requireScope("templates:read"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			v, err := opts.TemplateService.Get(c.Request.Context(), tenantID, c.Param("id"))
 			if err != nil {
@@ -71,7 +76,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 			}
 			writeOK(c, v)
 		})
-		auth.POST("/templates/:id/rollback", func(c *gin.Context) {
+		auth.POST("/templates/:id/rollback", requireScope("templates:write"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			v, err := opts.TemplateService.Rollback(c.Request.Context(), tenantID, c.Param("id"))
 			if err != nil {
@@ -83,19 +88,26 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 	}
 
 	if opts.KnowledgeMgr != nil {
-		auth.GET("/knowledge-sources", func(c *gin.Context) {
+		auth.GET("/knowledge-sources", requireScope("knowledge:read"), func(c *gin.Context) {
 			tenantID, appID := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
-			if qApp := strings.TrimSpace(c.Query("app_id")); qApp != "" {
-				appID = qApp
+			if !isAPIKeyReq(c) {
+				if qApp := strings.TrimSpace(c.Query("app_id")); qApp != "" {
+					appID = qApp
+				}
 			}
 			views, err := opts.KnowledgeMgr.List(c.Request.Context(), tenantID, appID, c.Query("type"))
 			if err != nil {
 				writeP2Error(c, err)
 				return
 			}
-			writeOK(c, views)
+			page, next, err := paginateItems(views, c.Query("cursor"), c.Query("limit"))
+			if err != nil {
+				writeError(c, http.StatusBadRequest, "INVALID_CURSOR", "invalid_request", "分页 cursor 无效")
+				return
+			}
+			writePage(c, http.StatusOK, page, next)
 		})
-		auth.POST("/knowledge-sources", func(c *gin.Context) {
+		auth.POST("/knowledge-sources", requireScope("knowledge:write"), func(c *gin.Context) {
 			tenantID, appID := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			var req struct {
 				AppID  string         `json:"app_id"`
@@ -107,7 +119,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 				writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid_request", "请求体不是合法 JSON")
 				return
 			}
-			if strings.TrimSpace(req.AppID) != "" {
+			if !isAPIKeyReq(c) && strings.TrimSpace(req.AppID) != "" {
 				appID = strings.TrimSpace(req.AppID)
 			}
 			v, err := opts.KnowledgeMgr.Create(c.Request.Context(), tenantID, appID, strings.TrimSpace(req.Type), strings.TrimSpace(req.Name), req.Config)
@@ -117,7 +129,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 			}
 			writeData(c, http.StatusCreated, v)
 		})
-		auth.GET("/knowledge-sources/:id", func(c *gin.Context) {
+		auth.GET("/knowledge-sources/:id", requireScope("knowledge:read"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			v, err := opts.KnowledgeMgr.Get(c.Request.Context(), tenantID, c.Param("id"))
 			if err != nil {
@@ -126,7 +138,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 			}
 			writeOK(c, v)
 		})
-		auth.PUT("/knowledge-sources/:id", func(c *gin.Context) {
+		auth.PUT("/knowledge-sources/:id", requireScope("knowledge:write"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			var req struct {
 				Config map[string]any `json:"config"`
@@ -143,7 +155,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 			}
 			writeOK(c, v)
 		})
-		auth.DELETE("/knowledge-sources/:id", func(c *gin.Context) {
+		auth.DELETE("/knowledge-sources/:id", requireScope("knowledge:write"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			if err := opts.KnowledgeMgr.Delete(c.Request.Context(), tenantID, c.Param("id")); err != nil {
 				writeP2Error(c, err)
@@ -154,7 +166,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 	}
 
 	if opts.GitProxyIssuer != nil && opts.SessionService != nil {
-		auth.POST("/sessions/:id/git-proxy-url", func(c *gin.Context) {
+		auth.POST("/sessions/:id/git-proxy-url", requireScope("sessions:write"), func(c *gin.Context) {
 			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			sessionID := c.Param("id")
 			if _, err := opts.SessionService.GetSession(c.Request.Context(), tenantID, sessionID); err != nil {
@@ -183,18 +195,35 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 	}
 
 	if opts.Store != nil {
-		auth.GET("/audit", func(c *gin.Context) {
-			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
+		auth.GET("/audit", requireScope("audit:read"), func(c *gin.Context) {
+			tenantID, tokenApp := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
+			appFilter := tokenApp
+			if !isAPIKeyReq(c) {
+				appFilter = strings.TrimSpace(c.Query("app_id"))
+			}
 			limit, _ := strconv.Atoi(c.Query("limit"))
 			if limit <= 0 {
 				limit = 100
 			}
-			rows, err := opts.Store.ListPlatformAuditLogs(c.Request.Context(), tenantID, c.Query("app_id"), c.Query("session_id"), limit)
+			var cursorID int64
+			if cs := strings.TrimSpace(c.Query("cursor")); cs != "" {
+				var err error
+				cursorID, err = strconv.ParseInt(cs, 10, 64)
+				if err != nil || cursorID < 0 {
+					writeError(c, http.StatusBadRequest, "INVALID_CURSOR", "invalid_request", "分页 cursor 无效")
+					return
+				}
+			}
+			rows, err := opts.Store.ListPlatformAuditLogsPage(c.Request.Context(), tenantID, appFilter, c.Query("session_id"), cursorID, limit)
 			if err != nil {
 				writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "server_error", "查询审计失败")
 				return
 			}
-			writeOK(c, rows)
+			next := ""
+			if len(rows) == limit && limit > 0 {
+				next = strconv.FormatInt(rows[len(rows)-1].ID, 10)
+			}
+			writePage(c, http.StatusOK, rows, next)
 		})
 	}
 }

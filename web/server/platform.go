@@ -16,6 +16,7 @@ import (
 	platformsecret "good-review-master/platform/secret"
 	platformsession "good-review-master/platform/session"
 	templatesvc "good-review-master/platform/template"
+	webhookservice "good-review-master/platform/webhook"
 	"good-review-master/state"
 
 	"github.com/gin-gonic/gin"
@@ -30,10 +31,12 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 
 	st := s.platformStoreRef()
 	var (
-		svc     *platformsession.Service
-		tmplSvc *templatesvc.Service
-		ksMgr   *platknowledge.Manager
-		gitSvc  *knowledge.Service
+		svc        *platformsession.Service
+		tmplSvc    *templatesvc.Service
+		ksMgr      *platknowledge.Manager
+		gitSvc     *knowledge.Service
+		whMgr      *webhookservice.Manager
+		secretBrkr *platformsecret.Broker
 	)
 	if st != nil {
 		svc = s.getPlatformService(st)
@@ -43,8 +46,11 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 			passphrase = startup.JWTSecret
 		}
 		if broker, bErr := platformsecret.New(passphrase); bErr == nil {
+			secretBrkr = broker
 			ksMgr = platknowledge.NewManager(st, broker)
+			whMgr = webhookservice.NewManager(st, broker)
 			s.wirePlatformGitProxy(st, ksMgr)
+			s.wirePlatformWebhooks(st, broker, svc)
 		} else {
 			logutil.Error("平台 Secret Broker 初始化失败", "err", bErr)
 		}
@@ -64,6 +70,8 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		KnowledgeMgr:          ksMgr,
 		GitProxyIssuer:        gitSvc,
 		PublicBaseURLForProxy: startup.Platform.PublicBaseURL,
+		WebhookManager:        whMgr,
+		SecretBroker:          secretBrkr,
 	}); err != nil {
 		logutil.Error("平台路由注册失败（默认租户/App seed 出错）", "err", err)
 		return
@@ -72,6 +80,18 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		"base_path", startup.Platform.BasePath,
 		"default_tenant", startup.Platform.DefaultTenant,
 		"default_app", startup.Platform.DefaultApp)
+}
+
+// wirePlatformWebhooks 把平台会话事件接入 Webhook 投递器（只挂一次）。
+func (s *Server) wirePlatformWebhooks(st *state.Store, broker *platformsecret.Broker, svc *platformsession.Service) {
+	s.platformMu.Lock()
+	defer s.platformMu.Unlock()
+	if s.platformWebhookDisp != nil || svc == nil {
+		return
+	}
+	disp := webhookservice.NewDispatcher(st, broker, webhookservice.DispatcherOptions{})
+	s.platformWebhookDisp = disp
+	svc.AddEventListener(disp.HandleEvent)
 }
 
 // wirePlatformGitProxy 给知识服务注入平台知识源解析器与审计落库回调（保留原有内存审计环形）。

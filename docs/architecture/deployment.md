@@ -99,7 +99,7 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## 云 Harness 平台 API（/v1，P0 骨架）
 
-- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v26**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
+- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v27**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`，v27 `platform_api_keys`/`platform_webhooks`/`platform_usage_records`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
 - 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
 - 接口：
   - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
@@ -117,6 +117,12 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
     - 平台 Git 代理：知识源 scope 形如 `psess~<sessionID>` 或 `psess~<sessionID>~<sourceID>`（用 `~` 而不用 `:`，避免 git BasicAuth 把用户名截断在冒号）；`POST /v1/sessions/{id}/git-proxy-url`（body 可带 `source_id`）或 `POST /internal/knowledge/repo/proxy-url`（`scope` 传 `psess~...`）签发 24h 令牌，HMAC 绑定 `scope + sourceID + exp`，与项目级 Git 令牌域隔离；严格校验知识源属于会话的 tenant/app，推送策略（禁删、受保护分支）与原代理一致。
     - 审计：平台 Git 代理拉取/推送/策略拒绝同时写内存环形与 `platform_audit_logs` 表（带 `tenant_id/app_id/session_id`），`GET /v1/audit` 查询。
     - `objectstore` 已切换底层为 `minio-go/v7`（`objectstore.Client` 接口、ListObjectsV2 分页、虚拟主机/path 寻址与错误脱敏保持不变）。
+  - P3 API Key / Webhook / 用量 / SDK：
+    - API Key：管理接口 `GET/POST /v1/api-keys`、`DELETE /v1/api-keys/{id}`（需 JWT 或 `apikeys:admin` scope）。签发时明文 `hk_<48hex>` 仅返回一次，库里只存 SHA-256 哈希与前缀；调用 `/v1` 时用 `Authorization: Bearer hk_...`，按 scopes（如 `sessions:read/sessions:write/runs:write/templates:read/usage:read/audit:read`）校验，越权返回 `403 FORBIDDEN`；吊销或过期返回 `401`。JWT 视为管理/内部全权限令牌。
+    - 限流：API Key 按 Key 维度做内存令牌桶限流（默认 100 QPS、burst=200），超限返回 `429 RATE_LIMITED` 与 `X-RateLimit-Limit`。
+    - Webhook：`GET/POST /v1/webhooks`、`DELETE /v1/webhooks/{id}`（secret 加密落库，仅创建时返回一次明文）。事件投递带 `X-Platform-Event`、`X-Platform-Event-ID`（重试复用同一 ID 供去重）、`X-Platform-Signature-256: sha256=<hex>`，失败按 1s/3s/10s 指数退避重试，按订阅 `events` 与 `app_id` 过滤。
+    - 用量与审计：`GET /v1/usage`（聚合 `run` 次数、`run.duration_seconds`、`session.duration_seconds` 等指标）；审计接口 `GET /v1/audit` 支持 `id` 游标 `cursor`，列表类接口支持 `limit`/`cursor`（不透明 base64 偏移）并在响应顶层返回 `next_cursor`。
+    - 契约与客户端：OpenAPI 定稿 `1.0.0`；Go SDK 在 `sdks/go`（`package harness`），CLI 为 `go run ./cmd/harnessctl`（子命令 `session create/get/run/events/stop`、`run get/cancel`，环境变量 `HARNESS_BASE_URL`/`HARNESS_API_KEY`），TypeScript SDK 在 `sdks/ts/client.ts`，Python SDK 在 `sdks/python/harness_client.py`（纯标准库）。
 - 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
 - 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
 

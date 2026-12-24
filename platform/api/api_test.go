@@ -22,7 +22,7 @@ func TestOpenAPI契约YAML可解析且含会话接口(t *testing.T) {
 	if !ok {
 		t.Fatal("OpenAPI 缺少 paths")
 	}
-	for _, p := range []string{"/health", "/info", "/sessions", "/sessions/{id}", "/sessions/{id}/runs", "/runs/{id}", "/runs/{id}/cancel", "/sessions/{id}/events", "/templates", "/templates/{id}", "/templates/{id}/rollback", "/knowledge-sources", "/knowledge-sources/{id}", "/sessions/{id}/git-proxy-url", "/audit"} {
+	for _, p := range []string{"/health", "/info", "/sessions", "/sessions/{id}", "/sessions/{id}/runs", "/runs/{id}", "/runs/{id}/cancel", "/sessions/{id}/events", "/templates", "/templates/{id}", "/templates/{id}/rollback", "/knowledge-sources", "/knowledge-sources/{id}", "/sessions/{id}/git-proxy-url", "/audit", "/api-keys", "/api-keys/{id}", "/webhooks", "/webhooks/{id}", "/usage"} {
 		if _, ok := paths[p]; !ok {
 			t.Fatalf("OpenAPI 缺少路径 %s", p)
 		}

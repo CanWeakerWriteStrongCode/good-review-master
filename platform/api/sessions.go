@@ -17,7 +17,7 @@ import (
 )
 
 func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp string, svc SessionServiceAPI) {
-	auth.POST("/sessions", func(c *gin.Context) {
+	auth.POST("/sessions", requireScope("sessions:write"), func(c *gin.Context) {
 		tenantID, appID := scopeOf(c, defaultTenant, defaultApp)
 		var req struct {
 			SessionKey  string         `json:"session_key"`
@@ -43,7 +43,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeData(c, status, row)
 	})
 
-	auth.GET("/sessions/:id", func(c *gin.Context) {
+	auth.GET("/sessions/:id", requireScope("sessions:read"), func(c *gin.Context) {
 		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
 		row, err := svc.GetSession(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
@@ -53,7 +53,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeOK(c, row)
 	})
 
-	auth.DELETE("/sessions/:id", func(c *gin.Context) {
+	auth.DELETE("/sessions/:id", requireScope("sessions:write"), func(c *gin.Context) {
 		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
 		row, err := svc.StopSession(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
@@ -63,7 +63,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeOK(c, row)
 	})
 
-	auth.POST("/sessions/:id/runs", func(c *gin.Context) {
+	auth.POST("/sessions/:id/runs", requireScope("runs:write"), func(c *gin.Context) {
 		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
 		var body map[string]any
 		if err := c.ShouldBindJSON(&body); err != nil {
@@ -97,7 +97,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeData(c, status, row)
 	})
 
-	auth.GET("/runs/:id", func(c *gin.Context) {
+	auth.GET("/runs/:id", requireScope("sessions:read"), func(c *gin.Context) {
 		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
 		row, err := svc.GetRun(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
@@ -107,7 +107,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeOK(c, row)
 	})
 
-	auth.POST("/runs/:id/cancel", func(c *gin.Context) {
+	auth.POST("/runs/:id/cancel", requireScope("runs:write"), func(c *gin.Context) {
 		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
 		row, err := svc.CancelRun(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
@@ -117,7 +117,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeOK(c, row)
 	})
 
-	auth.GET("/sessions/:id/events", func(c *gin.Context) {
+	auth.GET("/sessions/:id/events", requireScope("sessions:read"), func(c *gin.Context) {
 		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
 		sessionID := c.Param("id")
 		// 先确认会话存在且属于当前租户，避免 SSE 长连接后才 404。

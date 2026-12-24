@@ -60,6 +60,9 @@ type Service struct {
 
 	subsMu sync.Mutex
 	subs   map[string]map[chan state.PlatformSessionEvent]struct{}
+
+	listenersMu sync.RWMutex
+	listeners   []func(state.PlatformSessionEvent)
 }
 
 // NewService 构造 Service。进程重启遗留的非终态 Run 由启动方调用 RecoverStaleRuns 清理。
@@ -193,6 +196,10 @@ func (s *Service) StopSession(ctx context.Context, tenantID, id string) (state.P
 	if err != nil {
 		return state.PlatformSession{}, err
 	}
+	_ = s.store.AppendPlatformUsageRecord(ctx, state.PlatformUsageRecord{
+		TenantID: row.TenantID, AppID: row.AppID, SessionID: row.ID,
+		Metric: "session.duration_seconds", Value: float64(max64(0, time.Now().Unix()-row.CreatedAt)), Unit: "seconds",
+	})
 	_ = s.emit(ctx, row.ID, "", "session.stopped", map[string]any{"status": state.PlatformSessionStopped})
 	return row, nil
 }
@@ -334,16 +341,18 @@ func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
 		return s.emit(ctx, ev.SessionID, ev.RunID, "tool.called", payload)
 	case "run.completed":
 		result := mergePayload(ev.Payload, map[string]any{"text": ev.Text})
-		if _, err := s.store.UpdatePlatformRunFields(ctx, ev.RunID, map[string]any{
+		updatedRun, err := s.store.UpdatePlatformRunFields(ctx, ev.RunID, map[string]any{
 			"status": state.PlatformRunCompleted, "result_json": string(mustMarshal(result)),
 			"finished_at": time.Now().Unix(), "error": "",
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
 		_, _ = s.store.UpdatePlatformSessionFields(ctx, ev.SessionID, map[string]any{"status": state.PlatformSessionIdle})
 		if err := s.emit(ctx, ev.SessionID, ev.RunID, "run.completed", result); err != nil {
 			return err
 		}
+		s.recordRunUsage(updatedRun)
 		go s.pump(context.Background(), ev.SessionID)
 		return nil
 	case "run.failed":
@@ -352,16 +361,18 @@ func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
 			msg = fmt.Sprint(ev.Payload["error"])
 		}
 		payload := mergePayload(ev.Payload, map[string]any{"error": msg})
-		if _, err := s.store.UpdatePlatformRunFields(ctx, ev.RunID, map[string]any{
+		updatedRun, err := s.store.UpdatePlatformRunFields(ctx, ev.RunID, map[string]any{
 			"status": state.PlatformRunFailed, "error": msg,
 			"result_json": string(mustMarshal(payload)), "finished_at": time.Now().Unix(),
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
 		_, _ = s.store.UpdatePlatformSessionFields(ctx, ev.SessionID, map[string]any{"status": state.PlatformSessionIdle})
 		if err := s.emit(ctx, ev.SessionID, ev.RunID, "run.failed", payload); err != nil {
 			return err
 		}
+		s.recordRunUsage(updatedRun)
 		go s.pump(context.Background(), ev.SessionID)
 		return nil
 	default:
@@ -418,7 +429,42 @@ func (s *Service) emit(ctx context.Context, sessionID, runID, typ string, payloa
 		}
 	}
 	s.subsMu.Unlock()
+
+	s.listenersMu.RLock()
+	listeners := append([]func(state.PlatformSessionEvent){}, s.listeners...)
+	s.listenersMu.RUnlock()
+	for _, fn := range listeners {
+		go fn(ev)
+	}
 	return nil
+}
+
+// AddEventListener 注册平台事件监听器（如 Webhook 投递器）；回调异步执行，不阻塞事件写入。
+func (s *Service) AddEventListener(fn func(state.PlatformSessionEvent)) {
+	if fn == nil {
+		return
+	}
+	s.listenersMu.Lock()
+	s.listeners = append(s.listeners, fn)
+	s.listenersMu.Unlock()
+}
+
+func (s *Service) recordRunUsage(run state.PlatformRun) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sess, ok, err := s.store.GetPlatformSession(ctx, run.SessionID)
+	if err != nil || !ok {
+		return
+	}
+	_ = s.store.AppendPlatformUsageRecord(ctx, state.PlatformUsageRecord{
+		TenantID: sess.TenantID, AppID: sess.AppID, SessionID: sess.ID, Metric: "run", Value: 1, Unit: "count",
+	})
+	if run.StartedAt > 0 && run.FinishedAt >= run.StartedAt {
+		_ = s.store.AppendPlatformUsageRecord(ctx, state.PlatformUsageRecord{
+			TenantID: sess.TenantID, AppID: sess.AppID, SessionID: sess.ID,
+			Metric: "run.duration_seconds", Value: float64(run.FinishedAt - run.StartedAt), Unit: "seconds",
+		})
+	}
 }
 
 func (s *Service) pump(ctx context.Context, sessionID string) {
@@ -545,6 +591,13 @@ func extractPrompt(input map[string]any) string {
 		return extractPrompt(nested)
 	}
 	return ""
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func isTerminalRun(status string) bool {

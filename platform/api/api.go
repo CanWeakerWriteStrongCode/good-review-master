@@ -5,14 +5,21 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	platformapikey "good-review-master/platform/apikey"
+	"good-review-master/platform/secret"
 	sessionpkg "good-review-master/platform/session"
+	webhookservice "good-review-master/platform/webhook"
 	"good-review-master/state"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/time/rate"
 )
 
 const requestIDKey = "platform_request_id"
@@ -31,6 +38,12 @@ type Options struct {
 	KnowledgeMgr          KnowledgeSourceManagerAPI // 可空：非空时挂载 /knowledge-sources 接口
 	GitProxyIssuer        GitProxyIssuerAPI         // 可空：非空时挂载 /sessions/{id}/git-proxy-url 接口
 	PublicBaseURLForProxy string                    // 可选：git 代理对外基地址（默认按请求 Host 拼接）
+
+	// P3：API Key / Webhook / 限流。
+	APIKeyService    *platformapikey.Service // 空且 Store 非空时自动创建
+	WebhookManager   *webhookservice.Manager // 可空：非空时挂载 /webhooks 接口
+	SecretBroker     *secret.Broker          // 与 WebhookManager 配套的加密器
+	APIKeyRatePerSec float64                 // API Key 限流 QPS（默认 100，burst=2×QPS）
 }
 
 // SessionServiceAPI 平台会话服务在路由层用到的接口（便于解耦与测试替身）。
@@ -47,8 +60,9 @@ type SessionServiceAPI interface {
 }
 
 type apiEnvelope struct {
-	Data      any    `json:"data"`
-	RequestID string `json:"request_id"`
+	Data       any    `json:"data"`
+	RequestID  string `json:"request_id"`
+	NextCursor string `json:"next_cursor,omitempty"`
 }
 
 type errorEnvelope struct {
@@ -79,6 +93,10 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 		}
 	}
 
+	if opts.APIKeyService == nil && opts.Store != nil {
+		opts.APIKeyService = platformapikey.NewService(opts.Store)
+	}
+
 	g := engine.Group(base, requestIDMiddleware(), errorEnvelopeMiddleware())
 	{
 		g.GET("/health", func(c *gin.Context) {
@@ -89,7 +107,7 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 		})
 	}
 
-	auth := g.Group("", jwtAuthMiddleware(opts.JWTSecret))
+	auth := g.Group("", platformAuthMiddleware(opts))
 	{
 		auth.GET("/info", func(c *gin.Context) {
 			subject, _ := c.Get("platform_subject")
@@ -105,12 +123,17 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 			registerSessionRoutes(auth, opts.DefaultTenant, opts.DefaultApp, opts.SessionService)
 		}
 		registerP2Routes(auth, opts)
+		registerP3Routes(auth, opts)
 	}
 	return nil
 }
 
 func writeOK(c *gin.Context, data any) {
 	writeData(c, 200, data)
+}
+
+func writePage(c *gin.Context, status int, data any, nextCursor string) {
+	c.JSON(status, apiEnvelope{Data: data, RequestID: requestIDOf(c), NextCursor: nextCursor})
 }
 
 func writeData(c *gin.Context, status int, data any) {
@@ -179,21 +202,86 @@ func errorEnvelopeMiddleware() gin.HandlerFunc {
 	}
 }
 
-// jwtAuthMiddleware 平台 v1 鉴权：P0 阶段复用面板 JWT（HS256），P3 扩展 API Key + scopes。
-func jwtAuthMiddleware(secret string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if strings.TrimSpace(secret) == "" {
-			writeError(c, 401, "UNAUTHORIZED", "auth_error", "未授权：平台未配置鉴权密钥")
-			return
+// tokenBucketMap 按主体维度维护令牌桶限流器。
+type tokenBucketMap struct {
+	mu    sync.Mutex
+	rps   float64
+	burst int
+	items map[string]*rate.Limiter
+}
+
+func newTokenBucketMap(rps float64, burst int) *tokenBucketMap {
+	if rps <= 0 {
+		rps = 100
+	}
+	if burst <= 0 {
+		burst = int(rps * 2)
+		if burst < 1 {
+			burst = 1
 		}
+	}
+	return &tokenBucketMap{rps: rps, burst: burst, items: make(map[string]*rate.Limiter)}
+}
+
+func (m *tokenBucketMap) allow(key string) bool {
+	m.mu.Lock()
+	l := m.items[key]
+	if l == nil {
+		l = rate.NewLimiter(rate.Limit(m.rps), m.burst)
+		m.items[key] = l
+	}
+	m.mu.Unlock()
+	return l.Allow()
+}
+
+// platformAuthMiddleware 平台 v1 鉴权：支持面板 JWT（全权限）与 API Key（hk_ 前缀 + scopes 校验 + 限流）。
+func platformAuthMiddleware(opts Options) gin.HandlerFunc {
+	akService := opts.APIKeyService
+	if akService == nil && opts.Store != nil {
+		akService = platformapikey.NewService(opts.Store)
+	}
+	limiters := newTokenBucketMap(opts.APIKeyRatePerSec, 0)
+
+	return func(c *gin.Context) {
 		header := strings.TrimSpace(c.GetHeader("Authorization"))
 		if len(header) < 7 || !strings.EqualFold(header[:7], "Bearer ") {
 			writeError(c, 401, "UNAUTHORIZED", "auth_error", "缺少或无效的 Bearer 凭证")
 			return
 		}
 		raw := strings.TrimSpace(header[7:])
+
+		if strings.HasPrefix(raw, "hk_") {
+			if akService == nil {
+				writeError(c, 401, "UNAUTHORIZED", "auth_error", "API Key 服务未启用")
+				return
+			}
+			row, scopes, err := akService.Authenticate(c.Request.Context(), raw)
+			if err != nil {
+				writeError(c, 401, "UNAUTHORIZED", "auth_error", "API Key 无效、已吊销或已过期")
+				return
+			}
+			if !limiters.allow("ak:" + row.ID) {
+				c.Header("X-RateLimit-Limit", strconv.Itoa(limiters.burst))
+				writeError(c, 429, "RATE_LIMITED", "rate_limit_error", "请求过于频繁，请稍后重试")
+				return
+			}
+			c.Set("platform_subject", "apikey:"+row.Name)
+			c.Set("platform_tenant_id", row.TenantID)
+			c.Set("platform_app_id", row.AppID)
+			c.Set("platform_is_apikey", true)
+			c.Set("platform_scopes", scopes)
+			c.Set("platform_key_id", row.ID)
+			c.Next()
+			return
+		}
+
+		// JWT 路径（管理/内部访问：不做 API Key scope 限制）。
+		if strings.TrimSpace(opts.JWTSecret) == "" {
+			writeError(c, 401, "UNAUTHORIZED", "auth_error", "未授权：平台未配置鉴权密钥")
+			return
+		}
 		token, err := jwt.Parse(raw, func(t *jwt.Token) (any, error) {
-			return []byte(secret), nil
+			return []byte(opts.JWTSecret), nil
 		}, jwt.WithValidMethods([]string{"HS256"}))
 		if err != nil || !token.Valid {
 			writeError(c, 401, "UNAUTHORIZED", "auth_error", "凭证无效或已过期")
@@ -207,6 +295,7 @@ func jwtAuthMiddleware(secret string) gin.HandlerFunc {
 		sub, _ := claims["sub"].(string)
 		c.Set("platform_subject", sub)
 		c.Set("platform_claims", claims)
+		c.Set("platform_is_apikey", false)
 		if tid, ok := claims["tenant_id"].(string); ok && strings.TrimSpace(tid) != "" {
 			c.Set("platform_tenant_id", tid)
 		}
@@ -215,4 +304,25 @@ func jwtAuthMiddleware(secret string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// requireScope 校验 API Key 是否具备指定 scope（JWT 管理调用直接放行）。
+func requireScope(scope string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if isAPIKeyReq(c) {
+			scopesVal, _ := c.Get("platform_scopes")
+			scopes, _ := scopesVal.([]string)
+			if !platformapikey.HasScope(scopes, scope) {
+				writeError(c, http.StatusForbidden, "FORBIDDEN", "permission_error", "API Key 缺少所需权限："+scope)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+func isAPIKeyReq(c *gin.Context) bool {
+	v, _ := c.Get("platform_is_apikey")
+	b, _ := v.(bool)
+	return b
 }
