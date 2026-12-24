@@ -28,7 +28,7 @@
 | **P1** | 会话 / Run / 事件最小闭环（本地 harness，✅ 代码与模拟插件 e2e 完成，待真实 DSH 联调） | Stage 1 | 8-10 人日 | `platform_sessions/platform_runs/platform_session_events` 表、`LocalProcessProvider`、`POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、Run 取消、SSE 事件流、幂等键、插件 `/platform/inbound` 桥接 |
 | **P2** | 模板、知识源与 Git 代理租户化（✅ 代码与 e2e 已完成） | Stage 2 | 8-10 人日 | `platform_templates/platform_knowledge_sources/platform_audit_logs/platform_artifacts` 表、模板 CRUD/版本/回滚、知识源按 App 配置与加密脱敏、Git 代理平台令牌（`psess~` scope 绑定 session/source）、Secret Broker 雏形、`objectstore` 换 `minio-go/v7` |
 | **P3** | API 契约冻结、Webhook 与 SDK/CLI（✅ 已完成；拆仓决策：暂不拆仓，继续同仓 `platform/`） | Stage 2 | 6-8 人日 | `platform_api_keys/platform_webhooks/platform_usage_records` 表、API Key + scopes、API Key 限流、Webhook 签名重试、SSE `Last-Event-ID` 续传（P1 已落）、OpenAPI 1.0.0 定稿、Go/TS/Python SDK + `harnessctl`、cursor 分页与用量统计 |
-| **P4** | 远程沙箱 Provider 与调度（🔶 核心已落地并经真实 OpenSandbox e2e 验证；预热池/K8s 多集群/完整快照 API 待后续） | Stage 3 | 12-15 人日 | `platform_sandbox_instances`/`platform_snapshots` 表、`OpenSandboxProvider` 接入 Session 生命周期、模板 → SandboxSpec、拉取式 Run 桥接（原子 claim）、沙箱短期 `pst_` 令牌、孤儿沙箱回收 |
+| **P4** | 远程沙箱 Provider 与调度（🔶 核心与 Harness 沙箱镜像 + 真沙箱 LLM Run 联调已完成；预热池/K8s 多集群/完整快照 API 待后续） | Stage 3 | 12-15 人日 | `platform_sandbox_instances`/`platform_snapshots` 表、`OpenSandboxProvider` 接入 Session 生命周期、模板 → SandboxSpec、拉取式 Run 桥接（原子 claim）、沙箱短期 `pst_` 令牌、孤儿沙箱回收 |
 | **P5** | 多租户治理、管理台与拆仓评估 | Stage 4 起步 | 8-10 人日 | 租户/App/API Key/模板/会话/审计/用量管理台页面、配额与用量报表、OTel 指标、可选强隔离/快照、拆仓决策与执行 |
 
 **总计约 45-58 人日**（含单测与联调，不含跨团队评审等待）。2 人并行（后端 + 前端/插件）可压缩到约 7-8 周；P2 与 P3 部分工作可并行。
@@ -170,6 +170,12 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 - 可选：快照创建/恢复（按 Provider 能力探测，不支持则明确报错）。
 
 **交付物**：远程沙箱 e2e、Docker/远程 Provider、调度与回收、短期令牌、镜像构建脚本与部署文档、迁移 v28。
+
+**完成状态补充（2026-12-25 真沙箱 LLM 联调）**：
+- 已新增 `deploy/opensandbox-harness/`（Dockerfile + `entrypoint.sh` + `build.sh`）与 `scripts/verify_opensandbox_harness.py`：Node 24 镜像预装 DSH、`pnpm@10` 与 `superagent` 插件（`link:/opt/superagent`），entrypoint 按模板 env 生成 LLM runtime patch 并前台常驻 DSH。
+- 已在本机 WSL2 OpenSandbox 1.3.1 + 本地 llama-server（Qwen3.5-4B）上跑通**真实 LLM 远程编码 Run**：模板 → 会话（自动注入 `pst_` 令牌与拉取参数）→ 沙箱内插件轮询领取 → `bash` 工具真实写入 `/workspace/hello.txt`（10 字节精确内容校验）→ `tool.called`/`message.delta`/`run.completed` 事件流与 SSE 实时回流 → 第 2 轮经 `harness_session_id` 续聊 → `DELETE` 会话销毁容器零残留。
+- 关键排障结论：① OpenSandbox 在模板 `entrypoint` 为空时用 `tail -f /dev/null` 覆盖镜像 CMD，模板必须显式写 `entrypoint: ["/usr/local/bin/harness-entrypoint.sh"]`；② DSH 插件管理器依赖 PATH 上的 `pnpm`；③ npm 11 需放行 DSH 原生包安装脚本；④ Windows 主机与 WSL2 容器网络双向默认不通，可用 SSH `-R` 反向隧道或把控制面放进 WSL 解决（详见 `docs/architecture/deployment.md`）。
+- 仍未完成/待后续：模型 API Key 目前通过模板 `env` 注入沙箱（联调用本地受限 Key），后续生产化需收敛为 LLM 凭证代理或短期网关令牌；另含预热池、K8s runtime、快照 API 与 P4 验收中「经 Git 代理拉代码/推代码」的全链路串测（平台 Git 代理本身已在 P2 单独测通）。
 
 **验收标准**
 - 一条完整 e2e：远程沙箱内 bridge 拉取 Run → MCP 查云文档 → `download_project_doc` → `pull_project_code`（经 `/gitproxy`）→ 本地改代码/commit → `push_project_code` 或原生 `git push` → 产物回收，全程通过。

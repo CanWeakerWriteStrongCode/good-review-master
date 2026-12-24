@@ -133,6 +133,70 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 - 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
 - 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
 
+### Harness 远程沙箱镜像与真沙箱 LLM 联调（已实测通过）
+
+**镜像构建**（在 Linux 或 WSL2 的 Docker 中构建，无需 K8s）：
+
+```bash
+# 在仓库根目录执行（默认镜像 tag：good-review/harness-sandbox:latest）
+bash deploy/opensandbox-harness/build.sh
+# 可选覆盖：
+#   NPM_REGISTRY=https://registry.npmjs.org DSH_SPEC=@deepseek-ai/dsh@0.3.0-rc.4 \
+#   bash deploy/opensandbox-harness/build.sh registry.example.com/harness-sandbox:0.1.0
+```
+
+- 镜像内容（`deploy/opensandbox-harness/Dockerfile`）：`node:24-bookworm-slim`（当前 DSH `0.3.0-rc.4` 要求 Node `^24.22.3 || >=26.13.1`，不能用 Node 22）+ `pnpm@10` + 全局预装 `@deepseek-ai/dsh`（带 `--allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs`，否则原生工具链缺二进制）+ `git/curl/python3`；插件 `plugins/superagent` 在构建期通过 `dsh plugin --profile web add link:/opt/superagent` 装进 `DSH_HOME=/opt/dsh-home`，冷启动无需再联网拉包。
+- 容器入口脚本 `deploy/opensandbox-harness/entrypoint.sh`：根据 `HARNESS_LLM_API_BASE` / `HARNESS_LLM_MODEL` / `HARNESS_LLM_CONTEXT_WINDOW`（默认 32768）/ `HARNESS_LLM_REASONING_EFFORT`（默认 `off`）生成 `/tmp/harness-runtime.patch.yml`（与 `harness.BuildRuntimePatch` 同构的 `good-review` provider 路由），后台常驻启动 `dsh --profile web --patch ... --no-open`（日志同时写容器 stdout 与 `/tmp/harness-dsh.log`，`OpenSandboxProvider.Logs` 未实现时可用 `Exec cat` 查看）。
+- **OpenSandbox entrypoint 关键坑（实测确认）**：
+  - OpenSandbox Docker runtime 会把容器 `entrypoint` 强制设为 `/opt/opensandbox/bootstrap.sh`（bootstrap 先起 `execd` 再前台运行容器命令，因此 `Provider.Exec/CopyIn/CopyOut` 始终可用），并把 `SandboxCreateOptions.Entrypoint` 作为 `cmd`。
+  - **`entrypoint` 传空时 OpenSandbox 默认使用 `tail -f /dev/null`，不会使用镜像的 `CMD`**！因此使用本镜像的模板**必须显式设置** `"entrypoint": ["/usr/local/bin/harness-entrypoint.sh"]`。
+- **模型凭据**：镜像与平台本身不预置长期 LLM Key；模板 `env` 里通过 `GOOD_REVIEW_API_KEY` 传入模型网关 Key。联调/生产建议配受限或短期 Key（或在网关侧按来源限权），后续由 LLM 凭证代理进一步收敛。
+
+**模板 JSON 示例**（`POST /v1/templates`）：
+
+```json
+{
+  "name": "dsh-llm-sandbox",
+  "image": "good-review/harness-sandbox:latest",
+  "entrypoint": ["/usr/local/bin/harness-entrypoint.sh"],
+  "workspace_dir": "/workspace",
+  "ttl_seconds": 1800,
+  "resources": {"cpu": "2", "memory": "4Gi"},
+  "env": {
+    "HARNESS_LLM_API_BASE": "http://172.17.0.1:19070/v1",
+    "HARNESS_LLM_MODEL": "qwen3.5-4B",
+    "HARNESS_LLM_CONTEXT_WINDOW": "32768",
+    "HARNESS_LLM_REASONING_EFFORT": "off",
+    "GOOD_REVIEW_API_KEY": "<模型网关API Key>",
+    "DSH_PERMISSION_MODE": "danger-full-access"
+  }
+}
+```
+
+**控制面网络可达性（WSL2 Docker runtime 重点）**：
+
+- 沙箱内的 `GOOD_REVIEW_URL`（取 `platform.public_base_url`）与 `HARNESS_LLM_API_BASE` 必须能从**沙箱容器**内访问。沙箱在 WSL2 的 docker bridge（默认网关 `172.17.0.1`）上时，可用 `http://172.17.0.1:<web_port>` 作为 `public_base_url`。
+- Windows + WSL2 下注意：**WSL2 及容器默认无法直连 Windows 主机端口**（Windows 防火墙拦截，Windows 能访问 `localhost:8080` 的 OpenSandbox 不代表反向也通）。不改防火墙的联调办法是用 Windows → WSL 的 SSH 反向隧道（WSL sshd 设 `GatewayPorts clientspecified`）：
+  ```bash
+  # 在 Windows 执行：把 WSL docker0 网关的 17091/19070 端口分别映射到 Windows 的 17091（控制面）与 9070（LLM）
+  ssh -N -R 172.17.0.1:17091:127.0.0.1:17091 -R 172.17.0.1:19070:127.0.0.1:9070 \
+    -i ~/.ssh/<wsl_key> -p 2222 xcxia@localhost
+  ```
+  若控制面本身直接跑在 WSL2 内（Linux 二进制），沙箱直接访问 `http://172.17.0.1:<web_port>` 即可，无需反向隧道。
+
+**一键联调验证脚本**：`scripts/verify_opensandbox_harness.py`（纯 Python 标准库）自动完成模板创建 → 会话创建 → LLM Run（写 `/workspace/hello.txt`）→ SSE 实时事件断言（`run.queued/run.started/tool.called/message.delta/run.completed`）→ 会话销毁：
+
+```bash
+HARNESS_BASE_URL=http://127.0.0.1:17091/v1 \
+HARNESS_TOKEN=<面板JWT或带权限API Key> \
+HARNESS_MODEL_BASE=http://172.17.0.1:19070/v1 \
+HARNESS_MODEL_NAME=qwen3.5-4B \
+HARNESS_MODEL_API_KEY=<模型网关API Key> \
+python scripts/verify_opensandbox_harness.py
+```
+
+2026-12-25 本机实测记录：控制面跑在 Windows 独立 schema（`web_port=17091`）+ SSH 反向隧道（`172.17.0.1:17091` / `172.17.0.1:19070`）+ Windows 本地 llama-server（`Qwen3.5-4B`）+ WSL2 OpenSandbox 1.3.1。结果：沙箱会话 1.1–1.7s 进入 `ready`；第 1 轮 Run 在 7.8s 内 `completed`（模型真实调用 `bash` 写入 `/workspace/hello.txt`，容器内实测文件为精确 10 字节 `harness-ok`），事件序列 `session.started → run.queued → run.started → tool.called → message.delta → run.completed` 完整入库且 SSE 回放正常；第 2 轮续聊通过 `harness_session_id` 恢复原会话并正确回答原文件内容；`DELETE` 会话后 OpenSandbox 沙箱列表为 0、容器台账均为 `stopped`，无残留容器。
+
 ## 关的时候
 
 收到 SIGINT / SIGTERM 后按固定顺序退：取消 ctx（在途 LLM 调用一起取消）→ 关 Web → 关指标 → 关 IM 入口 → 等工作空间里的 goroutine 退完（异步写队列要排空，否则最后几条消息丢）→ 关库 → 关 MCP 子进程 → 冲刷 trace。整体预算 10 秒。
