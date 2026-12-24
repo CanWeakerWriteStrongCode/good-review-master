@@ -54,6 +54,16 @@ type Config struct {
 	Files                 FilesConf
 	Harness               HarnessConf
 	Database              DatabaseConf
+	Platform              PlatformConf
+}
+
+// PlatformConf 云 Harness 平台 API 配置。
+type PlatformConf struct {
+	Enabled       bool   // 是否挂载 /v1 平台接口；默认 false
+	BasePath      string // API 前缀（默认 /v1）
+	DefaultTenant string // 默认租户 ID（默认 default）
+	DefaultApp    string // 默认 App ID（默认 good-review）
+	PublicBaseURL string // 对外公开回调基地址（供沙箱/接入方访问，可空）
 }
 
 // DatabaseConf PostgreSQL 连接信息（密码来自 secret.yaml / 环境变量）。

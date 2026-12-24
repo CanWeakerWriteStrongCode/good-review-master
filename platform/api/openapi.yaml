@@ -1,0 +1,106 @@
+openapi: 3.0.3
+info:
+  title: Cloud Harness Platform API
+  description: |
+    云 Harness 平台对外 API（P0 骨架）。
+    默认服务前缀为 `/v1`（由服务端 `platform.base_path` 决定，默认 `/v1`）。
+    所有响应携带 `X-Request-ID`；错误统一返回 HTTP 状态码与 `{code,type,message,request_id}` 信封。
+  version: 0.1.0
+servers:
+  - url: /v1
+tags:
+  - name: health
+  - name: platform
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: 平台接口健康检查
+      security: []
+      responses:
+        '200':
+          description: 平台服务可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthEnvelope'
+  /info:
+    get:
+      tags: [platform]
+      summary: 当前默认租户与接入信息
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 平台信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InfoEnvelope'
+        '401':
+          description: 未授权
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /openapi.yaml:
+    get:
+      tags: [platform]
+      summary: 获取 OpenAPI 契约（YAML）
+      security: []
+      responses:
+        '200':
+          description: OpenAPI YAML 文档
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ok
+        time:
+          type: integer
+          format: int64
+    HealthEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Health'
+        request_id:
+          type: string
+    Info:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+        app_id:
+          type: string
+        subject:
+          type: string
+    InfoEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Info'
+        request_id:
+          type: string
+    Error:
+      type: object
+      required: [code, type, message, request_id]
+      properties:
+        code:
+          type: string
+          example: UNAUTHORIZED
+        type:
+          type: string
+          example: auth_error
+        message:
+          type: string
+        request_id:
+          type: string

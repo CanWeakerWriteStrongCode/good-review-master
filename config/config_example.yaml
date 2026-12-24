@@ -361,6 +361,18 @@ harness:
   #   插件环境变量 GOOD_REVIEW_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
   workspace_root: "data/superagent-sessions"
 
+# ===== 云 Harness 平台 API（实验） =====
+# 默认关闭：不挂载 /v1 路由，不影响现有机器人与本地 harness。
+# 开启后挂载 /v1（默认 JWT 鉴权与面板同源 JWT_SECRET），并 seed 默认租户/默认 App。
+platform:
+  enabled: false
+  # API 前缀（不能以 /api、/internal、/gitproxy 等开头）
+  base_path: "/v1"
+  default_tenant: "default"
+  default_app: "good-review"
+  # 沙箱/外部接入方访问控制面的公开基地址（可选，如 https://harness.example.com）
+  public_base_url: ""
+
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。
 # 密码放 secret.yaml 的 database_password（可用环境变量 GOOD_REVIEW_DATABASE_PASSWORD 覆盖）。

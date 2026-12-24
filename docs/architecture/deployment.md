@@ -97,6 +97,17 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 - **项目知识通道（按需拉取模式）**：聊天历史通过内嵌 MCP 的 `search_project_messages` / `get_message_context` 查询（限当前 `scope` 所属群窗口）。后台 `projectworkspace` worker 只把群文件、群图片投影到窗口 `knowledge/files/`、`knowledge/images/` 和 `manifest.json`（启动一次 + 每 2 分钟增量），**不再预同步或定期更新云文档与代码仓库**——窗口 `knowledge/docs/` 与 `code/` 初始保持干净。模型看项目云文档先用内嵌 MCP 的 `list_project_docs` / `search_project_docs` 查清单（`read_project_doc` 仅作不落盘快速预览），再用 harness 本机插件工具 `download_project_doc`（传相对 `path`）按需下载：插件按调用会话自动识别 `scope`（根会话 `r<id>`、子代理 `t<id>`），携带 `harness_token` 调 Go 内部接口 `POST /internal/knowledge/doc/download`，由 Go 服务端校验 `scope` 与项目映射、解密 SK/STS 后经 S3 拉取字节流返回，插件在 harness 本机原子写入 `<cwd>/knowledge/docs/<path>` 并只回给模型本地路径/大小/SHA256（二进制或大文件也能拉，凭据不进模型上下文）。模型想看代码仓库时调插件本地工具 `pull_project_code`：插件向 Go `POST /internal/knowledge/repo/proxy-url` 取带短期令牌的 git 代理地址（`http://<scope>:<令牌>@<go-host>/gitproxy/repo`，令牌 HMAC 绑定 scope+项目+过期时间，不是真实仓库凭据），在 harness 本机执行原生 `git clone` 把仓库拉到 `<cwd>/code/` 并把 `origin` 配成该代理地址。之后沙箱内可直接运行原生 git 命令（`git fetch / pull / checkout / merge / commit / push`），无需专用工具：`GET /gitproxy/repo/info/refs`、`POST /gitproxy/repo/git-upload-pack`、`POST /gitproxy/repo/git-receive-pack` 由 Go 代理校验令牌与 scope 后流式转发到上游——https/http 上游直接转发并注入项目 Token（客户端代理令牌绝不透传上游），ssh / 本机路径上游由 Go 起 `git-upload-pack` / `git-receive-pack` 子进程桥接 stdin/stdout（SSH 私钥只在 Go 临时文件里存在、用完即删）。真实 git 凭据从头到尾不出 Go 进程、不进模型上下文。代理对 receive-pack 解析 pkt-line 命令做推送策略：仅允许 `refs/heads/*`、禁止删除远端分支、禁止直推受保护分支（项目弹窗「受保护分支」填写 `main,master`，对应 knowledge JSON 的 `repo_protected_branches`），并记录审计日志（管理端 `GET /api/gitproxy/audits?project_id=&limit=` 查询最近 500 条内存环形记录，项目卡片「审计」按钮可查看拉取/推送/策略拒绝明细）；`git://` 协议不支持，保存与代理都会提示改用 https:// 或 ssh://；代理令牌 24 小时过期，git 报 401/认证失败时重新调用 `pull_project_code` 刷新 `origin` 即可（`push_project_code` 为等价于原生 `git push origin <branch>` 的便捷封装）。本地 harness 与跨机云 harness 走同一套“Go 代理 + harness 本机原生 git”链路：云 harness 只需能访问 Go（`GOOD_REVIEW_URL` + `GOOD_REVIEW_HARNESS_TOKEN` 用于取代理地址），无需直连内网 git 或 MinIO，Go 本机路径仓库也可用。对象存储 SK/STS Token 与 `repo_credential` Token/私钥均以 AES-256-GCM（`enc:v1:`）加密落库，密钥取 `secret.yaml` 的 `credential_encryption_key`（或环境变量 `GOOD_REVIEW_CREDENTIAL_ENCRYPTION_KEY`，未配置回退 `jwt_secret`），上线后不可随意更换。RAG 目前仅保存配置，尚未实现检索消费者。
 - **沙箱**：`harness.sandbox_mode` 支持 `read-only` / `workspace-write` / `danger-full-access`，按平台分别配置 `sandbox_mode.windows` 与 `sandbox_mode.linux`（也兼容旧的单值写法）：Linux 默认 `workspace-write`（macOS 等非 Windows 也取 `linux`），Windows 默认 `danger-full-access`——Windows 的 `workspace-write` 依赖 ACL 标签与 `SeSecurityPrivilege`，未提权账号会准备失败；修改该配置后必须手动重启 harness 才生效。
 
+## 云 Harness 平台 API（/v1，P0 骨架）
+
+- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v24**，新增 `tenants`、`apps` 两张平台表（纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
+- 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
+- 接口：
+  - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
+  - `GET {base_path}/openapi.yaml`：OpenAPI 契约文档。
+  - `GET {base_path}/info`：受保护接口，当前要求面板 JWT（`Authorization: Bearer <jwt>`，与 `/api/login` 同一 `jwt_secret`）。
+- 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
+- 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
+
 ## 关的时候
 
 收到 SIGINT / SIGTERM 后按固定顺序退：取消 ctx（在途 LLM 调用一起取消）→ 关 Web → 关指标 → 关 IM 入口 → 等工作空间里的 goroutine 退完（异步写队列要排空，否则最后几条消息丢）→ 关库 → 关 MCP 子进程 → 冲刷 trace。整体预算 10 秒。

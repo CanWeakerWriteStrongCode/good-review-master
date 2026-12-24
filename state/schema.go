@@ -20,7 +20,7 @@ const (
 	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
 	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
 	// 需要另外补显式迁移步骤。
-	schemaVersion = 23
+	schemaVersion = 24
 
 	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
 	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
@@ -389,6 +389,23 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at       BIGINT NOT NULL,
 			UNIQUE (task_id, doc_name)
 		)`,
+			// 云 Harness 平台多租户模型（v24 新增，纯加法）：平台表只存 tenant_id/app_id，
+			// 不感知 good-review 的群/项目业务语义；默认租户/App 在 platform.enabled=true 时 seed。
+			`CREATE TABLE IF NOT EXISTS tenants (
+			id         TEXT PRIMARY KEY,
+			name       TEXT NOT NULL DEFAULT '',
+			status     TEXT NOT NULL DEFAULT 'active',
+			created_at BIGINT NOT NULL
+		)`,
+			`CREATE TABLE IF NOT EXISTS apps (
+			id          TEXT NOT NULL,
+			tenant_id   TEXT NOT NULL REFERENCES tenants(id),
+			name        TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			status      TEXT NOT NULL DEFAULT 'active',
+			created_at  BIGINT NOT NULL,
+			PRIMARY KEY (tenant_id, id)
+		)`,
 			// schema_meta 只存一行：结构版本。最后插入，保证前面的表都建成功。
 			`CREATE TABLE IF NOT EXISTS schema_meta (
 			id      INTEGER PRIMARY KEY CHECK (id = 1),
@@ -429,6 +446,7 @@ func migrate(db *gorm.DB, where string) error {
 			`CREATE INDEX IF NOT EXISTS idx_message_images_sha ON message_images(sha256)`,
 			`CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id)`,
 			`CREATE INDEX IF NOT EXISTS idx_task_artifacts_project ON task_artifacts(project_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_apps_tenant ON apps(tenant_id)`,
 		}
 		for _, statement := range indexes {
 			if err := tx.Exec(statement).Error; err != nil {

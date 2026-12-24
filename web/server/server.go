@@ -93,6 +93,8 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 	s.registerHarnessInternalRoutes(engine)
 	// git smart HTTP 凭证代理（/gitproxy/*）：沙箱内原生 git 通过短期代理令牌访问项目代码仓库
 	s.registerGitProxyRoute(engine)
+	// 云 Harness 平台 API（/v1，platform.enabled=true 时挂载）
+	s.registerPlatformRoutes(engine)
 
 	// API 路由
 	apiGroup := engine.Group("/api")

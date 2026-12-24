@@ -102,6 +102,7 @@ func assemble(sections *sections) *Config {
 			Servers:           servers,
 		},
 		Pipeline: sections.Pipeline.convert(),
+		Platform: sections.Platform.convert(),
 		Assets:   sections.Assets.convert(),
 		Files:    sections.Files.convert(),
 		Harness:  sections.Harness.convert(),

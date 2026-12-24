@@ -1,0 +1,97 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// platformSection 云 Harness 平台 API 配置（config.yaml 的 platform 段）。
+//
+// 默认 enabled=false：不挂载 /v1 路由，现有 good-review 行为完全不变。
+type platformSection struct {
+	Enabled       bool   `yaml:"enabled"`
+	BasePath      string `yaml:"base_path"`
+	DefaultTenant string `yaml:"default_tenant"`
+	DefaultApp    string `yaml:"default_app"`
+	PublicBaseURL string `yaml:"public_base_url"`
+}
+
+const (
+	defaultPlatformBasePath = "/v1"
+	defaultPlatformTenant   = "default"
+	defaultPlatformApp      = "good-review"
+)
+
+// platformReservedPrefixes 平台 API base_path 不能占用的顶层前缀。
+var platformReservedPrefixes = []string{"/api", "/internal", "/gitproxy", "/healthz", "/readyz"}
+
+func (s *platformSection) Name() string { return "platform" }
+
+func (s *platformSection) Unmarshal(document *yaml.Node) error {
+	return decodeSection(document, s.Name(), s)
+}
+
+func (s *platformSection) SetDefaults() {
+	s.BasePath = strings.TrimSpace(s.BasePath)
+	if s.BasePath == "" {
+		s.BasePath = defaultPlatformBasePath
+	}
+	s.BasePath = strings.TrimRight(s.BasePath, "/")
+	s.DefaultTenant = strings.TrimSpace(s.DefaultTenant)
+	if s.DefaultTenant == "" {
+		s.DefaultTenant = defaultPlatformTenant
+	}
+	s.DefaultApp = strings.TrimSpace(s.DefaultApp)
+	if s.DefaultApp == "" {
+		s.DefaultApp = defaultPlatformApp
+	}
+	s.PublicBaseURL = strings.TrimRight(strings.TrimSpace(s.PublicBaseURL), "/")
+}
+
+func (s *platformSection) Validate() error {
+	if !strings.HasPrefix(s.BasePath, "/") || s.BasePath == "/" || strings.Contains(s.BasePath, "//") {
+		return fmt.Errorf("platform.base_path 必须是以 / 开头的非根路径（当前 %q），例如 /v1", s.BasePath)
+	}
+	for _, prefix := range platformReservedPrefixes {
+		if s.BasePath == prefix || strings.HasPrefix(s.BasePath, prefix+"/") {
+			return fmt.Errorf("platform.base_path 不能与现有前缀 %s 冲突（当前 %q）", prefix, s.BasePath)
+		}
+	}
+	if !validPlatformIdentifier(s.DefaultTenant) {
+		return fmt.Errorf("platform.default_tenant 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.DefaultTenant)
+	}
+	if !validPlatformIdentifier(s.DefaultApp) {
+		return fmt.Errorf("platform.default_app 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.DefaultApp)
+	}
+	if s.PublicBaseURL != "" {
+		if err := validateEndpoint("platform.public_base_url", s.PublicBaseURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validPlatformIdentifier(v string) bool {
+	if len(v) == 0 || len(v) > 64 {
+		return false
+	}
+	for i, r := range v {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-'
+		if !ok || (i == 0 && (r == '_' || r == '-')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *platformSection) convert() PlatformConf {
+	return PlatformConf{
+		Enabled:       s.Enabled,
+		BasePath:      s.BasePath,
+		DefaultTenant: s.DefaultTenant,
+		DefaultApp:    s.DefaultApp,
+		PublicBaseURL: s.PublicBaseURL,
+	}
+}
