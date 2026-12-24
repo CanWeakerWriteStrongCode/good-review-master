@@ -1,0 +1,79 @@
+// Package sandbox 提供云 Harness 平台计算面抽象（SandboxProvider）。
+//
+// 平台只依赖 SandboxProvider 接口：本地进程、Docker、OpenSandbox、agent-sandbox、
+// E2B 都是它的实现，避免控制面绑定单一沙箱后端。
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// ErrUnsupported 表示当前 Provider 不支持该可选能力。
+var ErrUnsupported = errors.New("sandbox: operation not supported by provider")
+
+// SandboxResources 描述沙箱资源上限。
+type SandboxResources struct {
+	CPU      string // 如 "500m"、"1"
+	Memory   string // 如 "512Mi"、"1Gi"
+	PIDsHint int    // 预留：进程数上限提示，后端不支持时忽略
+}
+
+// SandboxNetwork 描述沙箱网络策略。
+type SandboxNetwork struct {
+	// EgressAllow 允许的出站域名/IP 白名单；为空表示由后端默认策略决定。
+	EgressAllow []string
+}
+
+// SandboxSpec 描述一次 harness 沙箱启动所需的信息。
+type SandboxSpec struct {
+	SessionKey   string            // 会话唯一键：tenant/app/session_key
+	Image        string            // 镜像 URI（必填）
+	Entrypoint   []string          // 可选入口命令；为空用 Provider 默认
+	WorkspaceDir string            // 沙箱内工作目录（存在则确保创建）
+	Env          map[string]string // 环境变量（不应包含真实长期凭据）
+	Resources    SandboxResources
+	Network      SandboxNetwork
+	TTL          time.Duration // 空闲/最长存活时间；<=0 用 Provider 默认
+	Metadata     map[string]string
+}
+
+// SandboxHandle 是启动成功后的沙箱句柄。
+type SandboxHandle struct {
+	ID        string
+	Endpoint  string // 可选：直连端点（execd 或业务端口），无则为空
+	StartedAt time.Time
+}
+
+// SandboxStatus 沙箱当前状态。
+type SandboxStatus struct {
+	ID      string
+	State   string // pending / running / paused / stopping / stopped / failed / unknown
+	Reason  string
+	Message string
+}
+
+// ExecResult 一次命令执行的结果。
+// 进程非零退出码通过 ExitCode 表达，不作为 Go error 返回；
+// error 仅表示沙箱不可达、请求失败或执行流异常中断。
+type ExecResult struct {
+	ExitCode int
+	Stdout   string
+	Stderr   string
+}
+
+// SandboxProvider 平台计算面抽象。
+//
+// 除 Name/Start/Stop/Status 外的能力（Exec/Logs/CopyIn/CopyOut）属于可选能力，
+// 调用方在调用前应允许 ErrUnsupported 并做降级。
+type SandboxProvider interface {
+	Name() string
+	Start(ctx context.Context, spec SandboxSpec) (*SandboxHandle, error)
+	Stop(ctx context.Context, id string) error
+	Status(ctx context.Context, id string) (SandboxStatus, error)
+	Exec(ctx context.Context, id string, cmd []string) (ExecResult, error)
+	Logs(ctx context.Context, id string, tail int) (string, error)
+	CopyIn(ctx context.Context, id, srcPath, dstPath string) error
+	CopyOut(ctx context.Context, id, srcPath, dstPath string) error
+}

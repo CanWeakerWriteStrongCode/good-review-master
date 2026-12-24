@@ -1,0 +1,350 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	opensandbox "github.com/alibaba/OpenSandbox/sdks/sandbox/go"
+)
+
+// OpenSandboxConfig OpenSandboxProvider 配置。
+type OpenSandboxConfig struct {
+	// Domain 服务地址，如 "localhost:8080"（默认取环境变量 OPEN_SANDBOX_DOMAIN 或 "localhost:8080"）。
+	Domain string
+	// Protocol "http" 或 "https"（默认取 OPEN_SANDBOX_PROTOCOL 或 "http"）。
+	Protocol string
+	// APIKey OpenSandbox server 的 API Key（默认取 OPEN_SANDBOX_API_KEY）。
+	APIKey string
+	// DefaultImage 未在 Spec 指定 Image 时的兜底镜像。
+	DefaultImage string
+	// DefaultTTL 未在 Spec 指定 TTL 时的默认存活时间（默认 30 分钟）。
+	DefaultTTL time.Duration
+	// RequestTimeout 非流式 HTTP 请求超时（默认 60s）。
+	RequestTimeout time.Duration
+	// HTTPClient 可选自定义 HTTP 客户端。
+	HTTPClient *http.Client
+}
+
+// OpenSandboxProvider 基于 alibaba/OpenSandbox 的 SandboxProvider 实现。
+//
+// 本地开发可接 OpenSandbox 的 Docker runtime（无需 K8s），生产规模化后
+// OpenSandbox 切到 K8s runtime 时本 Provider 无需改动。
+type OpenSandboxProvider struct {
+	cfg       OpenSandboxConfig
+	conn      opensandbox.ConnectionConfig
+	lifecycle *opensandbox.LifecycleClient
+
+	mu      sync.Mutex
+	handles map[string]*opensandbox.Sandbox
+}
+
+// NewOpenSandboxProvider 构造 OpenSandboxProvider。
+func NewOpenSandboxProvider(cfg OpenSandboxConfig) *OpenSandboxProvider {
+	if strings.TrimSpace(cfg.Domain) == "" {
+		cfg.Domain = strings.TrimSpace(os.Getenv("OPEN_SANDBOX_DOMAIN"))
+	}
+	if cfg.Domain == "" {
+		cfg.Domain = "localhost:8080"
+	}
+	if strings.TrimSpace(cfg.Protocol) == "" {
+		cfg.Protocol = strings.TrimSpace(os.Getenv("OPEN_SANDBOX_PROTOCOL"))
+	}
+	if cfg.Protocol == "" {
+		cfg.Protocol = "http"
+	}
+	if cfg.APIKey == "" {
+		cfg.APIKey = os.Getenv("OPEN_SANDBOX_API_KEY")
+	}
+	if cfg.DefaultTTL <= 0 {
+		cfg.DefaultTTL = 30 * time.Minute
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = 60 * time.Second
+	}
+
+	baseURL := strings.TrimRight(cfg.Protocol+"://"+cfg.Domain, "/") + "/v1"
+	p := &OpenSandboxProvider{
+		cfg: cfg,
+		conn: opensandbox.ConnectionConfig{
+			Domain:         cfg.Domain,
+			Protocol:       cfg.Protocol,
+			APIKey:         cfg.APIKey,
+			RequestTimeout: cfg.RequestTimeout,
+			HTTPClient:     cfg.HTTPClient,
+		},
+		lifecycle: opensandbox.NewLifecycleClient(baseURL, cfg.APIKey),
+		handles:   make(map[string]*opensandbox.Sandbox),
+	}
+	return p
+}
+
+// Name 实现 SandboxProvider。
+func (p *OpenSandboxProvider) Name() string { return "opensandbox" }
+
+// Start 实现 SandboxProvider。
+func (p *OpenSandboxProvider) Start(ctx context.Context, spec SandboxSpec) (*SandboxHandle, error) {
+	opts := p.buildCreateOptions(spec)
+	sbx, err := opensandbox.CreateSandbox(ctx, p.conn, opts)
+	if err != nil {
+		return nil, fmt.Errorf("opensandbox create sandbox: %w", err)
+	}
+
+	p.mu.Lock()
+	p.handles[sbx.ID()] = sbx
+	p.mu.Unlock()
+
+	// 指定了工作目录时确保存在；失败则尽力回收已创建沙箱，避免泄漏。
+	if dir := strings.TrimSpace(spec.WorkspaceDir); dir != "" {
+		if _, err := p.Exec(ctx, sbx.ID(), []string{"mkdir", "-p", dir}); err != nil {
+			_ = p.Stop(context.Background(), sbx.ID())
+			return nil, fmt.Errorf("opensandbox prepare workspace %s: %w", dir, err)
+		}
+	}
+
+	handle := &SandboxHandle{ID: sbx.ID(), StartedAt: time.Now()}
+	if ep, err := p.lifecycle.GetEndpoint(ctx, sbx.ID(), opensandbox.DefaultExecdPort, nil); err == nil && ep != nil {
+		handle.Endpoint = ep.Endpoint
+	}
+	return handle, nil
+}
+
+// Stop 实现 SandboxProvider（删除沙箱；不存在视为已停止）。
+func (p *OpenSandboxProvider) Stop(ctx context.Context, id string) error {
+	p.mu.Lock()
+	sbx := p.handles[id]
+	delete(p.handles, id)
+	p.mu.Unlock()
+
+	var err error
+	if sbx != nil {
+		err = sbx.Kill(ctx)
+	} else {
+		err = p.lifecycle.DeleteSandbox(ctx, id)
+	}
+	if err != nil && !isNotFound(err) {
+		return fmt.Errorf("opensandbox stop sandbox %s: %w", id, err)
+	}
+	return nil
+}
+
+// Status 实现 SandboxProvider。
+func (p *OpenSandboxProvider) Status(ctx context.Context, id string) (SandboxStatus, error) {
+	info, err := p.lifecycle.GetSandbox(ctx, id)
+	if err != nil {
+		if isNotFound(err) {
+			return SandboxStatus{ID: id, State: "stopped", Reason: "not_found"}, nil
+		}
+		return SandboxStatus{}, fmt.Errorf("opensandbox status sandbox %s: %w", id, err)
+	}
+	return SandboxStatus{
+		ID:      info.ID,
+		State:   mapState(info.Status.State),
+		Reason:  info.Status.Reason,
+		Message: info.Status.Message,
+	}, nil
+}
+
+// Exec 实现 SandboxProvider，使用 argv 方式执行命令。
+func (p *OpenSandboxProvider) Exec(ctx context.Context, id string, cmd []string) (ExecResult, error) {
+	if len(cmd) == 0 {
+		return ExecResult{}, errors.New("sandbox exec: empty command")
+	}
+	sbx, err := p.getSandbox(ctx, id)
+	if err != nil {
+		return ExecResult{}, err
+	}
+
+	ex, err := sbx.RunCommandWithOpts(ctx, opensandbox.RunCommandRequest{Argv: cmd}, nil)
+	if ex == nil {
+		return ExecResult{}, fmt.Errorf("opensandbox exec: %w", err)
+	}
+
+	var sb strings.Builder
+	for _, line := range ex.Stdout {
+		sb.WriteString(line.Text)
+		if !strings.HasSuffix(line.Text, "\n") {
+			sb.WriteByte('\n')
+		}
+	}
+	var errb strings.Builder
+	for _, line := range ex.Stderr {
+		errb.WriteString(line.Text)
+		if !strings.HasSuffix(line.Text, "\n") {
+			errb.WriteByte('\n')
+		}
+	}
+	if ex.Error != nil && ex.ExitCode == nil {
+		msg := strings.TrimSpace(ex.Error.Value)
+		if msg == "" {
+			msg = ex.Error.Name
+		}
+		errb.WriteString(msg)
+		errb.WriteByte('\n')
+		return ExecResult{ExitCode: -1, Stdout: sb.String(), Stderr: errb.String()},
+			fmt.Errorf("opensandbox exec failed: %s: %s", ex.Error.Name, ex.Error.Value)
+	}
+	if err != nil && ex.Complete == nil && ex.Error == nil {
+		return ExecResult{}, fmt.Errorf("opensandbox exec stream: %w", err)
+	}
+
+	res := ExecResult{ExitCode: 0, Stdout: sb.String(), Stderr: errb.String()}
+	if ex.ExitCode != nil {
+		res.ExitCode = *ex.ExitCode
+	}
+	return res, nil
+}
+
+// Logs 实现 SandboxProvider。当前 OpenSandbox 容器日志需通过 diagnostic API 或 Docker 拉取，
+// 这里先返回 ErrUnsupported，调用方按需降级。
+func (p *OpenSandboxProvider) Logs(_ context.Context, _ string, _ int) (string, error) {
+	return "", ErrUnsupported
+}
+
+// CopyIn 实现 SandboxProvider：把控制面本地文件上传到沙箱指定路径。
+func (p *OpenSandboxProvider) CopyIn(ctx context.Context, id, srcPath, dstPath string) error {
+	if strings.TrimSpace(srcPath) == "" || strings.TrimSpace(dstPath) == "" {
+		return errors.New("sandbox CopyIn: srcPath/dstPath 不能为空")
+	}
+	sbx, err := p.getSandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if dir := path.Dir(dstPath); dir != "." && dir != "/" {
+		res, execErr := p.Exec(ctx, id, []string{"mkdir", "-p", dir})
+		if execErr != nil {
+			return fmt.Errorf("opensandbox CopyIn mkdir %s: %w", dir, execErr)
+		}
+		if res.ExitCode != 0 {
+			return fmt.Errorf("opensandbox CopyIn mkdir %s exit=%d: %s", dir, res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+	}
+
+	if err := sbx.UploadFile(ctx, f, opensandbox.UploadFileOptions{
+		FileName: filepath.Base(srcPath),
+		Metadata: opensandbox.FileMetadata{Path: dstPath, Mode: 0o644},
+	}); err != nil {
+		return fmt.Errorf("opensandbox upload %s -> %s: %w", srcPath, dstPath, err)
+	}
+	return nil
+}
+
+// CopyOut 实现 SandboxProvider：把沙箱内文件下载到控制面本地路径。
+func (p *OpenSandboxProvider) CopyOut(ctx context.Context, id, srcPath, dstPath string) error {
+	if strings.TrimSpace(srcPath) == "" || strings.TrimSpace(dstPath) == "" {
+		return errors.New("sandbox CopyOut: srcPath/dstPath 不能为空")
+	}
+	sbx, err := p.getSandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	resp, err := sbx.DownloadFileResponse(ctx, srcPath, "")
+	if err != nil {
+		return fmt.Errorf("opensandbox download %s: %w", srcPath, err)
+	}
+	defer resp.Body.Close()
+
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, resp.Body)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return fmt.Errorf("opensandbox write local file %s: %w", dstPath, copyErr)
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return nil
+}
+
+// buildCreateOptions 把平台 SandboxSpec 翻译成 OpenSandbox 请求参数。
+func (p *OpenSandboxProvider) buildCreateOptions(spec SandboxSpec) opensandbox.SandboxCreateOptions {
+	image := strings.TrimSpace(spec.Image)
+	if image == "" {
+		image = p.cfg.DefaultImage
+	}
+	ttlSeconds := int(spec.TTL / time.Second)
+	if spec.TTL <= 0 || ttlSeconds <= 0 {
+		ttlSeconds = int(p.cfg.DefaultTTL / time.Second)
+	}
+
+	opts := opensandbox.SandboxCreateOptions{
+		Image:          image,
+		Entrypoint:     spec.Entrypoint,
+		TimeoutSeconds: &ttlSeconds,
+		Env:            spec.Env,
+		Metadata:       spec.Metadata,
+		ResourceLimits: opensandbox.ResourceLimits{},
+	}
+	if cpu := strings.TrimSpace(spec.Resources.CPU); cpu != "" {
+		opts.ResourceLimits["cpu"] = cpu
+	}
+	if mem := strings.TrimSpace(spec.Resources.Memory); mem != "" {
+		opts.ResourceLimits["memory"] = mem
+	}
+	// 未指定资源规格时，nil 让 SDK 使用其默认 ResourceLimits。
+	if len(opts.ResourceLimits) == 0 {
+		opts.ResourceLimits = nil
+	}
+	return opts
+}
+
+func (p *OpenSandboxProvider) getSandbox(ctx context.Context, id string) (*opensandbox.Sandbox, error) {
+	p.mu.Lock()
+	sbx := p.handles[id]
+	p.mu.Unlock()
+	if sbx != nil {
+		return sbx, nil
+	}
+	connected, err := opensandbox.ConnectSandbox(ctx, p.conn, id)
+	if err != nil {
+		return nil, fmt.Errorf("opensandbox connect sandbox %s: %w", id, err)
+	}
+	p.mu.Lock()
+	p.handles[id] = connected
+	p.mu.Unlock()
+	return connected, nil
+}
+
+func mapState(s opensandbox.SandboxState) string {
+	switch s {
+	case opensandbox.StatePending:
+		return "pending"
+	case opensandbox.StateRunning:
+		return "running"
+	case opensandbox.StatePaused, opensandbox.StatePausing:
+		return "paused"
+	case opensandbox.StateStopping:
+		return "stopping"
+	case opensandbox.StateTerminated:
+		return "stopped"
+	case opensandbox.StateFailed:
+		return "failed"
+	default:
+		return "unknown"
+	}
+}
+
+func isNotFound(err error) bool {
+	var apiErr *opensandbox.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
