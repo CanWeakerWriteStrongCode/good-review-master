@@ -250,6 +250,34 @@ func TestGit代理原生克隆提交推送与策略(t *testing.T) {
 	if resp2.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("错误令牌应 401，实际 %d", resp2.StatusCode)
 	}
+
+	// 8) 审计记录：包含 fetch/push 成功与策略拒绝（403），按项目过滤且支持 limit
+	audits := svc.RecentGitProxyAudits("p1", 200)
+	sawFetch, sawPush, sawDenied := false, false, false
+	for _, a := range audits {
+		if a.Action == "fetch" && a.Status == 200 {
+			sawFetch = true
+		}
+		if a.Action == "push" && a.Status == 200 && len(a.Refs) > 0 {
+			for _, r := range a.Refs {
+				if r == "refs/heads/feat/ai-work" {
+					sawPush = true
+				}
+			}
+		}
+		if a.Action == "push" && a.Status == 403 && strings.Contains(a.Error, "受保护") {
+			sawDenied = true
+		}
+	}
+	if !sawFetch || !sawPush || !sawDenied {
+		t.Fatalf("审计记录不完整：fetch=%v push=%v denied=%v audits=%+v", sawFetch, sawPush, sawDenied, audits)
+	}
+	if got := svc.RecentGitProxyAudits("p2", 50); len(got) != 0 {
+		t.Fatalf("按其他项目过滤应无记录，实际 %+v", got)
+	}
+	if got := svc.RecentGitProxyAudits("p1", 1); len(got) != 1 {
+		t.Fatalf("limit=1 应只返回 1 条，实际 %d", len(got))
+	}
 }
 
 func TestGit代理HTTP上游转发注入凭据且不透传客户端令牌(t *testing.T) {

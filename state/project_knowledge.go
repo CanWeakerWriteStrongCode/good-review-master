@@ -45,7 +45,7 @@ var (
 // ValidateRepoURL 校验代码仓库地址；空串表示未配置，返回 nil。
 //
 // 允许：
-//   - https:// / http:// / ssh:// / git:// / file://
+//   - https:// / http:// / ssh:// / file://（git:// 不支持，提示改用 https/ssh）
 //   - SCP 风格 git@host:path
 //   - 本机绝对路径（如 /srv/repo 或 D:/repo 或 D:\repo）
 //
@@ -70,7 +70,10 @@ func ValidateRepoURL(raw string) error {
 		return errors.New("repo_url 不能以 - 开头")
 	}
 	lower := strings.ToLower(raw)
-	for _, scheme := range []string{"https://", "http://", "ssh://", "git://", "file://"} {
+	if strings.HasPrefix(lower, "git://") {
+		return errors.New("repo_url 不支持 git:// 协议，请改用 https:// 或 ssh://（私有仓库请配置 Token 或 SSH 私钥）")
+	}
+	for _, scheme := range []string{"https://", "http://", "ssh://", "file://"} {
 		if !strings.HasPrefix(lower, scheme) {
 			continue
 		}
@@ -110,7 +113,7 @@ func ValidateRepoURL(raw string) error {
 	if filepath.IsAbs(raw) || drivePathPattern.MatchString(raw) || strings.HasPrefix(raw, "/") {
 		return nil
 	}
-	return errors.New("repo_url 只支持 https://、http://、ssh://、git://、file://、git@host:path 或本机绝对路径")
+	return errors.New("repo_url 只支持 https://、http://、ssh://、file://、git@host:path 或本机绝对路径（git:// 请改用 https 或 ssh）")
 }
 
 // ValidateRepoRef 校验可选的分支/标签/提交引用；空 = 仓库默认分支。

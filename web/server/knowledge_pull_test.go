@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"good-review-master/knowledge"
+	"good-review-master/mcpserver"
 	"good-review-master/secretbox"
 	"good-review-master/state"
 
@@ -167,5 +172,117 @@ func Test内部代理地址接口与Git代理路由鉴权(t *testing.T) {
 	engine.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusUnauthorized {
 		t.Fatalf("错误令牌访问 gitproxy 应 401，实际 %d: %s", rec3.Code, rec3.Body.String())
+	}
+}
+
+func TestGit代理审计接口(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("未找到 git")
+	}
+	env := newAdminTestEnv(t)
+	st := env.server.harnessStore()
+
+	// 准备一个本地 bare 仓库（含一个提交）作为代理上游
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	bare := filepath.Join(base, "origin.git")
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v 失败：%v\n%s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "init", "-b", "main")
+	run(work, "config", "user.email", "t@t")
+	run(work, "config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "add", ".")
+	run(work, "commit", "-m", "init")
+	run(base, "clone", "--bare", work, bare)
+
+	p, err := st.SaveProject(state.Project{ProjectID: "proj_audit", Name: "审计项目", Status: state.ProjectStatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MapGroup("proj_audit", "ws1", "g_audit", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetHarnessSession("ws1", "g_audit", "sess-audit-1"); err != nil {
+		t.Fatal(err)
+	}
+	gs, ok, err := st.GroupSettingsOf("ws1", "g_audit")
+	if err != nil || !ok {
+		t.Fatalf("GroupSettingsOf: ok=%v err=%v", ok, err)
+	}
+	enc, err := state.EncryptProjectKnowledgeSecrets(state.ProjectKnowledgeConfig{
+		RepoURL: "file:///" + filepath.ToSlash(bare),
+	}, secretbox.DeriveKey("test-credential-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawKc, _ := json.Marshal(enc)
+	p.Knowledge = string(rawKc)
+	if _, err := st.SaveProject(p); err != nil {
+		t.Fatal(err)
+	}
+
+	env.server.registerGitProxyRoute(env.engine)
+	ts := httptest.NewServer(env.engine)
+	defer ts.Close()
+	svc, err := env.server.pullKnowledgeService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.ProxyURLForScope(mcpserver.KnowledgeScope{Scope: state.RootRef(gs.ID)}, ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 触发一次真实的经代理 ls-remote（产生 fetch 审计记录）
+	cmd := exec.Command("git", "ls-remote", info.URL)
+	envVars := make([]string, 0, len(os.Environ())+2)
+	for _, kv := range os.Environ() {
+		k := strings.SplitN(kv, "=", 2)[0]
+		if k == "HTTP_PROXY" || k == "HTTPS_PROXY" || k == "http_proxy" || k == "https_proxy" {
+			continue
+		}
+		envVars = append(envVars, kv)
+	}
+	cmd.Env = append(envVars, "GIT_TERMINAL_PROMPT=0", "NO_PROXY=*", "no_proxy=*")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("经代理 ls-remote 失败：%v\n%s", err, out)
+	}
+
+	res := env.do(t, http.MethodGet, "/api/gitproxy/audits?project_id=proj_audit&limit=10", nil)
+	if res.Code != 200 {
+		t.Fatalf("审计接口应 200，实际 %+v", res)
+	}
+	data := decodeData[struct {
+		Items []knowledge.GitProxyAudit `json:"items"`
+	}](t, res)
+	if len(data.Items) == 0 {
+		t.Fatal("审计接口应返回至少一条代理记录")
+	}
+	first := data.Items[0]
+	if first.ProjectID != "proj_audit" || first.Action != "fetch" || first.Status != 200 || first.Scope != state.RootRef(gs.ID) {
+		t.Fatalf("审计记录字段不对：%+v", first)
+	}
+	// 过滤其他项目应返回空
+	res2 := env.do(t, http.MethodGet, "/api/gitproxy/audits?project_id=other_proj", nil)
+	data2 := decodeData[struct {
+		Items []knowledge.GitProxyAudit `json:"items"`
+	}](t, res2)
+	if len(data2.Items) != 0 {
+		t.Fatalf("其他项目不应有审计记录：%+v", data2.Items)
 	}
 }

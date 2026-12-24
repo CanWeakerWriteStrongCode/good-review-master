@@ -210,7 +210,7 @@ func (s *Service) ServeGitProxy(w http.ResponseWriter, r *http.Request) {
 			refs = append(refs, cmd.Ref)
 		}
 		if polErr := checkPushPolicy(kc, cmds); polErr != nil {
-			auditGitProxy(scopeStr, resolved.ProjectID, service, suffix, refs, http.StatusForbidden, time.Since(start), polErr.Error())
+			s.auditGitProxy(scopeStr, resolved.ProjectID, service, suffix, refs, http.StatusForbidden, time.Since(start), polErr.Error())
 			writeGitPolicyError(w, service, cmds, caps, polErr.Error())
 			return
 		}
@@ -227,17 +227,40 @@ func (s *Service) ServeGitProxy(w http.ResponseWriter, r *http.Request) {
 		status, opErr = s.bridgeGitProcess(w, r, dec.RepoURL, dec.RepoCredential, suffix, service)
 	default:
 		status = http.StatusBadRequest
-		opErr = errors.New("该仓库地址协议暂不支持通过代理访问（支持 https/http、ssh、git@host:path 或本机路径；git:// 请改用 https 或 ssh）")
+		if strings.HasPrefix(strings.ToLower(dec.RepoURL), "git://") {
+			opErr = errors.New("git:// 协议不支持经代理访问，请改用 https:// 或 ssh:// 仓库地址")
+		} else {
+			opErr = errors.New("该仓库地址协议暂不支持通过代理访问（支持 https/http、ssh、git@host:path 或本机路径）")
+		}
 		http.Error(w, opErr.Error(), status)
 	}
 	errMsg := ""
 	if opErr != nil {
 		errMsg = opErr.Error()
 	}
-	auditGitProxy(scopeStr, resolved.ProjectID, service, suffix, refs, status, time.Since(start), errMsg)
+	s.auditGitProxy(scopeStr, resolved.ProjectID, service, suffix, refs, status, time.Since(start), errMsg)
 }
 
-func auditGitProxy(scope, projectID, service, op string, refs []string, status int, dur time.Duration, errMsg string) {
+const (
+	gitProxyAuditCapacity = 500
+	gitProxyAuditMaxLimit = 200
+)
+
+// GitProxyAudit 一次 git 代理请求的审计记录（内存环形缓冲，供管理端查询最近记录）。
+type GitProxyAudit struct {
+	Time       int64    `json:"time"` // Unix 毫秒
+	Scope      string   `json:"scope"`
+	ProjectID  string   `json:"project_id"`
+	Service    string   `json:"service"` // git-upload-pack / git-receive-pack
+	Op         string   `json:"op"`      // info/refs / git-upload-pack / git-receive-pack
+	Action     string   `json:"action"`  // fetch / push
+	Status     int      `json:"status"`
+	DurationMS int64    `json:"duration_ms"`
+	Refs       []string `json:"refs,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []string, status int, dur time.Duration, errMsg string) {
 	fields := []interface{}{
 		"scope", scope,
 		"project_id", projectID,
@@ -253,6 +276,63 @@ func auditGitProxy(scope, projectID, service, op string, refs []string, status i
 		fields = append(fields, "error", errMsg)
 	}
 	logutil.Info("gitproxy 请求", fields...)
+
+	action := "fetch"
+	if service == "git-receive-pack" {
+		action = "push"
+	}
+	entry := GitProxyAudit{
+		Time:       time.Now().UnixMilli(),
+		Scope:      scope,
+		ProjectID:  projectID,
+		Service:    service,
+		Op:         op,
+		Action:     action,
+		Status:     status,
+		DurationMS: dur.Milliseconds(),
+		Error:      errMsg,
+	}
+	if len(refs) > 0 {
+		entry.Refs = append([]string(nil), refs...)
+	}
+	s.auditMu.Lock()
+	if len(s.auditRing) < gitProxyAuditCapacity {
+		s.auditRing = append(s.auditRing, entry)
+	} else {
+		if s.auditNext >= gitProxyAuditCapacity {
+			s.auditNext = 0
+		}
+		s.auditRing[s.auditNext] = entry
+		s.auditNext = (s.auditNext + 1) % gitProxyAuditCapacity
+	}
+	s.auditMu.Unlock()
+}
+
+// RecentGitProxyAudits 返回最近的代理审计记录（新→旧）；projectID 非空时只返回该项目的记录。
+func (s *Service) RecentGitProxyAudits(projectID string, limit int) []GitProxyAudit {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > gitProxyAuditMaxLimit {
+		limit = gitProxyAuditMaxLimit
+	}
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	out := make([]GitProxyAudit, 0, limit)
+	n := len(s.auditRing)
+	for i := 0; i < n && len(out) < limit; i++ {
+		// 环形缓冲从最新一条往前遍历
+		idx := (s.auditNext - 1 - i + n*2) % n
+		if idx < 0 || idx >= n {
+			continue
+		}
+		entry := s.auditRing[idx]
+		if projectID != "" && entry.ProjectID != projectID {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // ---------- 推送策略 ----------

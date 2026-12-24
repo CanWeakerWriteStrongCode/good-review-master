@@ -57,24 +57,26 @@ type ObjectStorageView struct {
 
 // ProjectKnowledgeView 面板上的项目知识配置（不包含 Token / 私钥 / SecretKey 明文）。
 type ProjectKnowledgeView struct {
-	Type           string              `json:"type,omitempty"`
-	BaseURL        string              `json:"base_url,omitempty"`
-	CredentialRef  string              `json:"credential_ref,omitempty"`
-	Storage        *ObjectStorageView  `json:"storage,omitempty"`
-	RepoURL        string              `json:"repo_url,omitempty"`
-	RepoRef        string              `json:"repo_ref,omitempty"`
-	RepoPath       string              `json:"repo_path,omitempty"`
-	RepoCredential *RepoCredentialView `json:"repo_credential,omitempty"`
+	Type                  string              `json:"type,omitempty"`
+	BaseURL               string              `json:"base_url,omitempty"`
+	CredentialRef         string              `json:"credential_ref,omitempty"`
+	Storage               *ObjectStorageView  `json:"storage,omitempty"`
+	RepoURL               string              `json:"repo_url,omitempty"`
+	RepoRef               string              `json:"repo_ref,omitempty"`
+	RepoPath              string              `json:"repo_path,omitempty"`
+	RepoCredential        *RepoCredentialView `json:"repo_credential,omitempty"`
+	RepoProtectedBranches []string            `json:"repo_protected_branches,omitempty"`
 }
 
 func viewKnowledge(cfg state.ProjectKnowledgeConfig) ProjectKnowledgeView {
 	out := ProjectKnowledgeView{
-		Type:          cfg.Type,
-		BaseURL:       cfg.BaseURL,
-		CredentialRef: cfg.CredentialRef,
-		RepoURL:       cfg.RepoURL,
-		RepoRef:       cfg.RepoRef,
-		RepoPath:      cfg.RepoPath,
+		Type:                  cfg.Type,
+		BaseURL:               cfg.BaseURL,
+		CredentialRef:         cfg.CredentialRef,
+		RepoURL:               cfg.RepoURL,
+		RepoRef:               cfg.RepoRef,
+		RepoPath:              cfg.RepoPath,
+		RepoProtectedBranches: cfg.RepoProtectedBranches,
 	}
 	if st := cfg.Storage; st != nil {
 		out.Storage = &ObjectStorageView{

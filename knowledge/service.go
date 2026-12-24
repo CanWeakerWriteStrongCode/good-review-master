@@ -38,6 +38,10 @@ type Service struct {
 
 	branchCacheMu sync.Mutex
 	branchCache   map[string]branchCacheEntry
+
+	auditMu   sync.Mutex
+	auditRing []GitProxyAudit
+	auditNext int
 }
 
 // New 创建项目知识服务。

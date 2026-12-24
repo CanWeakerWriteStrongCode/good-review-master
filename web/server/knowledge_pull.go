@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"good-review-master/knowledge"
@@ -126,6 +127,25 @@ func (s *Server) handleInternalRepoBranches(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, list)
+}
+
+// handleAPIGitProxyAudits 管理端查询最近的 git 代理访问审计（内存环形缓冲，最多 500 条）。
+func (s *Server) handleAPIGitProxyAudits() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		svc, err := s.pullKnowledgeService()
+		if err != nil {
+			failWrap(c, CodeInternal, err, nil)
+			return
+		}
+		limit := 50
+		if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+			if n, convErr := strconv.Atoi(raw); convErr == nil && n > 0 {
+				limit = n
+			}
+		}
+		items := svc.RecentGitProxyAudits(strings.TrimSpace(c.Query("project_id")), limit)
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"items": items}})
+	}
 }
 
 // registerGitProxyRoute 挂载 git smart HTTP 凭证代理（独立于 /internal 的 Bearer 鉴权，

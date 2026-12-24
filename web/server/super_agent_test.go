@@ -63,6 +63,7 @@ func newAdminTestEnv(t *testing.T) *adminTestEnv {
 	api.POST("/projects/:pid/archive", s.handleAPIArchiveProject())
 	api.DELETE("/projects/:pid", s.handleAPIDeleteProject())
 	api.POST("/object-storage/test", s.handleAPIObjectStorageTest())
+	api.GET("/gitproxy/audits", s.handleAPIGitProxyAudits())
 	api.POST("/projects/:pid/groups", s.handleAPIMapGroup())
 	api.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
 	api.GET("/group-settings", s.handleAPIGroupSettings())
@@ -889,5 +890,63 @@ func Test项目知识来源多标签并存保存(t *testing.T) {
 	}](t, res2).Project
 	if proj2.Knowledge.Type != "rag" || proj2.Knowledge.Storage != nil || proj2.Knowledge.RepoURL != "" {
 		t.Fatalf("仅 RAG 时旧来源未清理：%+v", proj2.Knowledge)
+	}
+}
+
+func Test项目受保护分支保存与沿用(t *testing.T) {
+	env := newAdminTestEnv(t)
+	body := map[string]any{
+		"project_id": "proj_prot",
+		"name":       "保护分支项目",
+		"knowledge": map[string]any{
+			"repo_url":                "https://github.com/org/repo.git",
+			"repo_protected_branches": []string{"main", "refs/heads/master", "main", " "},
+		},
+	}
+	res := env.do(t, http.MethodPost, "/api/projects", body)
+	if res.Code != 200 {
+		t.Fatalf("创建项目失败：%+v", res)
+	}
+	proj := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, res).Project
+	got := proj.Knowledge.RepoProtectedBranches
+	if len(got) != 2 || got[0] != "main" || got[1] != "master" {
+		t.Fatalf("受保护分支未规范化保存：%+v", got)
+	}
+
+	// PUT 未传该字段（旧版前端/未改该表单项）应沿用旧值
+	res2 := env.do(t, http.MethodPut, "/api/projects/"+proj.ProjectID, map[string]any{
+		"knowledge": map[string]any{"repo_url": "https://github.com/org/repo.git"},
+	})
+	if res2.Code != 200 {
+		t.Fatalf("更新项目失败：%+v", res2)
+	}
+	proj2 := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, res2).Project
+	if len(proj2.Knowledge.RepoProtectedBranches) != 2 {
+		t.Fatalf("未传字段时应沿用旧值：%+v", proj2.Knowledge.RepoProtectedBranches)
+	}
+
+	// PUT 显式传 [] 应清空
+	res3 := env.do(t, http.MethodPut, "/api/projects/"+proj.ProjectID, map[string]any{
+		"knowledge": map[string]any{"repo_url": "https://github.com/org/repo.git", "repo_protected_branches": []string{}},
+	})
+	proj3 := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, res3).Project
+	if len(proj3.Knowledge.RepoProtectedBranches) != 0 {
+		t.Fatalf("显式传空数组应清空：%+v", proj3.Knowledge.RepoProtectedBranches)
+	}
+
+	// git:// 协议保存时应直接拒绝并提示改用 https/ssh
+	res4 := env.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_gitproto",
+		"name":       "git协议项目",
+		"knowledge":  map[string]any{"repo_url": "git://git.example.com/repo.git"},
+	})
+	if res4.Code == 200 {
+		t.Fatalf("git:// 应被拒绝：%+v", res4)
 	}
 }

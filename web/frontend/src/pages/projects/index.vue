@@ -38,6 +38,9 @@
             <text class="proj-desc" v-if="p.description">{{ p.description }}</text>
           </view>
           <view class="proj-actions">
+            <view class="btn small" v-if="p.knowledge && p.knowledge.repo_url" @click="openAuditModal(p)">
+              <text>{{ t('projects.card.audit') }}</text>
+            </view>
             <view class="btn small" @click="openProjectModal(p.project_id)">
               <text>{{ t('common.edit') }}</text>
             </view>
@@ -81,6 +84,12 @@
                 </text>
                 <text class="faint small" v-if="p.knowledge.repo_credential && p.knowledge.repo_credential.type">
                   {{ repoCredLabel(p.knowledge.repo_credential) }}
+                </text>
+                <text
+                  class="faint small"
+                  v-if="p.knowledge.repo_protected_branches && p.knowledge.repo_protected_branches.length"
+                >
+                  {{ t('projects.knowledge.repoProtected', { branches: p.knowledge.repo_protected_branches.join(', ') }) }}
                 </text>
               </template>
               <text class="faint small" v-if="!hasKnowledge(p)">{{ t('projects.knowledge.none') }}</text>
@@ -321,6 +330,12 @@
             </view>
 
             <view class="field">
+              <text class="field-label">{{ t('projects.modal.repoProtectedLabel') }}</text>
+              <input class="input mono" v-model="pfRepoProtected" :placeholder="t('projects.modal.repoProtectedPlaceholder')" />
+              <text class="field-help">{{ t('projects.modal.repoProtectedHelp') }}</text>
+            </view>
+
+            <view class="field">
               <text class="field-label">{{ t('projects.modal.repoAuthLabel') }}</text>
               <view class="seg">
                 <view class="seg-item" :class="{ active: pfRepoAuth === '' }" @click="pfRepoAuth = ''">
@@ -415,6 +430,41 @@
       </view>
     </view>
 
+    <!-- Git 代理审计弹窗 -->
+    <view v-if="auditModalOpen" class="modal-mask" @click="closeAuditModal">
+      <view class="modal wide" @click.stop>
+        <view class="modal-head">
+          <text class="modal-title">{{ t('projects.audit.title', { name: auditProjectName }) }}</text>
+          <text class="close" @click="closeAuditModal">×</text>
+        </view>
+        <view class="modal-body">
+          <view class="audit-toolbar">
+            <view class="btn small" @click="loadAudit"><text>{{ t('common.refresh') }}</text></view>
+          </view>
+          <text class="faint small" v-if="auditLoading">{{ t('projects.audit.loading') }}</text>
+          <text class="faint small" v-else-if="auditItems.length === 0">{{ t('projects.audit.empty') }}</text>
+          <view class="audit-list" v-else>
+            <view class="audit-row" v-for="(it, idx) in auditItems" :key="idx">
+              <view class="audit-line">
+                <text class="badge" :class="it.status === 200 ? 'badge-green' : 'badge-gray'">
+                  {{ it.status === 200 ? t('projects.audit.ok') : t('projects.audit.fail') }}
+                </text>
+                <text class="badge badge-blue">{{ auditActionLabel(it) }}</text>
+                <text class="mono small">{{ formatAuditTime(it.time) }}</text>
+                <text class="faint small">{{ t('projects.audit.ms', { ms: it.duration_ms }) }}</text>
+                <text class="faint small">{{ t('projects.audit.scope', { scope: it.scope }) }}</text>
+              </view>
+              <text class="small" v-if="it.refs && it.refs.length">{{ t('projects.audit.refs', { refs: it.refs.join(', ') }) }}</text>
+              <text class="small audit-err" v-if="it.error">{{ t('projects.audit.error', { msg: it.error }) }}</text>
+            </view>
+          </view>
+        </view>
+        <view class="modal-foot">
+          <view class="btn" @click="closeAuditModal"><text>{{ t('projects.audit.close') }}</text></view>
+        </view>
+      </view>
+    </view>
+
     <!-- 关联群 / 派活管理员弹窗（从项目进入：项目固定，选账号与群） -->
     <GroupMapModal
       :visible="mapModalOpen"
@@ -432,8 +482,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useSuperAgentStore } from '@/stores/superAgent'
 import { useAuthStore } from '@/stores/auth'
 import { useLocale } from '@/composables/useLocale'
-import { testObjectStorage } from '@/api'
+import { fetchGitProxyAudits, testObjectStorage } from '@/api'
 import type {
+  GitProxyAudit,
   ObjectStorageConfig,
   ObjectStorageView,
   ProjectGroupView,
@@ -458,6 +509,11 @@ const { t } = useLocale()
 const includeArchived = ref(false)
 const mapModalOpen = ref(false)
 const mapProjectId = ref('')
+const auditModalOpen = ref(false)
+const auditProjectId = ref('')
+const auditProjectName = ref('')
+const auditItems = ref<GitProxyAudit[]>([])
+const auditLoading = ref(false)
 
 const projectModalOpen = ref(false)
 const projectSaving = ref(false)
@@ -489,6 +545,7 @@ const pfKnowCred = ref('')
 const pfKnowRepo = ref('')
 const pfKnowRepoRef = ref('')
 const pfKnowRepoPath = ref('')
+const pfRepoProtected = ref('')
 const pfRepoAuth = ref<'' | 'token' | 'ssh_key'>('')
 const pfRepoUser = ref('')
 const pfRepoTok = ref('')
@@ -727,6 +784,7 @@ function openProjectModal(projectId: string) {
   pfKnowRepo.value = k.repo_url || ''
   pfKnowRepoRef.value = k.repo_ref || ''
   pfKnowRepoPath.value = k.repo_path || ''
+  pfRepoProtected.value = (k.repo_protected_branches || []).join(', ')
   const rc = k.repo_credential || {}
   pfRepoAuth.value = rc.type === 'token' || rc.type === 'ssh_key' ? rc.type : ''
   pfRepoUser.value = rc.type === 'token' ? rc.username || '' : ''
@@ -857,14 +915,25 @@ async function saveProject() {
   const repoUrl = knowUseRepo.value ? pfKnowRepo.value.trim() : ''
   const repoRef = knowUseRepo.value ? pfKnowRepoRef.value.trim() : ''
   const repoPath = knowUseRepo.value ? pfKnowRepoPath.value.trim() : ''
+  const repoProtected = knowUseRepo.value
+    ? pfRepoProtected.value
+        .split(/[,，\s]+/)
+        .map((v) => v.trim().replace(/^refs\/heads\//, ''))
+        .filter((v, i, arr) => v !== '' && arr.indexOf(v) === i)
+    : []
   if (knowUseRepo.value && !repoUrl) {
     notify(t('projects.modal.errRepoUrlRequired'))
+    return
+  }
+  if (repoUrl.toLowerCase().startsWith('git://')) {
+    notify(t('projects.modal.errRepoGitProtocol'))
     return
   }
   if (repoUrl) {
     req.knowledge = { ...(req.knowledge || {}), repo_url: repoUrl }
     if (repoRef) req.knowledge = { ...(req.knowledge || {}), repo_ref: repoRef }
     if (repoPath) req.knowledge = { ...(req.knowledge || {}), repo_path: repoPath }
+    req.knowledge = { ...(req.knowledge || {}), repo_protected_branches: repoProtected }
     if (pfRepoAuth.value === 'token') {
       const cred: RepoCredentialConfig = { type: 'token' }
       const user = pfRepoUser.value.trim()
@@ -924,6 +993,44 @@ async function saveProject() {
   } finally {
     projectSaving.value = false
   }
+}
+
+function openAuditModal(p: ProjectView) {
+  auditProjectId.value = p.project_id
+  auditProjectName.value = p.name
+  auditItems.value = []
+  auditModalOpen.value = true
+  void loadAudit()
+}
+
+function closeAuditModal() {
+  auditModalOpen.value = false
+}
+
+async function loadAudit() {
+  if (auditLoading.value) return
+  auditLoading.value = true
+  try {
+    const res = await fetchGitProxyAudits(auditProjectId.value, 50)
+    auditItems.value = res.items || []
+  } catch (e: any) {
+    auditItems.value = []
+    notify(e?.message || t('common.unknown'))
+  } finally {
+    auditLoading.value = false
+  }
+}
+
+function auditActionLabel(it: GitProxyAudit): string {
+  if (it.action === 'push') return t('projects.audit.push')
+  if (it.op === 'info/refs') return t('projects.audit.infoRefs')
+  return t('projects.audit.fetch')
+}
+
+function formatAuditTime(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 </script>
 
@@ -1411,5 +1518,34 @@ async function saveProject() {
 .know-enable-row {
   margin-bottom: 14px;
   max-width: 280px;
+}
+.audit-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.audit-row {
+  border: 1px solid #e3e6ec;
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: #fafbfc;
+}
+.audit-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.audit-err {
+  color: #c0392b;
+  word-break: break-all;
 }
 </style>

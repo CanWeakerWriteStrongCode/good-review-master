@@ -3,6 +3,7 @@ import type {
   AccountInfo,
   AlertItem,
   BotStatus,
+  GitProxyAudit,
   GroupInfo,
   GroupMemberView,
   GroupSettingView,
@@ -335,6 +336,14 @@ export function testObjectStorage(
     storage,
     project_id: projectId || '',
   })
+}
+
+/** 查询项目最近的 git 代理访问审计（内存环形缓冲，最多 500 条） */
+export function fetchGitProxyAudits(projectId: string, limit = 50): Promise<{ items: GitProxyAudit[] }> {
+  const qs = new URLSearchParams()
+  if (projectId) qs.set('project_id', projectId)
+  qs.set('limit', String(limit))
+  return request<{ items: GitProxyAudit[] }>(`/gitproxy/audits?${qs.toString()}`)
 }
 
 export function archiveProject(projectId: string): Promise<{ project: ProjectView }> {

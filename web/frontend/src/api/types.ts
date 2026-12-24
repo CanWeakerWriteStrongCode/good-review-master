@@ -238,6 +238,26 @@ export interface ProjectKnowledgeConfig {
   repo_ref?: string
   repo_path?: string
   repo_credential?: RepoCredentialConfig
+  /** 经 git 代理推送时禁止直接更新的分支（如 main/master），空数组表示不限制 */
+  repo_protected_branches?: string[]
+}
+
+/** Git 代理访问审计记录（内存环形缓冲，管理端查询最近记录） */
+export interface GitProxyAudit {
+  /** Unix 毫秒时间戳 */
+  time: number
+  scope: string
+  project_id: string
+  /** git-upload-pack / git-receive-pack */
+  service: string
+  /** info/refs / git-upload-pack / git-receive-pack */
+  op: string
+  /** fetch / push */
+  action: string
+  status: number
+  duration_ms: number
+  refs?: string[]
+  error?: string
 }
 
 export interface ProjectKnowledgeView extends Omit<ProjectKnowledgeConfig, 'repo_credential' | 'storage'> {

@@ -11,7 +11,6 @@ func TestValidateRepoURL(t *testing.T) {
 		"https://github.com/org/repo.git",
 		"http://git.example.com/team/repo",
 		"ssh://git@git.example.com/team/repo.git",
-		"git://git.example.com/repo.git",
 		"file:///srv/git/repo.git",
 		"git@git.example.com:team/repo.git",
 		"D:/repos/demo",
@@ -46,6 +45,10 @@ func TestValidateRepoURL(t *testing.T) {
 		if err := ValidateRepoURL(raw); err == nil {
 			t.Errorf("ValidateRepoURL(%q) 应被拒绝", raw)
 		}
+	}
+	// git:// 明确提示改用 https/ssh
+	if err := ValidateRepoURL("git://git.example.com/repo.git"); err == nil || !strings.Contains(err.Error(), "https://") {
+		t.Fatalf("git:// 应被拒绝并提示改用 https，实际 err=%v", err)
 	}
 }
 
