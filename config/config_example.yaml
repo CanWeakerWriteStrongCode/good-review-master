@@ -339,6 +339,8 @@ harness:
   # 根会话/子代理使用的 agent preset（minimal 工具少、上下文占用小；默认 minimal）
   agent_preset: "minimal"
   # 内嵌 MCP 固定监听地址（harness 的 mcp-client 指向 http://<addr>/mcp）
+  # 本地 harness 默认 127.0.0.1 即可；云 harness / 跨机访问需改为可达地址（如 0.0.0.0:19100），
+  # 同时务必配置下方非空 mcp_builtin_token 启用 Bearer 鉴权，公网环境建议经反向代理走 HTTPS。
   mcp_listen_addr: "127.0.0.1:19100"
   # harness 插件（superagent）的回环入口，Go 通过 POST /qq/inbound 投递任务指令
   plugin_url: "http://127.0.0.1:19300"

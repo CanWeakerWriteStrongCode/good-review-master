@@ -13,7 +13,7 @@
 - 当前内嵌 MCP（`mcpserver/knowledge.go`）只注册了 `list_project_files` / `search_project_files` / `read_project_file` / `view_image`，数据来源是 `message_files` 和 `files.root` 内容寻址文件库。
 - 历史聊天在 `messages` 表里，但**没有 MCP 查询工具**，模型看不到。
 - 图片消息段只在 `messages.images` / `image_ids` 里记了 URL/标识，没有统一落盘，也没有 MCP 列表/查看入口。
-- 项目配置 `projects.knowledge` 目前只存 `type`（空 / `local_docs` / `rag`）与 `path` / `base_url` / `credential_ref`，没有消费者，也没有代码仓库配置。
+- 项目配置 `projects.knowledge` 存 `type`（空 / `object_storage` / `rag`）与 `storage`（云对象存储配置）/ `base_url` / `credential_ref` / `repo_url` 等；早期 `local_docs` 本地目录已弃用（云 harness 无法访问 Go 所在机器本地磁盘）。
 - DSH 插件按「机器人 × 项目 × 群」为每个群窗口建立独立工作区目录（同一项目的不同群、不同机器人互不串资料和代码）：
   `<GOOD_REVIEW_SESSION_CWD>/projects/<workspace_id>/<project_id>/<group_ref>/`
   根会话与子代理会话都以该目录为 cwd，目录内包含 `code/`、`output/`、`knowledge/`。
@@ -36,7 +36,7 @@
               └──► message_images（图片）──┤
                                            ├─► groupfiles / imagefiles 下载到 files.root 内容寻址库
 projects.knowledge.repo_url ──► git sync ──┤
-projects.knowledge.path (local_docs) ──────┤
+projects.knowledge.storage (object_storage) ─► S3 List/Get 增量同步（也可经 MCP 云文档工具实时读取）─┤
                                            ▼
                          projectworkspace worker（Go）
                                            │
@@ -48,7 +48,7 @@ projects.knowledge.path (local_docs) ──────┤
               manifest.json
               files/   f123_接口设计.md
               images/  i88_截图.png
-              docs/    ...
+              docs/    ...（object_storage 同步副本；云 harness 可直接走 MCP list/search/read_project_doc）
                                             │
                                             ▼
                          DSH harness 本地文件工具直接读当前窗口 cwd
@@ -62,17 +62,30 @@ projects.knowledge.path (local_docs) ──────┤
 
 ```json
 {
-  "type": "local_docs",
-  "path": "D:/repo/mindleap-docs",
+  "type": "object_storage",
+  "storage": {
+    "provider": "aliyun_oss",
+    "endpoint": "https://s3.oss-cn-hangzhou.aliyuncs.com",
+    "region": "cn-hangzhou",
+    "bucket": "my-docs",
+    "prefix": "team-a/",
+    "access_key_id": "...",
+    "secret_access_key": "落库前加密为 enc:v1:..."
+  },
   "repo_url": "https://github.com/org/repo.git"
 }
 ```
+
+云文档 MCP 工具（内嵌 MCP，按 `scope` 解析项目并隔离权限）：
+- `list_project_docs`：列出文档根目录（`prefix`）下的相对路径、大小、修改时间；
+- `search_project_docs`：按关键词匹配文件名与正文片段（返回相对 `path` 和 `snippet`）；
+- `read_project_doc`：按相对 `path` 读取文本内容（支持 `max_chars` 截断，拒绝路径穿越与二进制文件）。
 
 - `repo_url` 是**独立于 `type` 的可选字段**，允许一个项目同时配置文档来源和代码仓库；
 - 可选后续字段（v1 可先只落库/不暴露 UI，或一并加输入框）：
   - `repo_ref`：分支/标签/提交，空 = 仓库默认分支；
   - `repo_path`：只同步仓库内某个子目录（如 `docs`），空 = 整个仓库；同步时用 git sparse-checkout 只保留该子树，并保留仓库内相对路径（`docs` 落到 `code/docs`）；
-  - `repo_credential`：私有仓库的项目级凭据（已实现）：`{type: "token", username?, token}` 或 `{type: "ssh_key", private_key}`，随项目配置保存，管理端接口只返回脱敏状态（`has_token` / `has_private_key`），编辑时密钥留空表示保持不变。
+  - `repo_credential`：私有仓库的项目级凭据（已实现）：`{type: "token", username?, token}` 或 `{type: "ssh_key", private_key}`，随项目配置保存，管理端接口只返回脱敏状态（`has_token` / `has_private_key`），编辑时密钥留空表示保持不变；与对象存储 SK/STS Token 一样，落库前均做 AES-256-GCM 加密（`enc:v1:`）。
 - v1 校验规则：
   - 只接受 git clone 能识别的写法：`https://`、`http://`、`ssh://`、`git://`、`file://`、SCP 风格 `git@host:path`、本机绝对路径（内部仓库）；
   - 拒绝空白、换行、控制字符、明显命令注入；长度上限 512；
@@ -111,7 +124,7 @@ projects.knowledge.path (local_docs) ──────┤
   - 启动时全量扫描一次；之后定时（如 1–5 分钟）触发增量同步；按活跃项目的 `project_groups` 映射逐窗口同步，而不是只按项目同步；
   - 按 `(workspace_id, project_id, group_id)` 加互斥锁，避免并发写同一窗口资料区；
   - **files/**：查询**当前窗口群** `status=downloaded` 的 `message_files`，按内容寻址 `local_path` 硬链接到目标（跨盘/失败回退复制）；目标名 `<file_id>_<sanitized_file_name>`，保留扩展名；已有相同 sha256 的路径跳过；数据库里删除/移除映射的旧文件做清理（可配置保留期）；
-  - **docs/**：当 `knowledge.type=local_docs` 时，把 `path` 目录递归同步到每个窗口的 `knowledge/docs/`（跳过 `.git`、超大文件、符号链接逃逸）；增量按 mtime+size/hash；`path` 不存在记同步错误；
+  - **docs/**：当 `knowledge.type=object_storage` 时，用项目 `storage` 凭据（解密后）通过 S3 接口（ListObjectsV2 / GetObject，SigV4 签名）把 `prefix` 下对象增量同步到每个窗口的 `knowledge/docs/`（按 ETag+Size 跳过未变更对象，过滤 `.git`/路径穿越/危险文件名，单文件上限 20MB）；远端列表失败保留旧副本并在状态文件记错误，切换到非 object_storage 时清理 `docs/`；
   - **code/**：当 `repo_url` 非空时，用 `git` CLI 在窗口 cwd 的 `code/` 初始化/更新独立工作副本：
     - 首次：`git clone --depth 1 [--branch <ref>] <repo_url> <dest>`（`ref` 为提交哈希时回退到 `git init` + `git fetch --depth 1 origin <ref>` + detach checkout），禁用 hooks（`-c core.hooksPath=`/临时空目录），`GIT_TERMINAL_PROMPT=0`，不经过 shell，`exec.Command` 传参数；配置 `repo_path` 时校验子目录存在并用 sparse-checkout 只保留该子树；
     - 后续：`git -C dest remote set-url origin <repo_url>` + `git fetch --depth 1 origin <ref|HEAD>` + `git reset --hard FETCH_HEAD`（或 `checkout --force`）+ 应用 `repo_path` sparse-checkout；`repo_url` 变化则清空重克隆；已有本地修改时不强制覆盖，记录冲突状态交给任务处理；
@@ -239,7 +252,7 @@ projects.knowledge.path (local_docs) ──────┤
 ### Phase 1（核心）
 
 - [x] `state.ProjectKnowledgeConfig` 增加 `repo_url`（及预留 `repo_ref`/`repo_path`），`normalizeKnowledge` 校验、前端项目弹窗与卡片、类型与语言包、单测/e2e；
-- [x] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（`local_docs`）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
+- [x] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（已升级为 `object_storage` 云对象存储同步）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
 - [x] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_ref>/{code,output,knowledge}` 布局；
 - [x] 窗口隔离：`projectworkspace` worker 按活跃 `project_groups` 映射逐 `(workspace_id, project_id, group_id)` 同步；state 投影/消息查询、MCP 搜索/附件/文件/图片查看均按当前 `(workspace_id, group_id)` 收口；
 - [x] MCP 聊天查询：`state` 搜索/上下文方法 + `knowledge.Service` + `mcpserver/knowledge.go` 工具注册 + 单测；
@@ -257,6 +270,7 @@ projects.knowledge.path (local_docs) ──────┤
 
 - [x] `repo_ref` / `repo_path` UI 暴露与同步；
 - [x] 项目级仓库凭据 `repo_credential`（HTTPS Token / SSH 私钥）：项目弹窗配置、管理端脱敏返回、worker 按项目注入 git 鉴权；
+- [x] 文档来源去本地目录化：弃用 `local_docs`，改为 `object_storage`（阿里云 OSS / MinIO / S3），SigV4 鉴权、AK/SK 测试连接、SK/STS 与 git Token/私钥 AES-256-GCM 加密落库（密钥 `credential_encryption_key` / 环境变量 `GOOD_REVIEW_CREDENTIAL_ENCRYPTION_KEY`，回退 `jwt_secret`），并提供 MCP `list_project_docs` / `search_project_docs` / `read_project_doc` 供云 harness 实时读取；
 - [ ] 聊天检索 `pg_trgm`/FTS/embedding（RAG 仍独立评估，不在本计划内）；
 - [ ] 按任务阶段分配沙箱权限（计划/查询只读、执行可写）。
 
@@ -272,7 +286,7 @@ projects.knowledge.path (local_docs) ──────┤
 
 ## 8. 风险与待确认
 
-- **私有仓库鉴权**：已支持在项目配置中按项目保存 `repo_credential`（HTTPS Token / 无口令 SSH 私钥），管理端只回显是否已配置；未配置时仍沿用系统 git credential helper / SSH agent。`repo_url` 中不应出现明文密码/token。注意 Token/私钥明文保存在 `state.db` 的 `projects.knowledge` JSON 中，需保护数据库文件与备份的访问权限。
+- **私有仓库鉴权**：已支持在项目配置中按项目保存 `repo_credential`（HTTPS Token / 无口令 SSH 私钥），管理端只回显是否已配置；未配置时仍沿用系统 git credential helper / SSH agent。`repo_url` 中不应出现明文密码/token。Token/私钥与对象存储 SK/STS Token 均以 `enc:v1:` AES-256-GCM 密文保存在数据库 `projects.knowledge` JSON 中，加密密钥来自 `secret.yaml` 的 `credential_encryption_key`（或环境变量 `GOOD_REVIEW_CREDENTIAL_ENCRYPTION_KEY`，留空回退 `jwt_secret`）。注意：加密密钥一旦更换，旧密文将无法解密，需在项目配置中重新填写各密钥；仍需保护密钥配置与数据库备份的访问权限。
 - **仓库体积**：大仓库全量 clone 会占空间；v1 用浅克隆 + 总大小上限，必要时只拉取 `repo_path`/摘要。
 - **图片查看能力**：需实测 DSH 原生 read 工具是否返回图像内容，决定是否保留 `view_image`。
 - **Windows 沙箱**：`workspace-write` 的 ACL 权限前提需在真实部署账号下验证；暂不能开启时维持 `danger-full-access`，并明确风险。

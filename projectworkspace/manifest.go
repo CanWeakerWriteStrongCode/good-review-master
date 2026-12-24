@@ -34,6 +34,7 @@ type ManifestEntry struct {
 	Sender      string `json:"sender,omitempty"`
 	TS          int64  `json:"ts,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
+	ETag        string `json:"etag,omitempty"` // 对象存储对象 ETag，用于增量判断
 	Size        int64  `json:"size,omitempty"`
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
@@ -73,7 +74,7 @@ const (
 	SourceFiles = "files"
 	// SourceImages 当前群窗口已下载群图片。
 	SourceImages = "images"
-	// SourceDocs 本地文档目录（local_docs）。
+	// SourceDocs 云对象存储文档（object_storage）。
 	SourceDocs = "docs"
 	// SourceCode 代码仓库工作副本（repo_url）。
 	SourceCode = "code"

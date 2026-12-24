@@ -195,18 +195,53 @@ export interface RepoCredentialView {
   has_private_key?: boolean
 }
 
+/** 对象存储配置（请求体：aliyun_oss / minio / s3，走 S3 兼容接口） */
+export interface ObjectStorageConfig {
+  provider?: string
+  endpoint?: string
+  region?: string
+  bucket?: string
+  prefix?: string
+  access_key_id?: string
+  secret_access_key?: string
+  security_token?: string
+  path_style?: string
+}
+
+/** 对象存储脱敏视图（响应：不回传 SK / STS Token 明文） */
+export interface ObjectStorageView {
+  provider?: string
+  endpoint?: string
+  region?: string
+  bucket?: string
+  prefix?: string
+  access_key_id?: string
+  path_style?: string
+  has_secret_key?: boolean
+  has_security_token?: boolean
+}
+
+export interface ObjectStorageTestResult {
+  ok: boolean
+  uri?: string
+  sample_count?: number
+  sample_files?: string[]
+  error?: string
+}
+
 export interface ProjectKnowledgeConfig {
   type?: string
-  path?: string
   base_url?: string
   credential_ref?: string
+  storage?: ObjectStorageConfig
   repo_url?: string
   repo_ref?: string
   repo_path?: string
   repo_credential?: RepoCredentialConfig
 }
 
-export interface ProjectKnowledgeView extends Omit<ProjectKnowledgeConfig, 'repo_credential'> {
+export interface ProjectKnowledgeView extends Omit<ProjectKnowledgeConfig, 'repo_credential' | 'storage'> {
+  storage?: ObjectStorageView
   repo_credential?: RepoCredentialView
 }
 

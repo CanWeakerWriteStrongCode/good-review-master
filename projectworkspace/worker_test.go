@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +21,7 @@ import (
 	"good-review-master/conversation"
 	"good-review-master/internal/testutil"
 	"good-review-master/logutil"
+	"good-review-master/secretbox"
 	"good-review-master/state"
 )
 
@@ -69,8 +74,9 @@ func newWorkspaceEnv(t *testing.T) *workspaceEnv {
 	workspaceRoot := t.TempDir()
 	filesRoot := t.TempDir()
 	cfg := &config.Config{
-		Files:   config.FilesConf{StorageRoot: filesRoot},
-		Harness: config.HarnessConf{WorkspaceRoot: workspaceRoot},
+		Files:         config.FilesConf{StorageRoot: filesRoot},
+		Harness:       config.HarnessConf{WorkspaceRoot: workspaceRoot},
+		CredentialKey: "worker-test-credential-key",
 	}
 	w := New(st, func() *config.Config { return cfg }, workspaceRoot)
 	env := &workspaceEnv{
@@ -389,25 +395,64 @@ func TestImages按群窗口投影描述与清理(t *testing.T) {
 	}
 }
 
-func TestDocs按群窗口增量同步失败保留与清理(t *testing.T) {
+func TestDocs从对象存储增量同步失败保留与清理(t *testing.T) {
 	env := newWorkspaceEnv(t)
-	docsSrc := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(docsSrc, ".git"), 0o755); err != nil {
+	var mu sync.Mutex
+	objects := map[string][2]string{
+		"docs/a.md":      {"# A", "etag-a1"},
+		"docs/sub/b.txt": {"B", "etag-b1"},
+		"docs/.git/cfg":  {"secret", "etag-git"},
+	}
+	failList := false
+	getCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/docs-bucket" {
+			if failList {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`<Error><Code>SlowDown</Code><Message>please retry</Message></Error>`))
+				return
+			}
+			var sb strings.Builder
+			sb.WriteString(`<ListBucketResult><IsTruncated>false</IsTruncated>`)
+			keys := make([]string, 0, len(objects))
+			for k := range objects {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				v := objects[k]
+				sb.WriteString(fmt.Sprintf(`<Contents><Key>%s</Key><Size>%d</Size><ETag>&quot;%s&quot;</ETag></Contents>`, k, len(v[0]), v[1]))
+			}
+			sb.WriteString(`</ListBucketResult>`)
+			_, _ = w.Write([]byte(sb.String()))
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, "/docs-bucket/docs/")
+		v, ok := objects["docs/"+rel]
+		if !ok || strings.Contains(r.URL.Path, "/.git/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		getCount++
+		_, _ = w.Write([]byte(v[0]))
+	}))
+	defer srv.Close()
+
+	// 密文 SK 落库，验证 worker 同步前能正确解密并签名。
+	rawKnowledge, err := state.EncryptProjectKnowledgeSecrets(state.ProjectKnowledgeConfig{
+		Type: state.KnowledgeTypeObjectStorage,
+		Storage: &state.ProjectObjectStorage{
+			Provider: state.StorageProviderMinIO, Endpoint: srv.URL, Region: "us-east-1",
+			Bucket: "docs-bucket", Prefix: "docs", AccessKeyID: "test-ak", SecretAccessKey: "test-sk",
+			PathStyle: "path",
+		},
+	}, secretbox.DeriveKey("worker-test-credential-key"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(docsSrc, ".git", "config"), []byte("secret"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(docsSrc, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(docsSrc, "a.md"), []byte("# A"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(docsSrc, "sub", "b.txt"), []byte("B"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env.saveProjectKnowledge(t, "proj_docs", state.ProjectKnowledgeConfig{Type: "local_docs", Path: docsSrc})
+	env.saveProjectKnowledge(t, "proj_docs", rawKnowledge)
 	env.mapGroup(t, "proj_docs", "ws1", "g1")
 	env.mapGroup(t, "proj_docs", "ws1", "g2")
 	if synced, failed := env.syncOnce(t); synced != 2 || failed != 0 {
@@ -424,21 +469,29 @@ func TestDocs按群窗口增量同步失败保留与清理(t *testing.T) {
 		}
 		for _, entry := range manifest.Docs {
 			full := filepath.Join(WindowDir(env.workspaceRoot, "ws1", "proj_docs", groupID), filepath.FromSlash(entry.Path))
-			if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() || entry.SHA256 == "" || entry.Kind != "doc" {
+			if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() || entry.SHA256 == "" || entry.Kind != "doc" || entry.Source != "object_storage" {
 				t.Fatalf("%s 文档投影条目不对：%+v, err=%v", groupID, entry, err)
 			}
 		}
 	}
 
-	// 修改并删除源文件后各窗口增量更新。
-	if err := os.WriteFile(filepath.Join(docsSrc, "a.md"), []byte("# A2"), 0o644); err != nil {
-		t.Fatal(err)
+	// ETag 未变化时不重新下载。
+	mu.Lock()
+	getCount = 0
+	mu.Unlock()
+	if _, failed := env.syncOnce(t); failed != 0 {
+		t.Fatalf("未变更重复同步失败：%d", failed)
 	}
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(filepath.Join(docsSrc, "a.md"), future, future)
-	if err := os.Remove(filepath.Join(docsSrc, "sub", "b.txt")); err != nil {
-		t.Fatal(err)
+	mu.Lock()
+	if getCount != 0 {
+		mu.Unlock()
+		t.Fatalf("ETag 未变时不应重复下载，实际下载 %d 次", getCount)
 	}
+
+	// 修改并删除源对象后各窗口增量更新。
+	objects["docs/a.md"] = [2]string{"# A2", "etag-a2"}
+	delete(objects, "docs/sub/b.txt")
+	mu.Unlock()
 	if _, failed := env.syncOnce(t); failed != 0 {
 		t.Fatalf("增量同步失败：%d", failed)
 	}
@@ -455,13 +508,12 @@ func TestDocs按群窗口增量同步失败保留与清理(t *testing.T) {
 		}
 	}
 
-	// 源目录不可用时保留上一版副本、manifest 条目和错误状态。
-	hidden := docsSrc + "-hidden"
-	if err := os.Rename(docsSrc, hidden); err != nil {
-		t.Fatal(err)
-	}
+	// 对象存储列表不可用（503）时保留上一版副本、manifest 条目和错误状态。
+	mu.Lock()
+	failList = true
+	mu.Unlock()
 	if synced, failed := env.syncOnce(t); synced != 0 || failed != 2 {
-		t.Fatalf("缺失目录扫描 = (%d, %d)，want (0, 2)", synced, failed)
+		t.Fatalf("远端 503 扫描 = (%d, %d)，want (0, 2)", synced, failed)
 	}
 	stateDoc := readSyncState(t, env.workspaceRoot, "ws1", "proj_docs", "g1")
 	if stateDoc.Sources[SourceDocs].OK || stateDoc.Sources[SourceDocs].Error == "" {

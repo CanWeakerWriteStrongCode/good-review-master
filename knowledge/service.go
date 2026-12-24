@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"good-review-master/apppath"
@@ -30,6 +31,10 @@ const (
 type Service struct {
 	store *state.Store
 	cfg   config.Snapshot
+
+	docCacheMu   sync.Mutex
+	docListCache map[string]docListCacheItem
+	docObjCache  map[string]docObjCacheItem
 }
 
 // New 创建项目知识服务。

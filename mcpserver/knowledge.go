@@ -150,6 +150,7 @@ func (s *Server) registerKnowledgeTools(server *mcp.Server) {
 		Description: "查看当前 scope 所属群窗口内某条历史消息及其前后相邻消息（含发送人、时间、引用与附件摘要）。目标消息必须属于当前群窗口；message_id 传 search_project_messages 返回的短号 m<id>；只需传 scope。",
 		InputSchema: getMessageContextSchema,
 	}, s.handleGetMessageContext)
+	s.registerDocTools(server)
 }
 
 func (s *Server) handleListProjectFiles(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

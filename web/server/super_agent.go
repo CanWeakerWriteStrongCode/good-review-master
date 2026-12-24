@@ -12,6 +12,7 @@ package server
 // 约定沿用面板其它接口：业务失败走 fail(c, code, args)，由 ErrorHandler 统一翻译。
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,8 +22,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"good-review-master/logutil"
+	"good-review-master/objectstore"
+	"good-review-master/secretbox"
 	"good-review-master/state"
 
 	"github.com/gin-gonic/gin"
@@ -38,12 +42,25 @@ type RepoCredentialView struct {
 	HasPrivateKey bool   `json:"has_private_key,omitempty"`
 }
 
-// ProjectKnowledgeView 面板上的项目知识配置（不包含 Token / 私钥明文）。
+// ObjectStorageView 项目对象存储配置的脱敏视图：只返回非敏感的连接参数与密钥是否存在。
+type ObjectStorageView struct {
+	Provider         string `json:"provider"`
+	Endpoint         string `json:"endpoint"`
+	Region           string `json:"region"`
+	Bucket           string `json:"bucket"`
+	Prefix           string `json:"prefix,omitempty"`
+	AccessKeyID      string `json:"access_key_id,omitempty"`
+	PathStyle        string `json:"path_style,omitempty"`
+	HasSecretKey     bool   `json:"has_secret_key"`
+	HasSecurityToken bool   `json:"has_security_token,omitempty"`
+}
+
+// ProjectKnowledgeView 面板上的项目知识配置（不包含 Token / 私钥 / SecretKey 明文）。
 type ProjectKnowledgeView struct {
 	Type           string              `json:"type,omitempty"`
-	Path           string              `json:"path,omitempty"`
 	BaseURL        string              `json:"base_url,omitempty"`
 	CredentialRef  string              `json:"credential_ref,omitempty"`
+	Storage        *ObjectStorageView  `json:"storage,omitempty"`
 	RepoURL        string              `json:"repo_url,omitempty"`
 	RepoRef        string              `json:"repo_ref,omitempty"`
 	RepoPath       string              `json:"repo_path,omitempty"`
@@ -53,12 +70,24 @@ type ProjectKnowledgeView struct {
 func viewKnowledge(cfg state.ProjectKnowledgeConfig) ProjectKnowledgeView {
 	out := ProjectKnowledgeView{
 		Type:          cfg.Type,
-		Path:          cfg.Path,
 		BaseURL:       cfg.BaseURL,
 		CredentialRef: cfg.CredentialRef,
 		RepoURL:       cfg.RepoURL,
 		RepoRef:       cfg.RepoRef,
 		RepoPath:      cfg.RepoPath,
+	}
+	if st := cfg.Storage; st != nil {
+		out.Storage = &ObjectStorageView{
+			Provider:         st.Provider,
+			Endpoint:         st.Endpoint,
+			Region:           st.Region,
+			Bucket:           st.Bucket,
+			Prefix:           st.Prefix,
+			AccessKeyID:      st.AccessKeyID,
+			PathStyle:        st.PathStyle,
+			HasSecretKey:     strings.TrimSpace(st.SecretAccessKey) != "",
+			HasSecurityToken: strings.TrimSpace(st.SecurityToken) != "",
+		}
 	}
 	if cred := cfg.RepoCredential; cred != nil && strings.TrimSpace(cred.Type) != "" {
 		out.RepoCredential = &RepoCredentialView{
@@ -69,6 +98,20 @@ func viewKnowledge(cfg state.ProjectKnowledgeConfig) ProjectKnowledgeView {
 		}
 	}
 	return out
+}
+
+// credentialKey 返回项目凭据落库加密密钥（secretbox.DeriveKey 的 32 字节 AES 密钥）。
+func (s *Server) credentialKey() []byte {
+	pass := ""
+	if s != nil && s.cfg != nil {
+		if cfg := s.cfg(); cfg != nil {
+			pass = strings.TrimSpace(cfg.CredentialKey)
+			if pass == "" {
+				pass = cfg.JWTSecret
+			}
+		}
+	}
+	return secretbox.DeriveKey(pass)
 }
 
 // ProjectView 面板上的项目。
@@ -266,7 +309,67 @@ func normalizeRepoCredential(in, prev *state.ProjectRepoCredential) *state.Proje
 	return out
 }
 
-func normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfig) (string, error) {
+// normalizeObjectStorage 整理并校验对象存储配置，返回待落库（密钥仍为明文或沿用旧密文）的结构。
+func normalizeObjectStorage(in, prev *state.ProjectObjectStorage, key []byte) (*state.ProjectObjectStorage, error) {
+	if in == nil {
+		return nil, errors.New("object_storage 需要配置 storage")
+	}
+	st := &state.ProjectObjectStorage{
+		Provider:        strings.TrimSpace(in.Provider),
+		Endpoint:        strings.TrimRight(strings.TrimSpace(in.Endpoint), "/"),
+		Region:          strings.TrimSpace(in.Region),
+		Bucket:          strings.TrimSpace(in.Bucket),
+		AccessKeyID:     strings.TrimSpace(in.AccessKeyID),
+		SecretAccessKey: in.SecretAccessKey,
+		SecurityToken:   in.SecurityToken,
+		PathStyle:       strings.TrimSpace(in.PathStyle),
+	}
+	if st.Provider == "" {
+		st.Provider = state.StorageProviderAliyunOSS
+	}
+	if st.PathStyle == "" {
+		st.PathStyle = state.StoragePathStyleAuto
+	}
+	if st.Region == "" {
+		st.Region = state.DefaultObjectStorageRegion(st.Provider, st.Endpoint)
+	}
+	prefix, err := state.NormalizeObjectStoragePrefix(in.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	st.Prefix = prefix
+
+	// 密钥留空沿用旧值：仅当 AK 未变化时保留 SK；STS Token 在 SK 沿用旧值时才一并保留。
+	var prevPlainSK, prevPlainToken string
+	if prev != nil {
+		if dec, decErr := state.DecryptProjectKnowledgeSecrets(state.ProjectKnowledgeConfig{Storage: prev}, key); decErr == nil && dec.Storage != nil {
+			prevPlainSK = dec.Storage.SecretAccessKey
+			prevPlainToken = dec.Storage.SecurityToken
+		}
+	}
+	plainSK := st.SecretAccessKey
+	plainToken := st.SecurityToken
+	skPreserved := false
+	if plainSK == "" && prev != nil && prevPlainSK != "" && prev.AccessKeyID == st.AccessKeyID {
+		st.SecretAccessKey = prev.SecretAccessKey
+		plainSK = prevPlainSK
+		skPreserved = true
+	}
+	if plainToken == "" && skPreserved {
+		st.SecurityToken = prev.SecurityToken
+		plainToken = prevPlainToken
+	}
+
+	plain := *st
+	plain.SecretAccessKey = plainSK
+	plain.SecurityToken = plainToken
+	if err := state.ValidateObjectStorage(&plain); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func (s *Server) normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfig) (string, error) {
 	cfg := state.ProjectKnowledgeConfig{}
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -290,36 +393,53 @@ func normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfig) (string, 
 	if err := state.ValidateRepoPath(cfg.RepoPath); err != nil {
 		return "", err
 	}
-	if err := state.ValidateRepoCredential(cfg.RepoURL, cfg.RepoCredential); err != nil {
+	key := s.credentialKey()
+	// 仓库凭据统一解密到明文后再校验（兼容旧明文与本次新填明文 + 旧密文混合的情况）。
+	plainForRepo, err := state.DecryptProjectKnowledgeSecrets(cfg, key)
+	if err != nil {
 		return "", err
 	}
+	if err := state.ValidateRepoCredential(cfg.RepoURL, plainForRepo.RepoCredential); err != nil {
+		return "", err
+	}
+
 	switch cfg.Type {
 	case "":
 		// repo_url 独立于 type：只配置代码仓库时 type 可以为空。
+		if cfg.Path != "" || cfg.BaseURL != "" || cfg.CredentialRef != "" || cfg.Storage != nil {
+			return "", errors.New("knowledge.type 为空时不能配置 path / base_url / credential_ref / storage")
+		}
+		cfg.Storage = nil
+	case state.KnowledgeTypeObjectStorage:
 		if cfg.Path != "" || cfg.BaseURL != "" || cfg.CredentialRef != "" {
-			return "", fmt.Errorf("knowledge.type 为空时不能配置 path / base_url / credential_ref")
+			return "", errors.New("object_storage 不需要 path（本地目录已弃用）/ base_url / credential_ref")
 		}
-	case "local_docs":
-		if cfg.Path == "" {
-			return "", fmt.Errorf("local_docs 需要配置 path（本地 docs 目录）")
+		st, stErr := normalizeObjectStorage(cfg.Storage, prev.Storage, key)
+		if stErr != nil {
+			return "", stErr
 		}
-		if cfg.BaseURL != "" || cfg.CredentialRef != "" {
-			return "", fmt.Errorf("local_docs 不需要 base_url / credential_ref")
-		}
+		cfg.Storage = st
+		cfg.Path = ""
 	case "rag":
 		if cfg.BaseURL == "" {
-			return "", fmt.Errorf("rag 需要配置 base_url")
+			return "", errors.New("rag 需要配置 base_url")
 		}
 		if !strings.HasPrefix(cfg.BaseURL, "http://") && !strings.HasPrefix(cfg.BaseURL, "https://") {
-			return "", fmt.Errorf("rag.base_url 必须以 http:// 或 https:// 开头")
+			return "", errors.New("rag.base_url 必须以 http:// 或 https:// 开头")
 		}
-		if cfg.Path != "" {
-			return "", fmt.Errorf("rag 不需要 path")
+		if cfg.Path != "" || cfg.Storage != nil {
+			return "", errors.New("rag 不需要 path / storage")
 		}
+		cfg.Storage = nil
 	default:
-		return "", fmt.Errorf("不支持的 knowledge.type：%s（可选 local_docs / rag）", cfg.Type)
+		return "", fmt.Errorf("不支持的 knowledge.type：%s（可选 object_storage / rag）", cfg.Type)
 	}
-	payload, err := json.Marshal(cfg)
+	// 落库前统一加密敏感字段（已加密的旧密文自动跳过，幂等）。
+	stored, err := state.EncryptProjectKnowledgeSecrets(cfg, key)
+	if err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(stored)
 	if err != nil {
 		return "", err
 	}
@@ -358,7 +478,7 @@ func normalizePublish(raw string) (string, error) {
 }
 
 // mergeProjectRequest 把请求字段合到项目上并校验；返回不合法的原因（空串 = 合法）。
-func mergeProjectRequest(out state.Project, req projectRequest) (state.Project, string) {
+func (s *Server) mergeProjectRequest(out state.Project, req projectRequest) (state.Project, string) {
 	if req.Name != nil {
 		out.Name = strings.TrimSpace(*req.Name)
 	}
@@ -371,7 +491,7 @@ func mergeProjectRequest(out state.Project, req projectRequest) (state.Project, 
 			return out, "knowledge " + err.Error()
 		}
 		if present {
-			normalized, err := normalizeKnowledge(raw, out.KnowledgeConfig())
+			normalized, err := s.normalizeKnowledge(raw, out.KnowledgeConfig())
 			if err != nil {
 				return out, err.Error()
 			}
@@ -466,7 +586,7 @@ func (s *Server) handleAPICreateProject() gin.HandlerFunc {
 		if ok {
 			p = existing
 		}
-		p, reason := mergeProjectRequest(p, req)
+		p, reason := s.mergeProjectRequest(p, req)
 		if reason != "" {
 			fail(c, CodeProjectInvalid, map[string]any{"Reason": reason})
 			return
@@ -537,7 +657,7 @@ func (s *Server) handleAPIUpdateProject() gin.HandlerFunc {
 			fail(c, CodeBadJSON, nil)
 			return
 		}
-		project, reason := mergeProjectRequest(project, req)
+		project, reason := s.mergeProjectRequest(project, req)
 		if reason != "" {
 			fail(c, CodeProjectInvalid, map[string]any{"Reason": reason})
 			return
@@ -548,6 +668,96 @@ func (s *Server) handleAPIUpdateProject() gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"project": viewProject(saved)}})
+	}
+}
+
+// handleAPIObjectStorageTest 测试对象存储连接：POST /api/object-storage/test。
+// 用 ListObjectsV2 拉取最多 5 个对象验证 Endpoint / Bucket / AK / SK / 网络权限；
+// 未填写 secret_access_key 且传了 project_id 时，沿用该项目已保存的 SK。
+// 测试结果固定以 code=200 + {ok:true/false,...} 返回，方便弹窗内联展示而不触发全局错误弹窗。
+func (s *Server) handleAPIObjectStorageTest() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req struct {
+			Storage   *state.ProjectObjectStorage `json:"storage"`
+			ProjectID string                      `json:"project_id"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil || req.Storage == nil {
+			fail(c, CodeBadJSON, nil)
+			return
+		}
+		st := *req.Storage
+		st.SecretAccessKey = req.Storage.SecretAccessKey
+		st.SecurityToken = req.Storage.SecurityToken
+		if st.SecretAccessKey == "" && strings.TrimSpace(req.ProjectID) != "" {
+			if store := s.stateStore(); store != nil {
+				if proj, ok, err := store.GetProject(strings.TrimSpace(req.ProjectID)); err == nil && ok {
+					saved := proj.KnowledgeConfig().Storage
+					if saved != nil {
+						if dec, decErr := state.DecryptProjectKnowledgeSecrets(
+							state.ProjectKnowledgeConfig{Storage: saved}, s.credentialKey()); decErr == nil && dec.Storage != nil {
+							if st.AccessKeyID == "" || st.AccessKeyID == saved.AccessKeyID {
+								if st.AccessKeyID == "" {
+									st.AccessKeyID = saved.AccessKeyID
+								}
+								st.SecretAccessKey = dec.Storage.SecretAccessKey
+								if st.SecurityToken == "" {
+									st.SecurityToken = dec.Storage.SecurityToken
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if st.Provider == "" {
+			st.Provider = state.StorageProviderAliyunOSS
+		}
+		if st.Region == "" {
+			st.Region = state.DefaultObjectStorageRegion(st.Provider, st.Endpoint)
+		}
+		prefix, err := state.NormalizeObjectStoragePrefix(st.Prefix)
+		if err != nil {
+			c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"ok": false, "error": err.Error()}})
+			return
+		}
+		st.Prefix = prefix
+		if err := state.ValidateObjectStorage(&st); err != nil {
+			c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"ok": false, "error": err.Error()}})
+			return
+		}
+		client, err := objectstore.New(objectstore.Config{
+			Endpoint:        st.Endpoint,
+			Region:          st.EffectiveRegion(),
+			Bucket:          st.Bucket,
+			AccessKeyID:     st.AccessKeyID,
+			SecretAccessKey: st.SecretAccessKey,
+			SecurityToken:   st.SecurityToken,
+			PathStyle:       st.UsePathStyle(),
+		})
+		if err != nil {
+			c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"ok": false, "error": err.Error()}})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+		defer cancel()
+		items, err := client.ListObjects(ctx, st.EffectivePrefix(), 5)
+		if err != nil {
+			c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{"ok": false, "error": err.Error()}})
+			return
+		}
+		samples := make([]string, 0, len(items))
+		for _, item := range items {
+			rel := strings.TrimPrefix(item.Key, st.EffectivePrefix())
+			if rel != "" {
+				samples = append(samples, rel)
+			}
+		}
+		c.JSON(http.StatusOK, APIResponse{Code: 200, Data: gin.H{
+			"ok":           true,
+			"uri":          st.StorageURI(),
+			"sample_count": len(items),
+			"sample_files": samples,
+		}})
 	}
 }
 

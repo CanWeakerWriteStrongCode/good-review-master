@@ -42,7 +42,7 @@ const ROOT_RULES = [
   '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
   '5) #修改任务：在每轮用户消息的【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
   '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
-  '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、文档、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取每轮用户消息【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
+  '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、图片、代码优先读当前工作区 cwd 下的 knowledge/manifest.json 及其中 path（相对当前 cwd）指向的本地文件（只读，不要修改 knowledge/）；项目云文档（OSS/MinIO）用 mcp__good-review__search_project_docs 检索、mcp__good-review__read_project_doc 传 path 读正文、mcp__good-review__list_project_docs 列出（若本地 knowledge/docs/ 已同步也可直接读）；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只传 scope（取每轮用户消息【会话身份】里的 scope 值），不要传 workspace_id / group_id / project_id / task_id / root_session_id；不要用 pwsh 等系统命令；资料里没有的内容就如实说没有，禁止编造。',
   '8) 每轮用户消息里 dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
   '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
   '10) 每轮用户消息里【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），只是背景语境，不是要执行的任务；【本次群任务指令】里才是本次 @机器人 下达、要你处理的那一条。需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
@@ -538,7 +538,7 @@ export function apply(ctx) {
     // 每次续聊都带上任务身份（短号即 MCP scope），冷恢复/旧任务也能通过 MCP 校验。
     const identity = [
       `任务身份：task_id=${ref}; scope=${ref}`,
-      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；查群文件、文档、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；list/search/read_project_file 等文件 MCP 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id。',
+      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；查群文件、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；项目云文档（OSS/MinIO）用 good-review MCP 的 list_project_docs / search_project_docs / read_project_doc（传返回的 path）经云存储接口读取，本地 knowledge/docs/ 已同步时也可直接读 manifest.docs；list/search/read_project_file 等文件 MCP 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id。',
     ].join('\n')
     await subagents.sendMessage(execAgent(mapping), childId, [{ type: 'text', text: `${text}\n${identity}` }], { signal })
   }
@@ -991,7 +991,7 @@ export function apply(ctx) {
         `任务身份：task_id=${ref}; scope=${ref}`,
         `任务标题：${args.title}`,
         `任务说明：${args.brief}`,
-        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context（按 m<id> 取上下文）；查群文件、图片、文档、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、knowledge/docs/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；图片条目见 manifest.images（含 msg_id、发送人、时间、description 描述与 path）；若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口，填错或越权会被拒绝。',
+        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context（按 m<id> 取上下文）；查群文件、图片、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按其中 path（相对当前 cwd，如 knowledge/files/...、knowledge/images/...、knowledge/docs/...、code/...）直接用本地文件工具读取，不要修改 knowledge/ 目录；项目云文档（OSS/MinIO）用 mcp__good-review__list_project_docs / search_project_docs / read_project_doc（传返回的 path）经云存储接口读取，云 harness 或本地 knowledge/docs/ 未同步时都用这组工具；图片条目见 manifest.images（含 msg_id、发送人、时间、description 描述与 path）；若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口，填错或越权会被拒绝。',
         '最后只输出计划文本，计划里必须写明唯一的产物文档名 doc_name（如 文档a.md）。',
       ].join('\n')
       let activation
@@ -1087,7 +1087,7 @@ export function apply(ctx) {
         '你是本群的只读项目查询子代理，只回答这一次查询，不进入计划/评审流程，不写产物、不修改任何任务或配置。',
         `任务身份：task_id=${ref}; scope=${ref}`,
         `群成员的问题：${question}`,
-        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片、文档、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按 manifest 里的 path（相对当前 cwd）直接用本地文件工具读取，不要修改 knowledge/ 目录；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口。',
+        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片、代码先读当前工作区 cwd 下的 knowledge/manifest.json，再按 manifest 里的 path（相对当前 cwd）直接用本地文件工具读取，不要修改 knowledge/ 目录；项目云文档（OSS/MinIO）用 mcp__good-review__list_project_docs / search_project_docs / read_project_doc（传返回的 path）经云存储接口读取，云 harness 不依赖本地目录；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（任务号 t<id>）+ image_id（i<id>）；mcp__good-review__list_project_files / search_project_files / read_project_file 仅作兼容兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），不要传 workspace_id / group_id / project_id / task_id / subagent_id，MCP 会按 scope 查表校验子代理身份并限定当前群窗口。',
         '不要写文件、不要改任务、不要发送群消息。若问题需要查看本机实时状态（如正在运行的程序/进程数）：直接用 pwsh 工具执行只读命令，例如 `Get-Process | Select-Object -ExpandProperty Name | Sort-Object -Unique` 或 `(Get-Process).Count`。不要用 cua_run_code 里的 child_process/exec 调用系统命令——PTC 环境禁止创建子进程，会全部失败、白费轮次。禁止任何修改操作。',
         '最后只输出一份可直接发到群里的中文最终回答：先给结论，再列依据/来源；不要把思考过程、英文草稿或工具排查过程写进正文；查不到就如实说明查不到，禁止编造。',
       ].join('\n')

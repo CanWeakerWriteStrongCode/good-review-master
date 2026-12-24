@@ -42,12 +42,14 @@ type Project struct {
 func (Project) TableName() string { return "projects" }
 
 // ProjectKnowledgeConfig 是 projects.knowledge 的结构。
-// RepoURL 独立于 Type：一个项目可以同时配置本地文档（local_docs）和代码仓库。
+// RepoURL 独立于 Type：一个项目可以同时配置云对象存储文档（object_storage）和代码仓库。
+// Path 仅为兼容旧 JSON 反序列化保留，新的 object_storage 不再使用本地目录路径。
 type ProjectKnowledgeConfig struct {
 	Type           string                 `json:"type,omitempty"`
 	Path           string                 `json:"path,omitempty"`
 	BaseURL        string                 `json:"base_url,omitempty"`
 	CredentialRef  string                 `json:"credential_ref,omitempty"`
+	Storage        *ProjectObjectStorage  `json:"storage,omitempty"`
 	RepoURL        string                 `json:"repo_url,omitempty"`
 	RepoRef        string                 `json:"repo_ref,omitempty"`
 	RepoPath       string                 `json:"repo_path,omitempty"`
@@ -55,7 +57,7 @@ type ProjectKnowledgeConfig struct {
 }
 
 // ProjectRepoCredential 是单个项目自己的代码仓库鉴权凭据，随 projects.knowledge 一起保存。
-// 管理端接口只返回脱敏状态（是否已配置），不会回传 Token / PrivateKey 明文。
+// Token / PrivateKey 落库前经 secretbox 加密；管理端接口只返回脱敏状态，不回传明文。
 type ProjectRepoCredential struct {
 	Type       string `json:"type,omitempty"`        // token（HTTPS Token/密码）| ssh_key（SSH 私钥）
 	Username   string `json:"username,omitempty"`    // token 模式的用户名，缺省 oauth2

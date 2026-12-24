@@ -89,7 +89,17 @@ test('super-agent 管理端接口冒烟：群配置、账号配置、项目与�
       project_id: PID,
       name: 'E2E 冒烟项目',
       description: '冒烟测试',
-      knowledge: { type: 'local_docs', path: 'docs' },
+      knowledge: {
+        type: 'object_storage',
+        storage: {
+          provider: 'minio',
+          endpoint: 'http://127.0.0.1:9000',
+          bucket: 'e2e-docs',
+          prefix: 'docs',
+          access_key_id: 'e2e-ak',
+          secret_access_key: 'e2e-sk',
+        },
+      },
       publish: { provider: 'feishu_docs', folder_token: 'fld_e2e', permission_scope: 'tenant_readable' },
     },
   })
@@ -97,7 +107,9 @@ test('super-agent 管理端接口冒烟：群配置、账号配置、项目与�
   expect(body.code).toBe(200)
   expect(body.data.project.project_id).toBe(PID)
   expect(body.data.project.name).toBe('E2E 冒烟项目')
-  expect(body.data.project.knowledge.type).toBe('local_docs')
+  expect(body.data.project.knowledge.type).toBe('object_storage')
+  expect(body.data.project.knowledge.storage.bucket).toBe('e2e-docs')
+  expect(body.data.project.knowledge.storage.has_secret_key).toBe(true)
   expect(body.data.project.publish.provider).toBe('feishu_docs')
   expect(body.data.project.publish.permission_scope).toBe('tenant_readable')
 

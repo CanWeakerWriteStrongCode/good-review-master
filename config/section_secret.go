@@ -26,16 +26,18 @@ type secretSection struct {
 	McpServerTokens  map[string]string `yaml:"mcp_server_tokens"`
 	HarnessToken     string            `yaml:"harness_token"`
 	DatabasePassword string            `yaml:"database_password"`
+	CredentialKey    string            `yaml:"credential_encryption_key"`
 }
 
 // 环境变量名。只覆盖这三个全局值；MCP 每个服务的 token 只走文件
 // （按服务名做环境变量太容易撞名，收益也不大）。
 const (
-	envLLMAPIKey    = "GOOD_REVIEW_LLM_API_KEY"
-	envWebPassword  = "GOOD_REVIEW_WEB_PASSWORD"
-	envIMToken      = "GOOD_REVIEW_IM_TOKEN"
-	envHarnessToken = "GOOD_REVIEW_HARNESS_TOKEN"
-	envDatabasePass = "GOOD_REVIEW_DATABASE_PASSWORD"
+	envLLMAPIKey     = "GOOD_REVIEW_LLM_API_KEY"
+	envWebPassword   = "GOOD_REVIEW_WEB_PASSWORD"
+	envIMToken       = "GOOD_REVIEW_IM_TOKEN"
+	envHarnessToken  = "GOOD_REVIEW_HARNESS_TOKEN"
+	envDatabasePass  = "GOOD_REVIEW_DATABASE_PASSWORD"
+	envCredentialKey = "GOOD_REVIEW_CREDENTIAL_ENCRYPTION_KEY"
 )
 
 func (s *secretSection) Name() string { return "secret" }
@@ -65,6 +67,9 @@ func (s *secretSection) applyEnv() {
 	if value := strings.TrimSpace(os.Getenv(envDatabasePass)); value != "" {
 		s.DatabasePassword = value
 	}
+	if value := strings.TrimSpace(os.Getenv(envCredentialKey)); value != "" {
+		s.CredentialKey = value
+	}
 }
 
 func (s *secretSection) SetDefaults() {
@@ -75,6 +80,7 @@ func (s *secretSection) SetDefaults() {
 	s.McpBuiltinToken = strings.TrimSpace(s.McpBuiltinToken)
 	s.HarnessToken = strings.TrimSpace(s.HarnessToken)
 	s.DatabasePassword = strings.TrimSpace(s.DatabasePassword)
+	s.CredentialKey = strings.TrimSpace(s.CredentialKey)
 	for name, token := range s.McpServerTokens {
 		s.McpServerTokens[name] = strings.TrimSpace(token)
 	}

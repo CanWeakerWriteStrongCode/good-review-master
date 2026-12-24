@@ -13,6 +13,7 @@ import (
 
 	"good-review-master/config"
 	"good-review-master/internal/testutil"
+	"good-review-master/secretbox"
 	"good-review-master/state"
 	"good-review-master/workspace"
 
@@ -39,7 +40,7 @@ func newAdminTestEnv(t *testing.T) *adminTestEnv {
 	if err := os.WriteFile(system, []byte("cmd: {}\nrules: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{MaxCacheMsg: 10, Database: testutil.Database(t)}
+	cfg := &config.Config{MaxCacheMsg: 10, Database: testutil.Database(t), CredentialKey: "test-credential-key"}
 	snapshot := staticSnapshot(cfg)
 	mgr, err := workspace.New(snapshot, system, filepath.Join(dir, "prompt_custom.yaml"),
 		testutil.NewFakeLLM(), nil, nil, context.Background())
@@ -61,6 +62,7 @@ func newAdminTestEnv(t *testing.T) *adminTestEnv {
 	api.PUT("/projects/:pid", s.handleAPIUpdateProject())
 	api.POST("/projects/:pid/archive", s.handleAPIArchiveProject())
 	api.DELETE("/projects/:pid", s.handleAPIDeleteProject())
+	api.POST("/object-storage/test", s.handleAPIObjectStorageTest())
 	api.POST("/projects/:pid/groups", s.handleAPIMapGroup())
 	api.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
 	api.GET("/group-settings", s.handleAPIGroupSettings())
@@ -103,12 +105,23 @@ func decodeData[T any](t *testing.T, env apiEnvelope) T {
 	return out
 }
 
+func objectStorageFixture() map[string]any {
+	return map[string]any{
+		"provider":          "minio",
+		"endpoint":          "http://minio.internal:9000",
+		"bucket":            "team-docs",
+		"prefix":            "docs",
+		"access_key_id":     "minio-ak",
+		"secret_access_key": "minio-secret",
+	}
+}
+
 func Test项目管理接口增改查归档(t *testing.T) {
 	e := newAdminTestEnv(t)
 
 	env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
 		"name":      "项目A",
-		"knowledge": map[string]any{"type": "local_docs", "path": "D:/repo/docs"},
+		"knowledge": map[string]any{"type": "object_storage", "storage": objectStorageFixture()},
 		"publish":   map[string]any{"folder_token": "fld-1"},
 	})
 	if env.Code != 200 {
@@ -120,8 +133,9 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	if created.ProjectID == "" || created.Name != "项目A" || created.Status != "active" {
 		t.Fatalf("项目创建结果不对：%+v", created)
 	}
-	if created.Knowledge.Type != "local_docs" || created.Knowledge.Path != "D:/repo/docs" {
-		t.Fatalf("knowledge 未保存：%+v", created.Knowledge)
+	if created.Knowledge.Type != "object_storage" || created.Knowledge.Storage == nil ||
+		created.Knowledge.Storage.Prefix != "docs/" || !created.Knowledge.Storage.HasSecretKey {
+		t.Fatalf("knowledge 未保存或脱敏视图不对：%+v", created.Knowledge)
 	}
 	// publish 未写 provider/permission_scope 时补默认值。
 	if created.Publish.Provider != "feishu_docs" || created.Publish.FolderToken != "fld-1" ||
@@ -136,7 +150,9 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	}{
 		{"缺项目名", map[string]any{"project_id": "proj_x"}},
 		{"非法 project_id", map[string]any{"project_id": "bad id!", "name": "X"}},
-		{"local_docs 缺 path", map[string]any{"name": "X", "knowledge": map[string]any{"type": "local_docs"}}},
+		{"local_docs 已弃用", map[string]any{"name": "X", "knowledge": map[string]any{"type": "local_docs", "path": "D:/docs"}}},
+		{"object_storage 缺 storage", map[string]any{"name": "X", "knowledge": map[string]any{"type": "object_storage"}}},
+		{"object_storage 带本地 path", map[string]any{"name": "X", "knowledge": map[string]any{"type": "object_storage", "path": "D:/docs", "storage": objectStorageFixture()}}},
 		{"rag 缺 base_url", map[string]any{"name": "X", "knowledge": map[string]any{"type": "rag"}}},
 		{"未知 knowledge 类型", map[string]any{"name": "X", "knowledge": map[string]any{"type": "wiki"}}},
 		{"非法 repo_url", map[string]any{"name": "X", "knowledge": map[string]any{"repo_url": "ftp://bad/repo"}}},
@@ -160,7 +176,7 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	updated := decodeData[struct {
 		Project ProjectView `json:"project"`
 	}](t, env).Project
-	if updated.Name != "项目A改" || updated.Knowledge.Path != "D:/repo/docs" || updated.Publish.FolderToken != "fld-1" {
+	if updated.Name != "项目A改" || updated.Knowledge.Storage == nil || updated.Knowledge.Storage.Bucket != "team-docs" || updated.Publish.FolderToken != "fld-1" {
 		t.Fatalf("更新覆盖了未传字段：%+v", updated)
 	}
 
@@ -201,7 +217,7 @@ func Test项目管理接口增改查归档(t *testing.T) {
 		t.Fatalf("include_archived 应返回归档项目：%+v", list.Projects)
 	}
 
-	// 只配置 repo_url（type 为空）也能保存，并与 local_docs 叠加保存。
+	// 只配置 repo_url（type 为空）也能保存，并与 object_storage 叠加保存。
 	env = e.do(t, http.MethodPost, "/api/projects", map[string]any{
 		"project_id": "proj_repo",
 		"name":       "仓库项目",
@@ -220,20 +236,20 @@ func Test项目管理接口增改查归档(t *testing.T) {
 		"project_id": "proj_both",
 		"name":       "组合项目",
 		"knowledge": map[string]any{
-			"type":      "local_docs",
-			"path":      "D:/repo/docs",
+			"type":      "object_storage",
+			"storage":   objectStorageFixture(),
 			"repo_url":  "git@git.example.com:team/repo.git",
 			"repo_ref":  "main",
 			"repo_path": "docs",
 		},
 	})
 	if env.Code != 200 {
-		t.Fatalf("local_docs + repo_url 应可保存：%+v", env)
+		t.Fatalf("object_storage + repo_url 应可保存：%+v", env)
 	}
 	both := decodeData[struct {
 		Project ProjectView `json:"project"`
 	}](t, env).Project
-	if both.Knowledge.Type != "local_docs" || both.Knowledge.RepoURL != "git@git.example.com:team/repo.git" ||
+	if both.Knowledge.Type != "object_storage" || both.Knowledge.RepoURL != "git@git.example.com:team/repo.git" ||
 		both.Knowledge.RepoRef != "main" || both.Knowledge.RepoPath != "docs" {
 		t.Fatalf("组合 knowledge 未保存：%+v", both.Knowledge)
 	}
@@ -278,9 +294,14 @@ func Test项目级仓库凭据保存与脱敏(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("读取项目失败：%v", err)
 	}
-	if cred := project.KnowledgeConfig().RepoCredential; cred == nil || cred.Token != token {
-		t.Fatalf("项目 JSON 应保存 token 供 worker 使用：%+v", cred)
+	cred := project.KnowledgeConfig().RepoCredential
+	if cred == nil || !secretbox.IsEncrypted(cred.Token) || strings.Contains(project.Knowledge, token) {
+		t.Fatalf("项目 JSON 中的 token 应加密落库：%+v", cred)
 	}
+	if plain, decErr := secretbox.Decrypt(secretbox.DeriveKey("test-credential-key"), cred.Token); decErr != nil || plain != token {
+		t.Fatalf("落库密文解密后应还原 token：%v", decErr)
+	}
+	savedCipher := cred.Token
 
 	// 编辑时 Token 留空：沿用已保存的 Token。
 	env = e.do(t, http.MethodPut, "/api/projects/proj_cred", map[string]any{
@@ -293,8 +314,8 @@ func Test项目级仓库凭据保存与脱敏(t *testing.T) {
 		t.Fatalf("留空 Token 更新失败：%+v", env)
 	}
 	project, _, _ = store.GetProject("proj_cred")
-	if cred := project.KnowledgeConfig().RepoCredential; cred == nil || cred.Token != token {
-		t.Fatalf("留空 Token 应沿用旧值：%+v", cred)
+	if cred := project.KnowledgeConfig().RepoCredential; cred == nil || cred.Token != savedCipher {
+		t.Fatalf("留空 Token 应原样沿用旧密文：%+v", cred)
 	}
 
 	// 切换为 SSH 私钥：响应只暴露 has_private_key，不回传私钥。
@@ -693,5 +714,142 @@ func Test群成员列表接口供管理员下拉选择(t *testing.T) {
 
 	if env := e.do(t, http.MethodGet, "/api/group-settings/qq_missing/g1/members", nil); env.Code != int(CodeWorkspaceNotFound) {
 		t.Fatalf("未知账号应返回 %d：%+v", CodeWorkspaceNotFound, env)
+	}
+}
+
+func Test项目对象存储凭据加密与连接测试(t *testing.T) {
+	e := newAdminTestEnv(t)
+	store := e.server.stateStore()
+
+	const sk = "oss-super-secret-sk-9f8e7d"
+	fakeS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.URL.Query().Get("list-type") != "2" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(r.Header.Get("Authorization"), "deny-ak") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`<Error><Code>AccessDenied</Code><Message>access denied</Message></Error>`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>docs/guide.md</Key><Size>12</Size><ETag>"e1"</ETag></Contents></ListBucketResult>`))
+	}))
+	defer fakeS3.Close()
+
+	storageCfg := map[string]any{
+		"provider":          "aliyun_oss",
+		"endpoint":          fakeS3.URL,
+		"region":            "cn-hangzhou",
+		"bucket":            "docs-bucket",
+		"prefix":            "docs",
+		"access_key_id":     "oss-ak-test",
+		"secret_access_key": sk,
+	}
+	env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
+		"project_id": "proj_oss",
+		"name":       "OSS 文档项目",
+		"knowledge":  map[string]any{"type": "object_storage", "storage": storageCfg},
+	})
+	if env.Code != 200 {
+		t.Fatalf("创建对象存储项目失败：%+v", env)
+	}
+	if strings.Contains(string(env.Data), sk) {
+		t.Fatalf("接口响应泄露了 SecretAccessKey 明文：%s", env.Data)
+	}
+	created := decodeData[struct {
+		Project ProjectView `json:"project"`
+	}](t, env).Project
+	if created.Knowledge.Storage == nil || !created.Knowledge.Storage.HasSecretKey ||
+		created.Knowledge.Storage.Region != "cn-hangzhou" || created.Knowledge.Storage.Prefix != "docs/" {
+		t.Fatalf("对象存储视图不对：%+v", created.Knowledge.Storage)
+	}
+
+	proj, ok, err := store.GetProject("proj_oss")
+	if err != nil || !ok {
+		t.Fatal("读取已存项目失败")
+	}
+	if strings.Contains(proj.Knowledge, sk) {
+		t.Fatalf("state.db knowledge JSON 泄露了 SK 明文：%s", proj.Knowledge)
+	}
+	storedSK := proj.KnowledgeConfig().Storage.SecretAccessKey
+	if !secretbox.IsEncrypted(storedSK) {
+		t.Fatalf("SK 应以 enc:v1: 密文保存：%q", storedSK)
+	}
+	decCfg, err := state.DecryptProjectKnowledgeSecrets(proj.KnowledgeConfig(), secretbox.DeriveKey("test-credential-key"))
+	if err != nil || decCfg.Storage.SecretAccessKey != sk {
+		t.Fatalf("SK 密文无法还原：%v", err)
+	}
+
+	// SK 留空 + AK 不变：沿用已保存的 SK 密文。
+	env = e.do(t, http.MethodPut, "/api/projects/proj_oss", map[string]any{
+		"knowledge": map[string]any{
+			"type": "object_storage",
+			"storage": map[string]any{
+				"provider": "aliyun_oss", "endpoint": fakeS3.URL, "region": "cn-hangzhou", "path_style": "path",
+				"bucket": "docs-bucket", "prefix": "docs/", "access_key_id": "oss-ak-test", "secret_access_key": "",
+			},
+		},
+	})
+	if env.Code != 200 {
+		t.Fatalf("SK 留空更新失败：%+v", env)
+	}
+	proj, _, _ = store.GetProject("proj_oss")
+	if proj.KnowledgeConfig().Storage.SecretAccessKey != storedSK {
+		t.Fatal("SK 留空时应原样保留旧密文")
+	}
+
+	// AK 变了但 SK 留空：拒绝，防止新 AK 错配旧 SK。
+	env = e.do(t, http.MethodPut, "/api/projects/proj_oss", map[string]any{
+		"knowledge": map[string]any{
+			"type": "object_storage",
+			"storage": map[string]any{
+				"provider": "aliyun_oss", "endpoint": fakeS3.URL, "region": "cn-hangzhou", "path_style": "path",
+				"bucket": "docs-bucket", "access_key_id": "new-ak", "secret_access_key": "",
+			},
+		},
+	})
+	if env.Code != int(CodeProjectInvalid) {
+		t.Fatalf("更换 AK 但未填新 SK 应被拒绝：%+v", env)
+	}
+
+	// 连接测试：留空 SK 沿用该项目已保存密钥，成功列出样例文件。
+	env = e.do(t, http.MethodPost, "/api/object-storage/test", map[string]any{
+		"project_id": "proj_oss",
+		"storage": map[string]any{
+			"provider": "aliyun_oss", "endpoint": fakeS3.URL, "region": "cn-hangzhou", "path_style": "path",
+			"bucket": "docs-bucket", "prefix": "docs", "access_key_id": "oss-ak-test",
+		},
+	})
+	if env.Code != 200 {
+		t.Fatalf("连接测试接口失败：%+v", env)
+	}
+	testRes := decodeData[struct {
+		OK          bool     `json:"ok"`
+		Error       string   `json:"error"`
+		SampleCount int      `json:"sample_count"`
+		SampleFiles []string `json:"sample_files"`
+	}](t, env)
+	if !testRes.OK || testRes.SampleCount != 1 || len(testRes.SampleFiles) != 1 || testRes.SampleFiles[0] != "guide.md" {
+		t.Fatalf("连接测试结果不对：%+v", testRes)
+	}
+
+	// 无权限 bucket：ok=false 且错误信息可读。
+	env = e.do(t, http.MethodPost, "/api/object-storage/test", map[string]any{
+		"storage": map[string]any{
+			"provider": "minio", "endpoint": fakeS3.URL, "bucket": "docs-bucket",
+			"access_key_id": "deny-ak", "secret_access_key": "deny-sk",
+		},
+	})
+	testRes2 := decodeData[struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}](t, env)
+	if testRes2.OK || testRes2.Error == "" {
+		t.Fatalf("连接失败应返回 ok=false 与 error：%+v", testRes2)
 	}
 }

@@ -7,6 +7,8 @@ import type {
   GroupMemberView,
   GroupSettingView,
   Message,
+  ObjectStorageConfig,
+  ObjectStorageTestResult,
   ProjectGroupView,
   ProjectRequest,
   ProjectView,
@@ -323,6 +325,16 @@ export function updateProject(projectId: string, req: ProjectRequest): Promise<{
     `/projects/${encodeURIComponent(projectId)}`,
     req,
   )
+}
+
+export function testObjectStorage(
+  storage: ObjectStorageConfig,
+  projectId?: string,
+): Promise<ObjectStorageTestResult> {
+  return requestWithMethod<ObjectStorageTestResult>('POST', '/object-storage/test', {
+    storage,
+    project_id: projectId || '',
+  })
 }
 
 export function archiveProject(projectId: string): Promise<{ project: ProjectView }> {

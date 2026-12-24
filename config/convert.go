@@ -24,6 +24,10 @@ func assemble(sections *sections) *Config {
 	imToken := strings.TrimSpace(secret.IMToken)
 	builtinToken := strings.TrimSpace(secret.McpBuiltinToken)
 	jwtSecret := resolveJWTSecret(strings.TrimSpace(secret.JWTSecret), webPassword)
+	credentialKey := strings.TrimSpace(secret.CredentialKey)
+	if credentialKey == "" {
+		credentialKey = jwtSecret
+	}
 
 	servers := resolveMCPServers(sections.MCP.AcceptedServers(), secret)
 
@@ -51,6 +55,7 @@ func assemble(sections *sections) *Config {
 		WebUsername:           sections.Runtime.WebUsername,
 		WebPassword:           webPassword,
 		JWTSecret:             jwtSecret,
+		CredentialKey:         credentialKey,
 		McpBuiltinToken:       builtinToken,
 		HarnessToken:          strings.TrimSpace(secret.HarnessToken),
 		CorsOrigins:           sections.Runtime.CorsOriginList(),

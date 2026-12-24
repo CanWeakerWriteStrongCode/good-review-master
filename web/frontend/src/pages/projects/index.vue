@@ -54,9 +54,14 @@
           <view class="info-box">
             <text class="info-k">{{ t('projects.knowledge.label') }}</text>
             <view class="info-v">
-              <template v-if="p.knowledge && p.knowledge.type === 'local_docs'">
-                <text class="badge badge-blue">{{ t('projects.knowledge.localDocs') }}</text>
-                <text class="mono small">{{ p.knowledge.path }}</text>
+              <template v-if="p.knowledge && p.knowledge.type === 'object_storage' && p.knowledge.storage">
+                <text class="badge badge-blue">{{ t('projects.knowledge.objectStorage') }}</text>
+                <text class="faint small">{{ storageProviderShortLabel(p.knowledge.storage.provider) }}</text>
+                <text class="mono small">{{ storageBucketLabel(p.knowledge.storage) }}</text>
+              </template>
+              <template v-else-if="p.knowledge && p.knowledge.type === 'local_docs'">
+                <text class="badge badge-gray">{{ t('projects.knowledge.legacyLocal') }}</text>
+                <text class="faint small">{{ t('projects.knowledge.legacyLocalHint') }}</text>
               </template>
               <template v-else-if="p.knowledge && p.knowledge.type === 'rag'">
                 <text class="badge badge-purple">{{ t('projects.knowledge.rag') }}</text>
@@ -180,8 +185,8 @@
               <view class="seg-item" :class="{ active: knowType === '' }" @click="knowType = ''">
                 <text>{{ t('projects.modal.knowNone') }}</text>
               </view>
-              <view class="seg-item" :class="{ active: knowType === 'local_docs' }" @click="knowType = 'local_docs'">
-                <text>{{ t('projects.modal.knowLocal') }}</text>
+              <view class="seg-item" :class="{ active: knowType === 'object_storage' }" @click="knowType = 'object_storage'">
+                <text>{{ t('projects.modal.knowObjectStorage') }}</text>
               </view>
               <view class="seg-item" :class="{ active: knowType === 'rag' }" @click="knowType = 'rag'">
                 <text>{{ t('projects.modal.knowRag') }}</text>
@@ -189,10 +194,83 @@
             </view>
           </view>
 
-          <view class="field" v-if="knowType === 'local_docs'">
-            <text class="field-label">{{ t('projects.modal.localPathLabel') }}<text class="req">*</text></text>
-            <input class="input mono" v-model="pfKnowPath" :placeholder="t('projects.modal.localPathPlaceholder')" />
-          </view>
+          <template v-if="knowType === 'object_storage'">
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.storageProviderLabel') }}</text>
+              <view class="seg">
+                <view class="seg-item" :class="{ active: pfStProvider === 'aliyun_oss' }" @click="setStorageProvider('aliyun_oss')">
+                  <text>{{ t('projects.modal.storageProviderOSS') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: pfStProvider === 'minio' }" @click="setStorageProvider('minio')">
+                  <text>{{ t('projects.modal.storageProviderMinio') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: pfStProvider === 's3' }" @click="setStorageProvider('s3')">
+                  <text>{{ t('projects.modal.storageProviderS3') }}</text>
+                </view>
+              </view>
+              <text class="field-help">{{ t('projects.modal.storageHelp') }}</text>
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.storageEndpointLabel') }}<text class="req">*</text></text>
+              <input class="input mono" v-model="pfStEndpoint" :placeholder="storageEndpointPlaceholder" />
+              <text class="field-help">{{ t('projects.modal.storageEndpointHelp') }}</text>
+              <text class="field-help storage-test-err" v-if="storageHttpPlain">{{ t('projects.modal.storageHttpWarn') }}</text>
+            </view>
+            <view class="form-row">
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.storageRegionLabel') }}</text>
+                <input class="input mono" v-model="pfStRegion" :placeholder="t('projects.modal.storageRegionPlaceholder')" />
+              </view>
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.storageBucketLabel') }}<text class="req">*</text></text>
+                <input class="input mono" v-model="pfStBucket" :placeholder="t('projects.modal.storageBucketPlaceholder')" />
+              </view>
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.storagePrefixLabel') }}</text>
+              <input class="input mono" v-model="pfStPrefix" :placeholder="t('projects.modal.storagePrefixPlaceholder')" />
+            </view>
+            <view class="form-row">
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.storageAKLabel') }}<text class="req">*</text></text>
+                <input class="input mono" v-model="pfStAK" :placeholder="t('projects.modal.storageAKPlaceholder')" autocomplete="off" />
+              </view>
+              <view class="field">
+                <text class="field-label">{{ t('projects.modal.storageSKLabel') }}<text class="req">*</text></text>
+                <input class="input mono" type="password" v-model="pfStSK" :placeholder="storageSKPlaceholderText" />
+              </view>
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.storageTokenLabel') }}</text>
+              <input class="input mono" type="password" v-model="pfStToken" :placeholder="storageTokenPlaceholderText" autocomplete="off" />
+            </view>
+            <view class="field">
+              <text class="field-label">{{ t('projects.modal.storagePathStyleLabel') }}</text>
+              <view class="seg">
+                <view class="seg-item" :class="{ active: pfStPathStyle === 'auto' }" @click="pfStPathStyle = 'auto'">
+                  <text>{{ t('projects.modal.storagePathStyleAuto') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: pfStPathStyle === 'path' }" @click="pfStPathStyle = 'path'">
+                  <text>{{ t('projects.modal.storagePathStylePath') }}</text>
+                </view>
+                <view class="seg-item" :class="{ active: pfStPathStyle === 'virtual' }" @click="pfStPathStyle = 'virtual'">
+                  <text>{{ t('projects.modal.storagePathStyleVirtual') }}</text>
+                </view>
+              </view>
+            </view>
+            <view class="field">
+              <view class="storage-test-row">
+                <view class="btn small" :class="{ disabled: storageTesting }" @click="testStorageConnection">
+                  <text>{{ storageTesting ? t('projects.modal.storageTesting') : t('projects.modal.storageTestBtn') }}</text>
+                </view>
+                <text
+                  v-if="storageTestMsg"
+                  class="small storage-test-msg"
+                  :class="storageTestOK ? 'storage-test-ok' : 'storage-test-err'"
+                >{{ storageTestMsg }}</text>
+              </view>
+            </view>
+          </template>
 
           <template v-if="knowType === 'rag'">
             <view class="field">
@@ -311,7 +389,10 @@ import { computed, onMounted, ref } from 'vue'
 import { useSuperAgentStore } from '@/stores/superAgent'
 import { useAuthStore } from '@/stores/auth'
 import { useLocale } from '@/composables/useLocale'
+import { testObjectStorage } from '@/api'
 import type {
+  ObjectStorageConfig,
+  ObjectStorageView,
   ProjectGroupView,
   ProjectRequest,
   ProjectView,
@@ -341,8 +422,22 @@ const editingPid = ref('')
 const pfId = ref('')
 const pfName = ref('')
 const pfDesc = ref('')
-const knowType = ref<'' | 'local_docs' | 'rag'>('')
-const pfKnowPath = ref('')
+const knowType = ref<'' | 'object_storage' | 'rag'>('')
+const pfStProvider = ref<'aliyun_oss' | 'minio' | 's3'>('aliyun_oss')
+const pfStEndpoint = ref('https://s3.oss-cn-hangzhou.aliyuncs.com')
+const pfStRegion = ref('cn-hangzhou')
+const pfStBucket = ref('')
+const pfStPrefix = ref('')
+const pfStAK = ref('')
+const pfStSK = ref('')
+const pfStToken = ref('')
+const pfStPathStyle = ref('auto')
+const savedHasStorageSK = ref(false)
+const savedHasStorageToken = ref(false)
+const savedStorageAK = ref('')
+const storageTesting = ref(false)
+const storageTestOK = ref(false)
+const storageTestMsg = ref('')
 const pfKnowBase = ref('')
 const pfKnowCred = ref('')
 const pfKnowRepo = ref('')
@@ -395,6 +490,53 @@ const keyPlaceholder = computed(() =>
     : t('projects.modal.repoKeyPlaceholder'),
 )
 
+const storageEndpointPlaceholder = computed(() =>
+  pfStProvider.value === 'minio'
+    ? t('projects.modal.storageEndpointPlaceholderMinio')
+    : t('projects.modal.storageEndpointPlaceholderOSS'),
+)
+const storageSKPlaceholderText = computed(() =>
+  savedHasStorageSK.value && pfStAK.value.trim() === savedStorageAK.value
+    ? t('projects.modal.storageSKSavedPlaceholder')
+    : t('projects.modal.storageSKPlaceholder'),
+)
+const storageTokenPlaceholderText = computed(() =>
+  savedHasStorageToken.value
+    ? t('projects.modal.storageTokenSavedPlaceholder')
+    : t('projects.modal.storageTokenPlaceholder'),
+)
+const storageHttpPlain = computed(() => pfStEndpoint.value.trim().toLowerCase().startsWith('http://'))
+
+function defaultStorageEndpoint(p: string): string {
+  if (p === 'minio') return 'http://127.0.0.1:9000'
+  if (p === 's3') return 'https://s3.amazonaws.com'
+  return 'https://s3.oss-cn-hangzhou.aliyuncs.com'
+}
+
+function setStorageProvider(p: 'aliyun_oss' | 'minio' | 's3') {
+  if (p === pfStProvider.value) return
+  const prevDefaultEp = defaultStorageEndpoint(pfStProvider.value)
+  const ep = pfStEndpoint.value.trim()
+  if (!ep || ep === prevDefaultEp) pfStEndpoint.value = defaultStorageEndpoint(p)
+  const region = pfStRegion.value.trim()
+  if (!region || region === 'cn-hangzhou' || region === 'us-east-1') {
+    pfStRegion.value = p === 'aliyun_oss' ? 'cn-hangzhou' : 'us-east-1'
+  }
+  pfStProvider.value = p
+  storageTestMsg.value = ''
+}
+
+function storageProviderShortLabel(provider?: string): string {
+  if (provider === 'minio') return t('projects.modal.storageProviderMinio')
+  if (provider === 's3') return t('projects.modal.storageProviderS3')
+  return t('projects.modal.storageProviderOSS')
+}
+
+function storageBucketLabel(st: ObjectStorageView): string {
+  const p = (st.prefix || '').replace(/^\/+|\/+$/g, '')
+  return p ? `${st.bucket || ''}/${p}` : st.bucket || ''
+}
+
 function repoCredLabel(cred: RepoCredentialView): string {
   if (cred.type === 'token') {
     return t('projects.knowledge.repoCredToken', { user: cred.username || 'oauth2' })
@@ -420,7 +562,7 @@ onMounted(async () => {
 
 function hasKnowledge(p: ProjectView): boolean {
   const k = p.knowledge || {}
-  return k.type === 'local_docs' || k.type === 'rag' || !!k.repo_url
+  return k.type === 'object_storage' || k.type === 'rag' || !!k.repo_url
 }
 
 function shortId(id: string): string {
@@ -508,8 +650,23 @@ function openProjectModal(projectId: string) {
   pfName.value = p ? p.name : ''
   pfDesc.value = p ? p.description : ''
   const k = (p && p.knowledge) || {}
-  knowType.value = k.type === 'local_docs' || k.type === 'rag' ? k.type : ''
-  pfKnowPath.value = k.type === 'local_docs' ? k.path || '' : ''
+  knowType.value = k.type === 'object_storage' || k.type === 'local_docs' ? 'object_storage' : k.type === 'rag' ? 'rag' : ''
+  const st = k.storage || {}
+  pfStProvider.value = st.provider === 'minio' || st.provider === 's3' ? st.provider : 'aliyun_oss'
+  pfStEndpoint.value = st.endpoint || defaultStorageEndpoint(pfStProvider.value)
+  pfStRegion.value = st.region || (pfStProvider.value === 'aliyun_oss' ? 'cn-hangzhou' : 'us-east-1')
+  pfStBucket.value = st.bucket || ''
+  pfStPrefix.value = st.prefix || ''
+  pfStAK.value = st.access_key_id || ''
+  pfStSK.value = ''
+  pfStToken.value = ''
+  pfStPathStyle.value = st.path_style || 'auto'
+  savedHasStorageSK.value = !!st.has_secret_key
+  savedHasStorageToken.value = !!st.has_security_token
+  savedStorageAK.value = st.access_key_id || ''
+  storageTesting.value = false
+  storageTestOK.value = false
+  storageTestMsg.value = ''
   pfKnowBase.value = k.type === 'rag' ? k.base_url || '' : ''
   pfKnowCred.value = k.type === 'rag' ? k.credential_ref || '' : ''
   pfKnowRepo.value = k.repo_url || ''
@@ -545,6 +702,67 @@ function onScopeChange(e: any) {
   publishScope.value = scopeValues[idx] === 'assigned_only' ? 'assigned_only' : 'tenant_readable'
 }
 
+function buildStoragePayload(): ObjectStorageConfig | null {
+  const endpoint = pfStEndpoint.value.trim()
+  const bucket = pfStBucket.value.trim()
+  const ak = pfStAK.value.trim()
+  const sk = pfStSK.value.trim()
+  if (!/^https?:\/\//i.test(endpoint)) {
+    notify(t('projects.modal.errStorageEndpoint'))
+    return null
+  }
+  if (!bucket) {
+    notify(t('projects.modal.errStorageBucket'))
+    return null
+  }
+  if (!ak) {
+    notify(t('projects.modal.errStorageAK'))
+    return null
+  }
+  if (!sk && !(savedHasStorageSK.value && ak === savedStorageAK.value)) {
+    notify(t('projects.modal.errStorageSK'))
+    return null
+  }
+  const out: ObjectStorageConfig = {
+    provider: pfStProvider.value,
+    endpoint,
+    region: pfStRegion.value.trim(),
+    bucket,
+    access_key_id: ak,
+    path_style: pfStPathStyle.value,
+  }
+  const prefix = pfStPrefix.value.trim()
+  if (prefix) out.prefix = prefix
+  if (sk) out.secret_access_key = sk
+  const token = pfStToken.value.trim()
+  if (token) out.security_token = token
+  return out
+}
+
+async function testStorageConnection() {
+  if (storageTesting.value) return
+  const st = buildStoragePayload()
+  if (!st) return
+  storageTesting.value = true
+  try {
+    const res = await testObjectStorage(st, editingPid.value || undefined)
+    storageTestOK.value = res.ok
+    if (res.ok) {
+      const files = (res.sample_files || []).slice(0, 3).join(', ')
+      storageTestMsg.value =
+        t('projects.modal.storageTestOk', { count: res.sample_count ?? 0 }) +
+        (files ? t('projects.modal.storageTestOkFiles', { files }) : '')
+    } else {
+      storageTestMsg.value = res.error || t('common.unknown')
+    }
+  } catch (e: any) {
+    storageTestOK.value = false
+    storageTestMsg.value = e?.message || t('common.unknown')
+  } finally {
+    storageTesting.value = false
+  }
+}
+
 async function saveProject() {
   if (projectSaving.value) return
   const editing = editingPid.value
@@ -565,13 +783,10 @@ async function saveProject() {
     publish: {},
   }
 
-  if (knowType.value === 'local_docs') {
-    const path = pfKnowPath.value.trim()
-    if (!path) {
-      notify(t('projects.modal.errPathRequired'))
-      return
-    }
-    req.knowledge = { type: 'local_docs', path }
+  if (knowType.value === 'object_storage') {
+    const storage = buildStoragePayload()
+    if (!storage) return
+    req.knowledge = { type: 'object_storage', storage }
   } else if (knowType.value === 'rag') {
     const base = pfKnowBase.value.trim()
     if (!/^https?:\/\//.test(base)) {
@@ -1028,6 +1243,24 @@ async function saveProject() {
 .req {
   color: #dc2626;
   margin-left: 2px;
+}
+.storage-test-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.storage-test-msg {
+  flex: 1;
+  min-width: 180px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.storage-test-ok {
+  color: #16803c;
+}
+.storage-test-err {
+  color: #d4380d;
 }
 .field-help {
   display: block;

@@ -39,6 +39,7 @@ type Config struct {
 	WebUsername           string        // Web 管理面板登录账号
 	WebPassword           string        // Web 管理面板登录密码
 	JWTSecret             string        // JWT 签名密钥；未配置时回退为 WebPassword
+	CredentialKey         string        // 项目凭据（对象存储 SK、Git Token/私钥）落库加密口令；未配置时回退为 JWTSecret
 	McpBuiltinToken       string        // 内嵌 MCP 服务端鉴权 Bearer token（空=仅本机、不校验）
 	HarnessToken          string        // harness 插件回调 Go 内部接口的 Bearer token（secret.yaml 的 harness_token）
 	CorsOrigins           []string      // 允许跨域访问管理面板的来源白名单；空=仅同源

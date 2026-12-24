@@ -108,7 +108,7 @@ func (a *App) Start() {
 			// 群图片后台下载：image 消息段拉入 files.root 内容寻址库，供项目图片投影与 view_image 使用。
 			imgWorker := imagefiles.New(store, a.Config)
 			go imgWorker.Run(a.ctx)
-			// 项目知识投影：群文件/图片/local_docs/repo_url 同步到 harness 项目工作区，供 DSH 直接读文件。
+			// 项目知识投影：群文件/图片/object_storage/repo_url 同步到 harness 项目工作区，供 DSH 直接读文件。
 			wsWorker := projectworkspace.New(store, a.Config, a.workspaceRoot)
 			go wsWorker.Run(a.ctx)
 		}

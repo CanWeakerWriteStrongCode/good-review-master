@@ -8,7 +8,7 @@
 //	projects/<workspace_id>/<project_id>/<group_ref>/knowledge/  当前群窗口资料区（按只读约定）
 //	  files/     当前群窗口已下载群文件（硬链接/复制 + manifest）
 //	  images/    当前群窗口已下载群图片（硬链接/复制 + manifest + 描述）
-//	  docs/      local_docs 目录增量复制（逐窗口各一份）
+//	  docs/      object_storage 对象存储文档增量同步（逐窗口各一份；云 harness 也可直接走 MCP 文档工具）
 //	  manifest.json / .sync.json
 package projectworkspace
 
@@ -26,6 +26,7 @@ import (
 	"good-review-master/config"
 	harnessmgr "good-review-master/harness"
 	"good-review-master/logutil"
+	"good-review-master/secretbox"
 	"good-review-master/state"
 )
 
@@ -332,12 +333,25 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 
 	now := w.now().Unix()
 	knowledge := project.KnowledgeConfig()
+	plainKnowledge, credDecErr := state.DecryptProjectKnowledgeSecrets(knowledge, secretbox.DeriveKey(w.credentialPassphrase()))
 
 	filesEntries, filesErr := syncProjectFiles(w.store, w.filesRoot(), root, projectID, workspaceID, groupID, groupSeg)
 	imagesEntries, imagesErr := syncProjectImages(w.store, w.filesRoot(), root, projectID, workspaceID, groupID, groupSeg)
-	docsEntries, docsErr := syncProjectDocs(knowledge, &prevManifest, root, projectID, workspaceID, groupSeg)
 	codePrev := prevSource(SourceCode)
-	codeEntry, codeState := syncProjectCode(ctx, knowledge, codePrev, &prevManifest, root, projectID, workspaceID, groupSeg)
+	var (
+		docsEntries []ManifestEntry
+		docsErr     error
+		codeEntry   *ManifestEntry
+		codeState   SourceState
+	)
+	if credDecErr != nil {
+		credErr := fmt.Errorf("项目凭据解密失败：%w", credDecErr)
+		docsEntries, docsErr = priorDocs(&prevManifest), credErr
+		codeState = SourceState{OK: false, Error: credErr.Error()}
+	} else {
+		docsEntries, docsErr = syncProjectDocs(ctx, plainKnowledge, &prevManifest, root, projectID, workspaceID, groupSeg)
+		codeEntry, codeState = syncProjectCode(ctx, plainKnowledge, codePrev, &prevManifest, root, projectID, workspaceID, groupSeg)
+	}
 	// repo_url 清空时 syncProjectCode 会删除旧工作副本；窗口仍固定保留空 code/ 目录。
 	codeDir := filepath.Join(windowDir, CodeDirName)
 	if _, err := os.Stat(codeDir); os.IsNotExist(err) {
@@ -366,22 +380,17 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 	}
 	sources[SourceImages] = imagesState
 
-	docsState := SourceState{OK: docsErr == nil, Count: len(docsEntries), SourcePath: strings.TrimSpace(knowledge.Path)}
-	if knowledge.Type == "local_docs" {
-		if docsErr != nil {
-			docsState.Error = docsErr.Error()
-			docsState.LastSyncAt = prevSource(SourceDocs).LastSyncAt
-		} else {
-			docsState.LastSyncAt = now
+	docsState := SourceState{OK: docsErr == nil, Count: len(docsEntries)}
+	if knowledge.Type == state.KnowledgeTypeObjectStorage {
+		if knowledge.Storage != nil {
+			docsState.SourcePath = knowledge.Storage.StorageURI()
 		}
+	}
+	if docsErr != nil {
+		docsState.Error = docsErr.Error()
+		docsState.LastSyncAt = prevSource(SourceDocs).LastSyncAt
 	} else {
-		docsState.SourcePath = ""
-		if docsErr != nil {
-			docsState.Error = docsErr.Error()
-			docsState.LastSyncAt = prevSource(SourceDocs).LastSyncAt
-		} else {
-			docsState.LastSyncAt = now
-		}
+		docsState.LastSyncAt = now
 	}
 	sources[SourceDocs] = docsState
 
@@ -442,6 +451,18 @@ func (w *Worker) syncWindow(ctx context.Context, root string, project state.Proj
 		return fmt.Errorf("%s", strings.Join(errs, "；"))
 	}
 	return nil
+}
+
+func (w *Worker) credentialPassphrase() string {
+	if w != nil && w.cfg != nil {
+		if cfg := w.cfg(); cfg != nil {
+			if pass := strings.TrimSpace(cfg.CredentialKey); pass != "" {
+				return pass
+			}
+			return cfg.JWTSecret
+		}
+	}
+	return ""
 }
 
 func (w *Worker) root() string {

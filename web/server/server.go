@@ -111,6 +111,7 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 		apiGroup.PUT("/projects/:pid", s.handleAPIUpdateProject())
 		apiGroup.POST("/projects/:pid/archive", s.handleAPIArchiveProject())
 		apiGroup.DELETE("/projects/:pid", s.handleAPIDeleteProject())
+		apiGroup.POST("/object-storage/test", s.handleAPIObjectStorageTest())
 		apiGroup.POST("/projects/:pid/groups", s.handleAPIMapGroup())
 		apiGroup.DELETE("/projects/:pid/groups/:wid/:gid", s.handleAPIUnmapGroup())
 		// 管理端「机器人与群」页：群级开关 / 管理指令管理员 / 根会话 / 项目归属，账号只记录开关
