@@ -34,7 +34,8 @@ func Test对象存储云文档ListSearchRead与Scope隔离(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		if r.URL.Path == "/docs-bucket" {
+		if strings.TrimRight(r.URL.Path, "/") == "/docs-bucket" {
+			w.Header().Set("Content-Type", "application/xml")
 			var sb strings.Builder
 			sb.WriteString(`<ListBucketResult><IsTruncated>false</IsTruncated>`)
 			for k, v := range objects {
@@ -53,6 +54,9 @@ func Test对象存储云文档ListSearchRead与Scope隔离(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("ETag", `"e"`)
+		w.Header().Set("Last-Modified", "Tue, 01 Dec 2026 01:02:03 GMT")
 		_, _ = w.Write([]byte(v))
 	}))
 	defer srv.Close()

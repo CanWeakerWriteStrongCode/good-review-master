@@ -99,7 +99,7 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## 云 Harness 平台 API（/v1，P0 骨架）
 
-- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v25**：v24 新增 `tenants`、`apps`，v25 新增 `platform_sessions`、`platform_runs`、`platform_session_events`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
+- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v26**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
 - 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
 - 接口：
   - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
@@ -111,6 +111,12 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
     - `GET /sessions/{id}/events`（SSE，`Last-Event-ID` 头或 `after_seq` 参数断点续传，`run_id` 过滤，15s 心跳；服务端自动续写超时）。
   - 内部回调：插件通过 `/internal/platform/events`（Bearer `harness_token`）回传 `message.delta` / `tool.called` / `run.completed` / `run.failed`；控制面通过 `harness.plugin_url` 的 `/platform/inbound`、`/platform/cancel` 投递/取消平台 Run。
   - 本地模式说明：Session 使用 `LocalProcessProvider` 分配工作目录（`<harness.workspace_root>/platform/` 下），计算面复用现有单 DSH 进程；单会话多个 Run 串行队列投递，控制面重启遗留的非终态 Run 启动时标记为 `failed`。
+  - P2 模板/知识源/平台 Git 代理：
+    - 模板：`GET/POST /v1/templates`（按 `name` 自动递增版本、历史版本不可变，支持平台全局模板 `tenant_id=""` 与租户模板）、`GET /v1/templates/{id}`、`POST /v1/templates/{id}/rollback`（以历史版本内容生成新版本回滚）。
+    - 知识源：`GET/POST /v1/knowledge-sources`、`GET/PUT/DELETE /v1/knowledge-sources/{id}`；类型 `git` / `object_storage` / `mcp`，凭据 JSON 经 `platform/secret`（AES-256-GCM，`enc:v1:` 前缀）加密落库，接口只返回脱敏视图（密钥显示 `"***"`），更新时传 `"***"` 或省略保持旧值；`git://` 与不符合协议的凭据直接拒绝。
+    - 平台 Git 代理：知识源 scope 形如 `psess~<sessionID>` 或 `psess~<sessionID>~<sourceID>`（用 `~` 而不用 `:`，避免 git BasicAuth 把用户名截断在冒号）；`POST /v1/sessions/{id}/git-proxy-url`（body 可带 `source_id`）或 `POST /internal/knowledge/repo/proxy-url`（`scope` 传 `psess~...`）签发 24h 令牌，HMAC 绑定 `scope + sourceID + exp`，与项目级 Git 令牌域隔离；严格校验知识源属于会话的 tenant/app，推送策略（禁删、受保护分支）与原代理一致。
+    - 审计：平台 Git 代理拉取/推送/策略拒绝同时写内存环形与 `platform_audit_logs` 表（带 `tenant_id/app_id/session_id`），`GET /v1/audit` 查询。
+    - `objectstore` 已切换底层为 `minio-go/v7`（`objectstore.Client` 接口、ListObjectsV2 分页、虚拟主机/path 寻址与错误脱敏保持不变）。
 - 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
 - 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
 

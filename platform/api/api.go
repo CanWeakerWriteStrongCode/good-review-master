@@ -24,8 +24,13 @@ type Options struct {
 	DefaultTenant  string
 	DefaultApp     string
 	JWTSecret      string
-	Store          *state.Store      // 可空（仅无 DB 的单测）；非空时 seed 默认租户/App
+	Store          *state.Store      // 可空（仅无 DB 的单测）；非空时 seed 默认租户/App、查询平台审计
 	SessionService SessionServiceAPI // 可空：非空时挂载 sessions/runs/events 接口
+
+	TemplateService       TemplateServiceAPI        // 可空：非空时挂载 /templates 接口
+	KnowledgeMgr          KnowledgeSourceManagerAPI // 可空：非空时挂载 /knowledge-sources 接口
+	GitProxyIssuer        GitProxyIssuerAPI         // 可空：非空时挂载 /sessions/{id}/git-proxy-url 接口
+	PublicBaseURLForProxy string                    // 可选：git 代理对外基地址（默认按请求 Host 拼接）
 }
 
 // SessionServiceAPI 平台会话服务在路由层用到的接口（便于解耦与测试替身）。
@@ -99,6 +104,7 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 		if opts.SessionService != nil {
 			registerSessionRoutes(auth, opts.DefaultTenant, opts.DefaultApp, opts.SessionService)
 		}
+		registerP2Routes(auth, opts)
 	}
 	return nil
 }

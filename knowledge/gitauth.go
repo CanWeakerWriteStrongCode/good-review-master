@@ -17,10 +17,10 @@ const gitCommandTimeout = 3 * time.Minute
 
 // gitAuthEnv 只在单次 git 子进程环境里注入的临时鉴权信息；不写 remote URL、不进命令行参数。
 type gitAuthEnv struct {
-	envVars  map[string]string
-	cleanup  func()
-	secrets  []string
-	repoURL  string
+	envVars map[string]string
+	cleanup func()
+	secrets []string
+	repoURL string
 }
 
 func buildGitAuth(repoURL string, cred *state.ProjectRepoCredential) (*gitAuthEnv, error) {
@@ -35,11 +35,11 @@ func buildGitAuth(repoURL string, cred *state.ProjectRepoCredential) (*gitAuthEn
 		// http.extraHeader 绑定到本仓库 URL 前缀，避免跨域重定向泄露；禁用外部 credential.helper。
 		basic := basicAuthHeaderValue(cred.Username, cred.Token)
 		envVars := map[string]string{
-			"GIT_CONFIG_COUNT":         "2",
-			"GIT_CONFIG_KEY_0":         "credential.helper",
-			"GIT_CONFIG_VALUE_0":       "",
-			"GIT_CONFIG_KEY_1":         "http." + repoURL + ".extraHeader",
-			"GIT_CONFIG_VALUE_1":       basic,
+			"GIT_CONFIG_COUNT":   "2",
+			"GIT_CONFIG_KEY_0":   "credential.helper",
+			"GIT_CONFIG_VALUE_0": "",
+			"GIT_CONFIG_KEY_1":   "http." + repoURL + ".extraHeader",
+			"GIT_CONFIG_VALUE_1": basic,
 		}
 		return &gitAuthEnv{
 			envVars: envVars,
@@ -151,4 +151,3 @@ func basicAuthHeaderValue(username, token string) string {
 	}
 	return "Authorization: Basic " + base64Std(username+":"+token)
 }
-

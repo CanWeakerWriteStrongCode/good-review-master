@@ -39,6 +39,9 @@ func Test按需拉取云文档与仓库凭据下发(t *testing.T) {
 			_, _ = w.Write([]byte(`<Error><Code>NoSuchKey</Code><Message>not found</Message></Error>`))
 			return
 		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("ETag", `"e"`)
+		w.Header().Set("Last-Modified", "Tue, 01 Dec 2026 01:02:03 GMT")
 		_, _ = w.Write([]byte(v))
 	}))
 	defer srv.Close()

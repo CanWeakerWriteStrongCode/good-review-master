@@ -2,14 +2,20 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
+	"time"
 
+	"good-review-master/knowledge"
 	"good-review-master/logutil"
 	platformapi "good-review-master/platform/api"
+	platknowledge "good-review-master/platform/knowledge"
 	platformsandbox "good-review-master/platform/sandbox"
+	platformsecret "good-review-master/platform/secret"
 	platformsession "good-review-master/platform/session"
+	templatesvc "good-review-master/platform/template"
 	"good-review-master/state"
 
 	"github.com/gin-gonic/gin"
@@ -23,20 +29,41 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 	}
 
 	st := s.platformStoreRef()
-	var svc *platformsession.Service
+	var (
+		svc     *platformsession.Service
+		tmplSvc *templatesvc.Service
+		ksMgr   *platknowledge.Manager
+		gitSvc  *knowledge.Service
+	)
 	if st != nil {
 		svc = s.getPlatformService(st)
+		tmplSvc = templatesvc.NewService(st)
+		passphrase := startup.CredentialKey
+		if passphrase == "" {
+			passphrase = startup.JWTSecret
+		}
+		if broker, bErr := platformsecret.New(passphrase); bErr == nil {
+			ksMgr = platknowledge.NewManager(st, broker)
+			s.wirePlatformGitProxy(st, ksMgr)
+		} else {
+			logutil.Error("平台 Secret Broker 初始化失败", "err", bErr)
+		}
+		gitSvc, _ = s.pullKnowledgeService()
 	} else {
 		logutil.Error("平台已启用但 state Store 未初始化，跳过默认租户/App seed 与 SessionService")
 	}
 	if err := platformapi.RegisterRoutes(engine, platformapi.Options{
-		Enabled:        startup.Platform.Enabled,
-		BasePath:       startup.Platform.BasePath,
-		DefaultTenant:  startup.Platform.DefaultTenant,
-		DefaultApp:     startup.Platform.DefaultApp,
-		JWTSecret:      startup.JWTSecret,
-		Store:          st,
-		SessionService: svc,
+		Enabled:               startup.Platform.Enabled,
+		BasePath:              startup.Platform.BasePath,
+		DefaultTenant:         startup.Platform.DefaultTenant,
+		DefaultApp:            startup.Platform.DefaultApp,
+		JWTSecret:             startup.JWTSecret,
+		Store:                 st,
+		SessionService:        svc,
+		TemplateService:       tmplSvc,
+		KnowledgeMgr:          ksMgr,
+		GitProxyIssuer:        gitSvc,
+		PublicBaseURLForProxy: startup.Platform.PublicBaseURL,
 	}); err != nil {
 		logutil.Error("平台路由注册失败（默认租户/App seed 出错）", "err", err)
 		return
@@ -45,6 +72,55 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		"base_path", startup.Platform.BasePath,
 		"default_tenant", startup.Platform.DefaultTenant,
 		"default_app", startup.Platform.DefaultApp)
+}
+
+// wirePlatformGitProxy 给知识服务注入平台知识源解析器与审计落库回调（保留原有内存审计环形）。
+func (s *Server) wirePlatformGitProxy(st *state.Store, mgr *platknowledge.Manager) {
+	svc, err := s.pullKnowledgeService()
+	if err != nil {
+		logutil.Warn("平台 Git 代理未就绪", "err", err)
+		return
+	}
+	svc.SetPlatformGitSupport(
+		func(ctx context.Context, scope string) (*knowledge.PlatformGitTarget, error) {
+			t, err := mgr.ResolveGitScope(ctx, scope)
+			if err != nil {
+				return nil, err
+			}
+			return &knowledge.PlatformGitTarget{
+				TenantID: t.TenantID, AppID: t.AppID, SessionID: t.SessionID, SourceID: t.SourceID,
+				RepoURL: t.RepoURL, RepoRef: t.RepoRef, RepoCredential: t.RepoCredential,
+				ProtectedBranches: t.ProtectedBranches,
+			}, nil
+		},
+		func(entry knowledge.GitProxyAudit) {
+			if entry.SessionID == "" {
+				return // 仅平台会话令牌落平台审计表；项目请求仍走原管理端审计
+			}
+			detail, _ := json.Marshal(map[string]any{
+				"scope": entry.Scope, "source_id": entry.ProjectID, "service": entry.Service,
+				"op": entry.Op, "action": entry.Action, "http_status": entry.Status,
+				"duration_ms": entry.DurationMS, "refs": entry.Refs, "error": entry.Error,
+			})
+			statusText := "success"
+			if entry.Status >= 400 && entry.Status < 500 {
+				statusText = "denied"
+			} else if entry.Status >= 500 {
+				statusText = "failed"
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := st.AppendPlatformAuditLog(ctx, state.PlatformAuditLog{
+					TenantID: entry.TenantID, AppID: entry.AppID, SessionID: entry.SessionID,
+					Actor: entry.Scope, Action: "git." + entry.Action, Target: entry.ProjectID,
+					Status: statusText, DetailJSON: string(detail),
+				}); err != nil {
+					logutil.Warn("平台 Git 代理审计落库失败", "err", err)
+				}
+			}()
+		},
+	)
 }
 
 func (s *Server) platformStoreRef() *state.Store {

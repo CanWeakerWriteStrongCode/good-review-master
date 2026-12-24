@@ -42,6 +42,11 @@ type Service struct {
 	auditMu   sync.Mutex
 	auditRing []GitProxyAudit
 	auditNext int
+
+	// 平台 Git 代理支持（tenant/app/session 维度令牌与知识源解析、审计落库回调）。
+	platformGitMu       sync.RWMutex
+	platformGitResolver func(context.Context, string) (*PlatformGitTarget, error)
+	auditSink           func(GitProxyAudit)
 }
 
 // New 创建项目知识服务。

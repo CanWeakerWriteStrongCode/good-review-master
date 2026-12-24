@@ -16,7 +16,7 @@ func (s *Server) pullKnowledgeService() (*knowledge.Service, error) {
 	if s.pullKnowledgeSvc != nil {
 		return s.pullKnowledgeSvc, nil
 	}
-	st := s.harnessStore()
+	st := s.platformStoreRef()
 	if st == nil {
 		return nil, errors.New("项目存储未初始化")
 	}
@@ -81,7 +81,12 @@ func (s *Server) handleInternalRepoProxyURL(c *gin.Context) {
 		return
 	}
 	base := requestProxyBase(c.Request)
-	info, err := svc.ProxyURLForScope(mcpserver.KnowledgeScope{Scope: req.Scope}, base)
+	var info *knowledge.GitProxyRepoURL
+	if knowledge.IsPlatformGitScope(req.Scope) {
+		info, err = svc.ProxyURLForPlatformScope(c.Request.Context(), req.Scope, base)
+	} else {
+		info, err = svc.ProxyURLForScope(mcpserver.KnowledgeScope{Scope: req.Scope}, base)
+	}
 	if err != nil {
 		c.JSON(proxyErrStatus(err), gin.H{"error": err.Error()})
 		return

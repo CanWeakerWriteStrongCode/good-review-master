@@ -5,13 +5,15 @@ info:
     云 Harness 平台对外 API（P0 骨架）。
     默认服务前缀为 `/v1`（由服务端 `platform.base_path` 决定，默认 `/v1`）。
     所有响应携带 `X-Request-ID`；错误统一返回 HTTP 状态码与 `{code,type,message,request_id}` 信封。
-  version: 0.2.0
+  version: 0.3.0
 servers:
   - url: /v1
 tags:
   - name: health
   - name: platform
   - name: sessions
+  - name: templates
+  - name: knowledge-sources
 paths:
   /sessions:
     post:
@@ -137,6 +139,120 @@ paths:
           description: text/event-stream；事件类型 session.started / run.queued / run.started / message.delta / tool.called / run.completed / run.failed / run.cancelled / session.stopped
           content:
             text/event-stream: {}
+  /templates:
+    get:
+      tags: [templates]
+      summary: 列出当前租户可用模板最新版本（含平台全局模板）
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: 模板列表 }
+    post:
+      tags: [templates]
+      summary: 创建模板新版本（同名自动递增版本）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TemplateInput' }
+      responses:
+        '201': { description: 新版本模板 }
+  /templates/{id}:
+    get:
+      tags: [templates]
+      summary: 按 ID 获取模板版本
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: 模板详情 }
+        '404': { description: 不存在或不可访问 }
+  /templates/{id}/rollback:
+    post:
+      tags: [templates]
+      summary: 按历史版本内容回滚（生成新版本，历史版本不可变）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '201': { description: 回滚生成的新版本 }
+  /knowledge-sources:
+    get:
+      tags: [knowledge-sources]
+      summary: 查询知识源（凭据脱敏返回）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: app_id, in: query, schema: { type: string } }
+        - { name: type, in: query, schema: { type: string, enum: [git, object_storage, mcp] } }
+      responses:
+        '200': { description: 知识源列表 }
+    post:
+      tags: [knowledge-sources]
+      summary: 创建知识源（配置加密落库，凭据不回传明文）
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, name, config]
+              properties:
+                app_id: { type: string }
+                type: { type: string, enum: [git, object_storage, mcp] }
+                name: { type: string }
+                config: { type: object }
+      responses:
+        '201': { description: 已创建知识源 }
+  /knowledge-sources/{id}:
+    get:
+      tags: [knowledge-sources]
+      summary: 获取知识源（脱敏）
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 知识源详情 }
+        '404': { description: 不存在或不属于当前租户 }
+    put:
+      tags: [knowledge-sources]
+      summary: 更新知识源（密钥传 "***" 表示保持不变）
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 更新后视图 }
+    delete:
+      tags: [knowledge-sources]
+      summary: 删除知识源
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 已删除 }
+  /sessions/{id}/git-proxy-url:
+    post:
+      tags: [sessions]
+      summary: 为平台会话签发 Git 代理 remote URL（短期令牌绑定 session/source/exp）
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                source_id: { type: string }
+      responses:
+        '200': { description: 代理 URL 与过期时间 }
+  /audit:
+    get:
+      tags: [platform]
+      summary: 查询平台审计（含平台 Git 代理拉取/推送/拒绝审计）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: app_id, in: query, schema: { type: string } }
+        - { name: session_id, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 100 } }
+      responses:
+        '200': { description: 审计列表 }
   /health:
     get:
       tags: [health]
@@ -267,3 +383,16 @@ components:
       properties:
         data: { $ref: '#/components/schemas/Run' }
         request_id: { type: string }
+    TemplateInput:
+      type: object
+      required: [name, image]
+      properties:
+        name: { type: string }
+        image: { type: string }
+        entrypoint: { type: array, items: { type: string } }
+        presets: { type: object }
+        resources: { type: object, additionalProperties: { type: string } }
+        playbook: { type: object }
+        env: { type: object, additionalProperties: { type: string } }
+        workspace_dir: { type: string }
+        ttl_seconds: { type: integer }

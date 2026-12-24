@@ -128,48 +128,74 @@ func (s *Service) ServeGitProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	scopeStr = strings.TrimSpace(scopeStr)
-	scope := mcpserver.KnowledgeScope{Scope: scopeStr}
-	resolved, err := s.Resolve(scope)
-	if err != nil {
-		http.Error(w, "代理身份校验失败："+err.Error(), http.StatusUnauthorized)
-		return
-	}
-	expStr, sig, found := strings.Cut(token, ".")
-	if !found {
-		http.Error(w, "代理令牌格式错误", http.StatusUnauthorized)
-		return
-	}
-	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || time.Now().Unix() > exp {
-		http.Error(w, "代理令牌已过期，请重新调用 pull_project_code 刷新 git remote", http.StatusUnauthorized)
-		return
-	}
-	wantSig := s.signGitProxyToken(scopeStr, resolved.ProjectID, exp)
-	if !hmac.Equal([]byte(sig), []byte(wantSig)) {
-		http.Error(w, "代理令牌无效（与当前项目范围不匹配）", http.StatusUnauthorized)
-		return
+	var kc state.ProjectKnowledgeConfig
+	auditProjectID := ""
+	auditMeta := gitAuditMeta{}
+
+	if IsPlatformGitScope(scopeStr) {
+		// 平台会话/知识源令牌：HMAC 绑定 scope + sourceID + exp，与项目 scope 令牌域隔离。
+		target, tErr := s.resolvePlatformGitTarget(r.Context(), scopeStr)
+		if tErr != nil {
+			http.Error(w, "平台代理身份校验失败："+tErr.Error(), http.StatusUnauthorized)
+			return
+		}
+		exp, sig, err := parseExpToken(token)
+		if err != nil || time.Now().Unix() > exp {
+			http.Error(w, "代理令牌已过期或格式错误", http.StatusUnauthorized)
+			return
+		}
+		wantSig := s.signPlatformGitProxyToken(scopeStr, target.SourceID, exp)
+		if !hmac.Equal([]byte(sig), []byte(wantSig)) {
+			http.Error(w, "代理令牌无效（与当前会话/仓库范围不匹配）", http.StatusUnauthorized)
+			return
+		}
+		kc = state.ProjectKnowledgeConfig{
+			RepoURL: target.RepoURL, RepoRef: target.RepoRef,
+			RepoCredential: target.RepoCredential, RepoProtectedBranches: target.ProtectedBranches,
+		}
+		auditProjectID = target.SourceID
+		auditMeta = gitAuditMeta{TenantID: target.TenantID, AppID: target.AppID, SessionID: target.SessionID}
+	} else {
+		scope := mcpserver.KnowledgeScope{Scope: scopeStr}
+		resolved, err := s.Resolve(scope)
+		if err != nil {
+			http.Error(w, "代理身份校验失败："+err.Error(), http.StatusUnauthorized)
+			return
+		}
+		exp, sig, err := parseExpToken(token)
+		if err != nil || time.Now().Unix() > exp {
+			http.Error(w, "代理令牌已过期，请重新调用 pull_project_code 刷新 git remote", http.StatusUnauthorized)
+			return
+		}
+		wantSig := s.signGitProxyToken(scopeStr, resolved.ProjectID, exp)
+		if !hmac.Equal([]byte(sig), []byte(wantSig)) {
+			http.Error(w, "代理令牌无效（与当前项目范围不匹配）", http.StatusUnauthorized)
+			return
+		}
+		project, ok, err := s.store.GetProject(resolved.ProjectID)
+		if err != nil {
+			http.Error(w, "读取项目配置失败", http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			http.Error(w, "项目不存在", http.StatusNotFound)
+			return
+		}
+		kc = project.KnowledgeConfig()
+		dec, decErr := state.DecryptProjectKnowledgeSecrets(kc, secretbox.DeriveKey(s.credentialPassphrase()))
+		if decErr != nil {
+			http.Error(w, "仓库凭据解密失败", http.StatusInternalServerError)
+			return
+		}
+		kc = dec
+		auditProjectID = resolved.ProjectID
 	}
 
-	project, ok, err := s.store.GetProject(resolved.ProjectID)
-	if err != nil {
-		http.Error(w, "读取项目配置失败", http.StatusInternalServerError)
-		return
-	}
-	if !ok {
-		http.Error(w, "项目不存在", http.StatusNotFound)
-		return
-	}
-	kc := project.KnowledgeConfig()
 	if strings.TrimSpace(kc.RepoURL) == "" {
 		http.Error(w, "当前项目未配置代码仓库（repo_url）", http.StatusForbidden)
 		return
 	}
-	dec, err := state.DecryptProjectKnowledgeSecrets(kc, secretbox.DeriveKey(s.credentialPassphrase()))
-	if err != nil {
-		http.Error(w, "仓库凭据解密失败", http.StatusInternalServerError)
-		return
-	}
-	if err := state.ValidateRepoCredential(dec.RepoURL, dec.RepoCredential); err != nil {
+	if err := state.ValidateRepoCredential(kc.RepoURL, kc.RepoCredential); err != nil {
 		http.Error(w, "仓库配置无效："+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -210,7 +236,7 @@ func (s *Service) ServeGitProxy(w http.ResponseWriter, r *http.Request) {
 			refs = append(refs, cmd.Ref)
 		}
 		if polErr := checkPushPolicy(kc, cmds); polErr != nil {
-			s.auditGitProxy(scopeStr, resolved.ProjectID, service, suffix, refs, http.StatusForbidden, time.Since(start), polErr.Error())
+			s.auditGitProxy(scopeStr, auditProjectID, service, suffix, refs, http.StatusForbidden, time.Since(start), polErr.Error(), auditMeta)
 			writeGitPolicyError(w, service, cmds, caps, polErr.Error())
 			return
 		}
@@ -221,13 +247,13 @@ func (s *Service) ServeGitProxy(w http.ResponseWriter, r *http.Request) {
 	var status int
 	var opErr error
 	switch {
-	case strings.HasPrefix(strings.ToLower(dec.RepoURL), "http://") || strings.HasPrefix(strings.ToLower(dec.RepoURL), "https://"):
-		status, opErr = s.forwardGitHTTP(w, r, dec.RepoURL, dec.RepoCredential, suffix, service)
-	case isSSHRepoURL(dec.RepoURL) || isLocalRepoURL(dec.RepoURL):
-		status, opErr = s.bridgeGitProcess(w, r, dec.RepoURL, dec.RepoCredential, suffix, service)
+	case strings.HasPrefix(strings.ToLower(kc.RepoURL), "http://") || strings.HasPrefix(strings.ToLower(kc.RepoURL), "https://"):
+		status, opErr = s.forwardGitHTTP(w, r, kc.RepoURL, kc.RepoCredential, suffix, service)
+	case isSSHRepoURL(kc.RepoURL) || isLocalRepoURL(kc.RepoURL):
+		status, opErr = s.bridgeGitProcess(w, r, kc.RepoURL, kc.RepoCredential, suffix, service)
 	default:
 		status = http.StatusBadRequest
-		if strings.HasPrefix(strings.ToLower(dec.RepoURL), "git://") {
+		if strings.HasPrefix(strings.ToLower(kc.RepoURL), "git://") {
 			opErr = errors.New("git:// 协议不支持经代理访问，请改用 https:// 或 ssh:// 仓库地址")
 		} else {
 			opErr = errors.New("该仓库地址协议暂不支持通过代理访问（支持 https/http、ssh、git@host:path 或本机路径）")
@@ -238,7 +264,7 @@ func (s *Service) ServeGitProxy(w http.ResponseWriter, r *http.Request) {
 	if opErr != nil {
 		errMsg = opErr.Error()
 	}
-	s.auditGitProxy(scopeStr, resolved.ProjectID, service, suffix, refs, status, time.Since(start), errMsg)
+	s.auditGitProxy(scopeStr, auditProjectID, service, suffix, refs, status, time.Since(start), errMsg, auditMeta)
 }
 
 const (
@@ -258,9 +284,19 @@ type GitProxyAudit struct {
 	DurationMS int64    `json:"duration_ms"`
 	Refs       []string `json:"refs,omitempty"`
 	Error      string   `json:"error,omitempty"`
+	// 平台知识源维度（平台 Git 代理请求填写；普通项目请求为空）。
+	TenantID  string `json:"tenant_id,omitempty"`
+	AppID     string `json:"app_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
-func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []string, status int, dur time.Duration, errMsg string) {
+type gitAuditMeta struct {
+	TenantID  string
+	AppID     string
+	SessionID string
+}
+
+func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []string, status int, dur time.Duration, errMsg string, metas ...gitAuditMeta) {
 	fields := []interface{}{
 		"scope", scope,
 		"project_id", projectID,
@@ -295,6 +331,11 @@ func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []str
 	if len(refs) > 0 {
 		entry.Refs = append([]string(nil), refs...)
 	}
+	if len(metas) > 0 {
+		entry.TenantID = metas[0].TenantID
+		entry.AppID = metas[0].AppID
+		entry.SessionID = metas[0].SessionID
+	}
 	s.auditMu.Lock()
 	if len(s.auditRing) < gitProxyAuditCapacity {
 		s.auditRing = append(s.auditRing, entry)
@@ -306,6 +347,13 @@ func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []str
 		s.auditNext = (s.auditNext + 1) % gitProxyAuditCapacity
 	}
 	s.auditMu.Unlock()
+
+	s.platformGitMu.RLock()
+	sink := s.auditSink
+	s.platformGitMu.RUnlock()
+	if sink != nil {
+		sink(entry)
+	}
 }
 
 // RecentGitProxyAudits 返回最近的代理审计记录（新→旧）；projectID 非空时只返回该项目的记录。
