@@ -1,0 +1,257 @@
+# 云 Harness 平台实施分期规划 v1
+
+> 状态：Draft
+> 日期：2026-12-25
+> 关联：[cloud-harness-platform-productization-2026-12-v1](cloud-harness-platform-productization-2026-12-v1.md)、[deployment](../architecture/deployment.md)
+> 说明：本文是产品化方案的落地拆解，按「可独立合并、可回滚、每期有验收」的原则把 Stage 1-4 细化为 P0-P5 六期。
+
+## 当前前置验证进展（2026-12-25）
+
+- 已在 WSL2（Ubuntu-26.04，Docker Engine 29.1.3，**无需 Docker Desktop / K8s**）部署 OpenSandbox server 1.3.1（systemd 服务 `opensandbox-server.service`，Docker runtime，`localhost:8080`），Windows 侧可直连。
+- 已提前落地 `platform/sandbox/`：`SandboxProvider` 接口（`provider.go`）与 `OpenSandboxProvider`（`opensandbox.go`，基于官方 Go SDK v1.3.1，支持 `Start/Stop/Status/Exec/CopyIn/CopyOut`）。
+- 真实冒烟测试（`OPENSANDBOX_E2E=1 go test ./platform/sandbox -run TestOpenSandboxSmoke -v -count=1`）已通过：创建 → 状态 → 命令执行/非零退出码 → 多级目录上传 → 产物下载 → 停止回收，耗时约 3.2s，无残留容器。
+
+## 1. 规划原则与前提假设
+
+1. **同仓起步，先不拆仓**：在现有仓库新增 `platform/` 子包（先与主程序同一 `go.mod`，避免早期 module 依赖地狱）；P3 末按产品化方案 §16.1 的条件评估是否独立 `go.mod` / 拆仓（`git subtree split --prefix=platform`）。
+2. **复用现有基础设施**：Postgres + `state` 的手动 DDL 迁移（当前 `schemaVersion=23`，平台表从 v24 起只做加法）；`web/server`（gin）同时挂 `/api`（管理端 JWT）与新增 `/v1`（平台 API Key/JWT）；现有 `knowledge`、`gitproxy`、`mcpserver`、`objectstore`、`harness` 逐步沉淀为平台能力，不推倒重写。
+3. **good-review 零回归**：现有 QQ 群机器人、项目管理、群窗口、插件工具、`/internal/*`、`/gitproxy/*` 行为不变；平台能力由配置开关 `platform.enabled`（默认关闭）控制，关闭时路由不注册、不建平台表。
+4. **契约先行**：`platform/api/openapi.yaml` 是唯一契约；接口先定义再实现，Go/TS/Python SDK 与 CLI 由 OpenAPI 生成。
+5. **先本地 harness 打通，再接远程沙箱**：P1-P3 用现有 `harness.Manager` 包装成 `LocalProcessProvider` 验证 Session/Run/Event 模型；P4 再落远程沙箱与调度。
+6. **已完成的迁移项**：`mcpserver/` 已改用官方 `github.com/modelcontextprotocol/go-sdk`（v1.7.0，见 `go.mod`），原迁移计划中该项无需再做；仅 `objectstore/` 仍需评估替换 `minio-go/v7`。
+
+## 2. 分期总览
+
+| 期 | 主题 | 对应产品化 Stage | 参考工期（单人） | 核心交付 |
+|---|---|---|---|---|
+| **P0** | 平台基座与契约骨架（✅ 已完成） | Stage 1 | 3-5 人日 | `platform/` 包边界、`tenants/apps` 表与默认租户、`/v1` 路由与鉴权中间件、OpenAPI 骨架、开关与迁移 |
+| **P1** | 会话 / Run / 事件最小闭环（本地 harness） | Stage 1 | 8-10 人日 | `sessions/runs/session_events` 表、`LocalProcessProvider`、`POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、Run 取消、SSE 事件流、幂等键 |
+| **P2** | 模板、知识源与 Git 代理租户化 | Stage 2 | 8-10 人日 | `templates/knowledge_sources/audit_logs/artifacts` 表、模板 CRUD、知识源按 App 配置、Git 代理令牌升级为 `tenant+app+session`、Secret Broker 雏形、`objectstore` 换 `minio-go/v7` |
+| **P3** | API 契约冻结、Webhook 与 SDK/CLI | Stage 2 | 6-8 人日 | `api_keys/webhooks/usage_records` 表、API Key + scopes、Webhook 签名重试、SSE `Last-Event-ID` 续传、OpenAPI 定稿、Go/TS/Python SDK + `harnessctl`、限流与用量 |
+| **P4** | 远程沙箱 Provider 与调度 | Stage 3 | 12-15 人日 | `sandbox_instances` 表、`SandboxProvider` 接口 + `DockerProvider` PoC + `OpenSandbox`/`agent-sandbox` 之一、`Template→SandboxSpec`、调度/预热/TTL/孤儿回收、短期沙箱令牌、生命周期钩子 |
+| **P5** | 多租户治理、管理台与拆仓评估 | Stage 4 起步 | 8-10 人日 | 租户/App/API Key/模板/会话/审计/用量管理台页面、配额与用量报表、OTel 指标、可选强隔离/快照、拆仓决策与执行 |
+
+**总计约 45-58 人日**（含单测与联调，不含跨团队评审等待）。2 人并行（后端 + 前端/插件）可压缩到约 7-8 周；P2 与 P3 部分工作可并行。
+
+**依赖关系**：
+
+```
+P0 ──► P1 ──► P2 ──► P4 ──► P5
+        │      │
+        └──► P3 ┘（P3 依赖 P1 的会话/事件模型，与 P2 可部分并行）
+```
+
+## 3. 分期详情
+
+### P0 平台基座与契约骨架（3-5 人日）
+
+**目标**：把「平台」作为独立包边界立起来，`/v1` 能启动、能鉴权、能落默认租户，现有功能零变化。
+
+**任务清单**
+- 新增 `platform/` 目录与子包骨架：`platform/api`（OpenAPI 与路由）、`platform/tenant`、`platform/session`、`platform/sandbox`、`platform/audit`、`platform/store`。
+- `state` 迁移 `schemaVersion` 23 → 24：新增 `tenants`、`apps`（`id/tenant_id/name/status/created_at`）；启动时 seed 默认租户 `default` 与默认 App `good-review`；现有业务表不改结构。
+- 配置新增 `platform:` 段（`enabled`、`api_base_path`、`default_tenant`、`default_app`、`public_base_url`），默认 `enabled: false`。
+- `web/server` 新增 `platform` 路由组：`/v1/health`、`/v1/openapi.json`（或静态 `openapi.yaml`）；平台鉴权中间件骨架（先支持内部管理 JWT / 预留 API Key 接口），与现有 `/api` JWT、`/internal` Bearer 互不干扰。
+- `platform/api/openapi.yaml` v0 骨架：统一错误信封 `{code,type,message,request_id}`、分页与幂等头约定、`/v1/health`。
+- 在 `docs/architecture/deployment.md` 补平台开关与新增表说明。
+
+**交付物**：可编译的 `platform/` 包、迁移 v24、`/v1/health`、OpenAPI 骨架、配置示例更新。
+
+**验收标准**
+- `go build ./...`、`go vet ./...`、现有全量 `go test -count=1 ./...` 通过；`platform.enabled=false` 时行为与当前完全一致。
+- 开启开关后自动幂等 seed 默认租户/App；`platform.enabled=false` 时不注册路由、不 seed（v24 只做加法迁移建空表，现有业务表与行为不变）。
+- `curl /v1/health` 返回统一信封；未带凭证访问受保护 `/v1/*` 返回 401 统一错误码。
+
+**不做**：不实现 Session/Run、不接 harness、不做管理台页面、不拆仓。
+
+**回滚**：关闭 `platform.enabled` 即不注册路由；新表为加法，旧程序可忽略（注意 schemaVersion 高于旧程序会拒绝启动，回滚需同时回退程序版本或保留 v24 兼容）。
+
+---
+
+### P1 会话 / Run / 事件最小闭环（本地 harness，8-10 人日）
+
+**目标**：外部调用方用 API 创建一个 Session、发一个 Run、通过 SSE 收到事件并结束，底层跑在现有本地 harness 上。
+
+**关键设计（P1 spike 已验证可行）**
+- **Run 投递通道（结论：可行，无需降级）**：DSH 插件上下文已支持 `ctx.agents.create({sessionId, meta})`、`ctx.agents.resume({resumeSessionId})`、`ctx.agents.get(id)`，向会话投递用户消息用 `agent.followup(createUserMessage({content, source:{kind:'user'}}))`（现有 `plugins/superagent` 的 `/qq/inbound` 就是这么做的，见 `index.js`）。P1 只需在插件侧增加平台 Run 桥接（插件 HTTP 入口新增 `/platform/inbound` 供控制面投递 Run，或插件轮询 `/internal/platform/runs/pending`），再监听 DSH 会话消息/轮次结束事件把 `message.delta`、`run.completed` 回传控制面 `/internal/platform/runs/{id}/events`。
+- **本地模式边界**：`LocalProcessProvider` 包装现有单 DSH 进程（`harness.Manager`），Session 在平台侧有独立记录与工作目录映射，但计算资源共享；真正的每会话隔离在 P4。
+
+**任务清单**
+- 迁移 v25：`sessions`（`id, tenant_id, app_id, session_key, template_id, status, sandbox_id, workspace_policy_json, metadata_json, created_at, updated_at`，唯一约束 `(tenant_id, app_id, session_key)`）、`runs`（`id, session_id, input_json, status, result_json, error, idempotency_key, started_at, finished_at`）、`session_events`（`id, session_id, seq, type, payload_json, created_at`，唯一 `(session_id, seq)`）。
+- `platform/session`：会话状态机 `creating → ready → running → idle → stopping → stopped / failed`；按 `session_key` 幂等创建；Run 状态机 `queued / running / waiting_input / completed / failed / cancelled`；单会话串行 Run 队列 + 取消。
+- `platform/sandbox`：`SandboxProvider` 接口（按产品化文档 §6.1）+ `LocalProcessProvider`（包装 `harness.Manager`，映射工作目录 `projects/<ws>/<proj>/<group_ref>` 或平台默认目录）。
+- `platform/api` 实现：
+  - `POST /v1/sessions`（幂等：同 `session_key` 返回已有会话）
+  - `GET /v1/sessions/{id}`、`DELETE /v1/sessions/{id}`
+  - `POST /v1/sessions/{id}/runs`（`Idempotency-Key`，`wait=true` 可选同步）
+  - `GET /v1/runs/{id}`、`POST /v1/runs/{id}/cancel`
+  - `GET /v1/sessions/{id}/events`（SSE；先支持进程内订阅 + 从 `session_events` 回放，`Last-Event-ID` 最小可用）
+- 事件总线：进程内 pub/sub + 落库 `session_events`（`seq` 单调递增），事件类型先支持 `session.started/stopped`、`run.started`、`message.delta`、`run.completed/failed`。
+- `/internal/platform/*`：bridge 拉取待执行 Run、回传事件；鉴权沿用 `harness_token`（P4 换短期令牌）。
+- 测试：`platform/session` 状态机单测、真实 Postgres 集成测试、`/v1` 路由 httptest、SSE 测试；一条 e2e：创建 Session → 发 Run → 收事件 → 完成/停止。
+
+**交付物**：可用的 `/v1` 会话闭环、bridge 插件、迁移 v25、OpenAPI 更新、e2e 测试。
+
+**验收标准**
+- 用 `curl`/测试脚本即可创建会话、发任务、SSE 收事件、取消 Run、停止会话；同一 `Idempotency-Key` 重复提交不产生重复 Run。
+- `platform.enabled=false` 时现有功能与测试全过；good-review 现有 QQ 流程回归通过。
+- 控制面重启后会话/Run/事件记录可查，`running` 状态的 Run 被标记为 `failed`（本地模式不做恢复）。
+
+**不做**：不做模板、知识源、API Key 体系、Webhook、SDK、远程沙箱。
+
+**风险**：DSH 插件 API 驱动会话的可行性（spike 前置）；本地单 DSH 进程多 Session 并发隔离弱（在文档中明确为本地模式限制）。
+
+---
+
+### P2 模板、知识源与 Git 代理租户化（8-10 人日）
+
+**目标**：平台能管理模板与知识源；Git 代理从 `scope` 升级为 `tenant/app/session` 令牌；对象存储客户端换用成熟 SDK。
+
+**任务清单**
+- 迁移 v26：`templates`（`id, tenant_id nullable, name, image, plugins_json, presets_json, resources_json, playbook_json, version, status`）、`knowledge_sources`（`id, tenant_id, app_id, type, config_encrypted, status`）、`audit_logs`（`id, tenant_id, app_id, session_id, actor, action, target, status, detail_json, created_at`）、`artifacts`（`id, session_id, name, storage_key, size_bytes, created_at`）。
+- `platform/template`：模板 CRUD + 版本化（新版本不可变、可回滚）；`Template → SandboxSpec` 渲染函数。
+- `platform/knowledge`：知识源 CRUD（git 仓库 / 对象存储文档 / MCP 服务），复用 `state` 的 AES-GCM 加密（`secretbox`）；平台侧按 `tenant/app` 隔离；现有 `knowledge.Service` 的 `Resolve(scope)` 增加「平台令牌解析」分支，映射到 `(tenant, app, session)` 对应知识源。
+- **Git 代理令牌升级**：`knowledge/gitproxy.go` 的 `ProxyURLForScope` 增加平台令牌形态（HMAC 绑定 `tenant + app + session + project/repo + exp`）；推送策略、受保护分支、审计保持不变；`auditGitProxy` 同时写 `audit_logs` 表（保留现有内存环形与 `/api/gitproxy/audits` 兼容）。
+- **Secret Broker 雏形**（`platform/secret`）：统一凭据加解密、短期令牌签发与校验（HMAC），为 P4 沙箱短期令牌做准备；不引入 KMS/OpenBao（P5 评估）。
+- **对象存储替换**：`objectstore/` 内部由手写 SigV4 换为 `minio-go/v7`（保持 `objectstore.Client` 接口、错误脱敏、连接测试接口不变）；现有 `client_test.go`、`knowledge`、`web/server` 相关测试回归。
+- API：`GET /v1/templates`、`GET /v1/templates/{id}`、`POST/GET/PATCH/DELETE /v1/knowledge-sources`（管理端或平台 API，按权限区分）。
+- 管理端（可选最小页）：模板列表、知识源列表只读展示（完整管理台放 P5）。
+
+**交付物**：模板/知识源 API、Git 代理平台令牌、`audit_logs` 落库、`minio-go/v7` 替换、迁移 v26。
+
+**验收标准**
+- 用平台令牌经 `/gitproxy` 拉取/推送仓库成功；跨租户/跨会话使用令牌被拒；受保护分支与审计行为与现有测试一致。
+- `minio-go/v7` 替换后现有对象存储单测、连接测试、云文档 e2e 全过（本地 MinIO 验证）。
+- 模板 CRUD 与版本回滚测试通过；知识源凭据密文落库、接口不回显明文。
+
+**不做**：不做自定义 MCP Server 挂载（P5 评估）、不做 KMS/OpenBao、不做模板 UI 完整版。
+
+---
+
+### P3 API 契约冻结、Webhook 与 SDK/CLI（6-8 人日）
+
+**目标**：平台 API 达到「外部团队可自助接入」水平：API Key、scopes、限流、Webhook、SSE 续传、生成 SDK 与 CLI。
+
+**任务清单**
+- 迁移 v27：`api_keys`（`id, tenant_id, app_id, name, key_hash, scopes, expires_at, last_used_at`）、`webhooks`（`id, tenant_id, app_id, url, secret_encrypted, events_json, status`）、`usage_records`（`id, tenant_id, app_id, session_id, metric, value, unit, recorded_at`）。
+- 鉴权：`/v1/*` 支持 `Authorization: Bearer <api_key>`（SHA-256 哈希比对、scopes 校验、过期/吊销）；管理端 JWT 继续管 `/api/platform/*`（API Key 创建/列表/吊销）。
+- API 完善：cursor 分页、`X-RateLimit-*`、`Idempotency-Key` 全链路、统一错误码表；SSE 支持 `Last-Event-ID` 断点续传与按 `run_id` 过滤。
+- Webhook：事件投递（HMAC-SHA256 签名、`event_id`/`occurred_at`、指数退避重试、失败记录）；`POST/GET/DELETE /v1/webhooks`。
+- 用量：`GET /v1/usage`（按 tenant/app/session 聚合沙箱时长、Run 数、工具调用数；模型 token 预留字段）；`GET /v1/audit`。
+- 文件与产物：`POST /v1/sessions/{id}/files`（multipart 或预签名上传到对象存储）、`GET /v1/sessions/{id}/artifacts`（预签名下载）。
+- OpenAPI v1 定稿；生成 `sdks/go`、`sdks/ts`、`sdks/python` 与 `cmd/harnessctl`（`session create/run/events/stop/logs`）；示例代码。
+- 评估拆仓：若满足产品化方案 §16.1 的 ≥2 条，则执行 `platform/` 独立 `go.mod` 或 `git subtree split`；否则继续同仓。
+
+**交付物**：API Key 体系、Webhook、SDK/CLI、OpenAPI v1、迁移 v27、拆仓决策记录。
+
+**验收标准**
+- 第二个内部调用方仅凭 API Key + SDK 完成：创建会话 → 发任务 → SSE 收事件 → 拉产物 → 停止会话，全程不接触 good-review 代码。
+- Webhook 签名校验、失败重试、事件去重测试通过；API Key 越权 scope 返回 403。
+- OpenAPI 校验通过，SDK 生成物可编译并有最小示例测试。
+
+**不做**：不做计费账单、不做多副本事件总线（单实例 SSE；多副本方案 P5 评估）。
+
+---
+
+### P4 远程沙箱 Provider 与调度（12-15 人日）
+
+**目标**：Session 默认跑在隔离的远程沙箱里；`SandboxProvider` 可切换后端；生命周期、调度、回收、短期令牌、审计闭环。
+
+**前置决策**：P4 先用 **`alibaba/OpenSandbox` 的 Docker 单机 runtime** 快速落地（**不需要安装 K8s**，只需 Docker + OpenSandbox server；Go SDK 走 `github.com/alibaba/OpenSandbox/sdks/sandbox/go`）；规模化/多租户生产阶段再切其 K8s runtime 或 `kubernetes-sigs/agent-sandbox`（Provider 抽象不变）。需确认：部署机是否有 Docker（Linux 或 Docker Desktop Linux 容器）、镜像仓库、沙箱是否允许出网访问模型 API。
+
+**任务清单**
+- 迁移 v28：`sandbox_instances`（`id, session_id, provider, provider_ref, status, node, started_at, stopped_at, reason`）、`snapshots`（`id, session_id, provider, provider_ref, size_bytes, expires_at, created_at`）。
+- `platform/sandbox`：`SandboxProvider` 接口补齐 `Exec/Logs/CopyOut` 能力探测；实现 `DockerProvider`（最简本地 PoC，可选）与 `OpenSandboxProvider`（先接 OpenSandbox Docker runtime，无需 K8s；后续切 K8s runtime / `agent-sandbox` 只换 Provider 实现）；`SandboxManager`（按 `session_key` 查找/创建/回收、单飞锁、孤儿回收）。
+- 调度与生命周期：`Template → SandboxSpec`；按租户配额/模板规格选节点；预热池、空闲 TTL、最长存活、并发上限与排队；生命周期钩子（warmup / 加载状态 / 回收前 flush）；控制面重启后扫描孤儿沙箱并回收。
+- 沙箱鉴权：控制面签发绑定 `tenant + app + session + sandbox_id + exp` 的短期令牌；`/internal/*` 与 `/gitproxy/*` 中间件同时兼容全局 `harness_token`（本地）与短期令牌（远程）；跨会话/跨项目拒绝。
+- 工作区与产物：沙箱内 `code/` 经 Git 代理 clone、`knowledge/` 按需下载、`output/` 在回收前由控制面 `CopyOut` 到对象存储；桥接插件在镜像内预装。
+- 镜像：构建 harness 镜像（DSH + superagent/平台 bridge 插件 + git/基础工具），固定版本；模板记录镜像 tag。
+- 事件/审计：沙箱创建/回收/失败事件入 `audit_logs` 与 `session_events`；管理端可查会话沙箱状态。
+- 可选：快照创建/恢复（按 Provider 能力探测，不支持则明确报错）。
+
+**交付物**：远程沙箱 e2e、Docker/远程 Provider、调度与回收、短期令牌、镜像构建脚本与部署文档、迁移 v28。
+
+**验收标准**
+- 一条完整 e2e：远程沙箱内 bridge 拉取 Run → MCP 查云文档 → `download_project_doc` → `pull_project_code`（经 `/gitproxy`）→ 本地改代码/commit → `push_project_code` 或原生 `git push` → 产物回收，全程通过。
+- 检查沙箱环境变量、`.git/config`、文件系统：无任何真实仓库/对象存储/模型长期凭据。
+- 并发多会话互不串扰；杀沙箱/重启控制面后无泄漏实例；空闲超时自动回收。
+- 本地 `harness.runtime=local` 模式回归全过，可随时切回。
+
+**风险**：沙箱冷启动（预热池/镜像缓存）；控制面回调地址可达性（内网域名/反代 TLS，必要时 P5 反向隧道）；远程 Provider 社区版本/许可变化（Provider 抽象隔离）。
+
+---
+
+### P5 多租户治理、管理台与拆仓评估（8-10 人日）
+
+**目标**：平台可面向公司内多个团队运营：管理台可视化、配额与用量、可观测、安全治理完善，并完成拆仓决策。
+
+**任务清单**
+- 管理台（前端 `web/frontend` 新增平台页签/独立路由）：租户/App/API Key 管理、模板/Playbook 管理、会话查询（状态/沙箱/最近 Run）、审计查询（合并 git 代理、工具调用、沙箱生命周期）、用量统计图表。
+- 配额与限流：租户/App 级并发会话数、CPU/内存/磁盘规格、单会话 TTL、API QPS、Webhook 重试上限；超限 429 或排队事件。
+- 可观测：OpenTelemetry 指标（会话启动延迟 P50/P95、沙箱可用率、事件投递延迟、Git 代理成功率）；Prometheus 告警规则；结构化日志补 `tenant_id/app_id/session_id`。
+- 安全治理：Secret Broker 轮换（可选接 OpenBao/KMS）；镜像扫描/签名；日志脱敏检查（token/私钥不落日志）；出站白名单策略。
+- 可选增强（按需）：强隔离后端（E2B/Firecracker/gVisor/Kata）作为第二 Provider；反向隧道（无入站场景）；自定义 MCP Server 挂载与 MCP Gateway 鉴权限流；LLM Gateway（统一模型接入/配额/成本）。
+- 多副本事件总线评估：单实例 SSE → Redis Pub/Sub 或 Postgres `LISTEN/NOTIFY`（若需要控制面多副本）。
+- 拆仓执行（若 P3 决策为拆）：`git subtree split --prefix=platform` 拆到 `cloud-harness` 仓库，旧仓改用平台 SDK/HTTP API，写双仓联调与发布文档。
+
+**交付物**：平台管理台、配额与用量、OTel 指标与告警、治理文档、拆仓（如决定）。
+
+**验收标准**
+- 管理台可完成租户/App/API Key/模板/会话/审计/用量全部查询与管理操作；前端 `pnpm test`、`build:h5` 通过并同步静态资源。
+- 配额超限、限流、审计查询、用量报表测试通过；关键指标可在 Prometheus 查看。
+- 若拆仓：旧仓不 import 平台内部包，双仓通过 SDK/HTTP 联调 e2e 通过。
+
+## 4. 数据模型迁移节奏
+
+| 期 | schemaVersion | 新增表/字段（只做加法） |
+|---|---|---|
+| P0 | 24 | `tenants`、`apps`（seed 默认租户/App） |
+| P1 | 25 | `sessions`、`runs`、`session_events` |
+| P2 | 26 | `templates`、`knowledge_sources`、`audit_logs`、`artifacts` |
+| P3 | 27 | `api_keys`、`webhooks`、`usage_records` |
+| P4 | 28 | `sandbox_instances`、`snapshots` |
+| P5 | 29（如需） | 配额/告警/审计保留策略等辅助表 |
+
+> 现有 `projects/project_groups/messages/tasks/group_settings` 等业务表不改；good-review 作为默认租户下的 App，通过 `sessions.external_ref`（如 `group:<workspace>:<group>`）映射平台 Session。
+
+## 5. 接口契约分期
+
+| 期 | 新增/定稿接口 |
+|---|---|
+| P0 | `GET /v1/health`、OpenAPI 骨架、错误信封约定 |
+| P1 | `POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、`GET /v1/runs/{id}`、`POST /v1/runs/{id}/cancel`、`GET /v1/sessions/{id}/events` |
+| P2 | `GET /v1/templates`、`GET /v1/templates/{id}`、`/v1/knowledge-sources` CRUD；`/api/platform/*` 管理端基础接口 |
+| P3 | `/v1/sessions/{id}/files`、`/v1/sessions/{id}/artifacts`、`/v1/webhooks`、`/v1/usage`、`/v1/audit`；OpenAPI v1 冻结 |
+| P4 | `/v1/sessions/{id}/snapshots`（可选） |
+| P5 | 管理台所需 `/api/platform/*` 完整接口、配额接口 |
+
+## 6. 每期合并门禁
+
+- `go build ./...`、`go vet ./...`、相关包 `go test -count=1` 全过；涉及前端的 `pnpm test` 与 `build:h5` 通过并同步 `web/server/static/frontend`。
+- 涉及 DB 的：迁移在空库与 v23 旧库上各验证一次（升级幂等、版本过高拒绝）。
+- 涉及 `platform.enabled` 的：开关关闭时现有全量测试与手工流程不变。
+- 文档同步：`docs/architecture/deployment.md`、OpenAPI、必要时的 `docs/plan/` 决策记录。
+- 每期一个独立提交（或小 PR），提交信息按模块拆分，便于回滚。
+
+## 7. 风险与待决策
+
+| 风险/决策 | 影响期 | 应对 |
+|---|---|---|
+| DSH 插件 API 能否被平台侧驱动投递 Run | P1 | ✅ spike 已确认可行：`ctx.agents.create/resume/get` + `agent.followup`（现有 `/qq/inbound` 已使用） |
+| 本地单 DSH 进程多 Session 共享 | P1-P3 | 文档明确为本地模式限制；隔离靠 P4 远程沙箱 |
+| 首个远程沙箱后端选型与 Docker/K8s 现状 | P4 | 先用 OpenSandbox Docker runtime（无需 K8s）快速验证；规模化再切 K8s runtime / agent-sandbox；Provider 抽象隔离 |
+| 沙箱出网与模型 API key 放置 | P4 | 默认只放短期/受限 key 或走 LLM Gateway；出站白名单 |
+| `objectstore` 换 `minio-go/v7` 回归风险 | P2 | 保持 `Client` 接口、fake S3 测试、本地 MinIO e2e 回归 |
+| SSE 多副本/水平扩展 | P3/P5 | 先单实例；需要多副本时用 Redis Pub/Sub 或 Postgres LISTEN/NOTIFY |
+| 平台与业务过早拆分 | P3/P5 | 同仓 `platform/` 起步，按 §16.1 条件拆仓 |
+| API 过早冻结 | P3 | 先用 good-review 自身 + 一个内部 App 灰度验证再冻结 v1 |
+
+## 8. 建议开工顺序（P0 首批任务）
+
+1. `state` v24 迁移与默认租户 seed（`state/schema.go` + 新增 `state/platform.go`）。
+2. `config` 新增 `platform` 配置段与默认值（`config/section_*.go`、`config_example.yaml`）。
+3. `platform/` 包骨架与 `/v1/health` 路由挂载（`web/server/server.go`、`platform/api`）。
+4. `platform/api/openapi.yaml` 骨架与统一错误信封/请求 ID 中间件。
+5. P1 技术验证 spike：确认 DSH 插件驱动会话的可行路径（决定 P1 的 Run 投递实现方式）。
+
+> 待决策确认后即可从第 1 项开始编码；建议每期结束做一次简短演示（demo）再进入下一期。
