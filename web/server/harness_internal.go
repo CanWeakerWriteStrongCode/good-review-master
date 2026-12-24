@@ -39,6 +39,7 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 	g.POST("/knowledge/doc/download", s.handleInternalDocDownload)
 	g.POST("/knowledge/repo/proxy-url", s.handleInternalRepoProxyURL)
 	g.POST("/knowledge/repo/branches", s.handleInternalRepoBranches)
+	g.POST("/platform/events", s.handleInternalPlatformEvent)
 }
 
 func (s *Server) harnessStore() *state.Store {

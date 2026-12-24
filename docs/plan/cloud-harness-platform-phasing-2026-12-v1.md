@@ -25,7 +25,7 @@
 | 期 | 主题 | 对应产品化 Stage | 参考工期（单人） | 核心交付 |
 |---|---|---|---|---|
 | **P0** | 平台基座与契约骨架（✅ 已完成） | Stage 1 | 3-5 人日 | `platform/` 包边界、`tenants/apps` 表与默认租户、`/v1` 路由与鉴权中间件、OpenAPI 骨架、开关与迁移 |
-| **P1** | 会话 / Run / 事件最小闭环（本地 harness） | Stage 1 | 8-10 人日 | `sessions/runs/session_events` 表、`LocalProcessProvider`、`POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、Run 取消、SSE 事件流、幂等键 |
+| **P1** | 会话 / Run / 事件最小闭环（本地 harness，✅ 代码与模拟插件 e2e 完成，待真实 DSH 联调） | Stage 1 | 8-10 人日 | `platform_sessions/platform_runs/platform_session_events` 表、`LocalProcessProvider`、`POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、Run 取消、SSE 事件流、幂等键、插件 `/platform/inbound` 桥接 |
 | **P2** | 模板、知识源与 Git 代理租户化 | Stage 2 | 8-10 人日 | `templates/knowledge_sources/audit_logs/artifacts` 表、模板 CRUD、知识源按 App 配置、Git 代理令牌升级为 `tenant+app+session`、Secret Broker 雏形、`objectstore` 换 `minio-go/v7` |
 | **P3** | API 契约冻结、Webhook 与 SDK/CLI | Stage 2 | 6-8 人日 | `api_keys/webhooks/usage_records` 表、API Key + scopes、Webhook 签名重试、SSE `Last-Event-ID` 续传、OpenAPI 定稿、Go/TS/Python SDK + `harnessctl`、限流与用量 |
 | **P4** | 远程沙箱 Provider 与调度 | Stage 3 | 12-15 人日 | `sandbox_instances` 表、`SandboxProvider` 接口 + `DockerProvider` PoC + `OpenSandbox`/`agent-sandbox` 之一、`Template→SandboxSpec`、调度/预热/TTL/孤儿回收、短期沙箱令牌、生命周期钩子 |
@@ -206,7 +206,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 | 期 | schemaVersion | 新增表/字段（只做加法） |
 |---|---|---|
 | P0 | 24 | `tenants`、`apps`（seed 默认租户/App） |
-| P1 | 25 | `sessions`、`runs`、`session_events` |
+| P1 | 25 | `platform_sessions`、`platform_runs`、`platform_session_events`（落地加 `platform_` 前缀避免与业务表混淆） |
 | P2 | 26 | `templates`、`knowledge_sources`、`audit_logs`、`artifacts` |
 | P3 | 27 | `api_keys`、`webhooks`、`usage_records` |
 | P4 | 28 | `sandbox_instances`、`snapshots` |

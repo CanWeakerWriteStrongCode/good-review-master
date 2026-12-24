@@ -1,0 +1,589 @@
+// Package session 实现云 Harness 平台的 Session / Run / 事件模型与状态机。
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"good-review-master/logutil"
+	platformsandbox "good-review-master/platform/sandbox"
+	"good-review-master/state"
+)
+
+var (
+	ErrNotFound      = errors.New("platform resource not found")
+	ErrInvalidInput  = errors.New("platform input invalid")
+	ErrSessionClosed = errors.New("platform session is not accepting runs")
+)
+
+// Options Service 依赖。
+type Options struct {
+	Store         *state.Store
+	Provider      platformsandbox.SandboxProvider // 默认 LocalProcessProvider
+	Bridge        Bridge                          // Run 投递桥接器
+	DefaultTenant string
+	DefaultApp    string
+	WorkspaceRoot string
+}
+
+// BridgeEvent 桥接器（插件）回传给控制面的事件。
+type BridgeEvent struct {
+	SessionID        string         `json:"session_id"`
+	RunID            string         `json:"run_id"`
+	Type             string         `json:"type"` // message.delta / tool.called / run.completed / run.failed / 自定义
+	Text             string         `json:"text"`
+	Error            string         `json:"error"`
+	HarnessSessionID string         `json:"harness_session_id"`
+	Payload          map[string]any `json:"payload"`
+}
+
+type sessionLockEntry struct {
+	mu sync.Mutex
+}
+
+// Service 平台会话服务。
+type Service struct {
+	store         *state.Store
+	provider      platformsandbox.SandboxProvider
+	bridge        Bridge
+	defaultTenant string
+	defaultApp    string
+	workspaceRoot string
+
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
+
+	subsMu sync.Mutex
+	subs   map[string]map[chan state.PlatformSessionEvent]struct{}
+}
+
+// NewService 构造 Service。进程重启遗留的非终态 Run 由启动方调用 RecoverStaleRuns 清理。
+func NewService(opts Options) *Service {
+	if opts.DefaultTenant == "" {
+		opts.DefaultTenant = "default"
+	}
+	if opts.DefaultApp == "" {
+		opts.DefaultApp = "good-review"
+	}
+	if opts.Provider == nil {
+		opts.Provider = platformsandbox.NewLocalProcessProvider(opts.WorkspaceRoot)
+	}
+	s := &Service{
+		store:         opts.Store,
+		provider:      opts.Provider,
+		bridge:        opts.Bridge,
+		defaultTenant: opts.DefaultTenant,
+		defaultApp:    opts.DefaultApp,
+		workspaceRoot: opts.WorkspaceRoot,
+		locks:         make(map[string]*sync.Mutex),
+		subs:          make(map[string]map[chan state.PlatformSessionEvent]struct{}),
+	}
+	return s
+}
+
+// Provider 返回底层计算面 Provider。
+func (s *Service) Provider() platformsandbox.SandboxProvider { return s.provider }
+
+// CreateSessionOptions 创建会话可选参数。
+type CreateSessionOptions struct {
+	ExternalRef string
+	TemplateID  string
+	Metadata    map[string]any
+}
+
+// CreateSession 按 (tenant, app, session_key) 幂等创建/复用会话并准备本地沙箱工作区。
+func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey string, opts CreateSessionOptions) (state.PlatformSession, bool, error) {
+	if s.store == nil {
+		return state.PlatformSession{}, false, errors.New("platform store not configured")
+	}
+	tenantID, appID = s.normalizeScope(tenantID, appID)
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey == "" {
+		return state.PlatformSession{}, false, fmt.Errorf("%w: session_key 必填", ErrInvalidInput)
+	}
+
+	metaJSON := marshalMap(opts.Metadata)
+	row := state.PlatformSession{
+		ID:           newID("sess"),
+		TenantID:     tenantID,
+		AppID:        appID,
+		SessionKey:   sessionKey,
+		ExternalRef:  strings.TrimSpace(opts.ExternalRef),
+		TemplateID:   strings.TrimSpace(opts.TemplateID),
+		Status:       state.PlatformSessionCreating,
+		MetadataJSON: metaJSON,
+	}
+	createdRow, created, err := s.store.CreatePlatformSession(ctx, row)
+	if err != nil {
+		return state.PlatformSession{}, false, err
+	}
+	if !created {
+		return createdRow, false, nil
+	}
+
+	handle, err := s.provider.Start(ctx, platformsandbox.SandboxSpec{
+		SessionKey: sessionKey,
+		Metadata:   map[string]string{"tenant_id": tenantID, "app_id": appID},
+	})
+	if err != nil {
+		_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
+		_ = s.emit(ctx, createdRow.ID, "", "session.failed", map[string]any{"error": err.Error()})
+		return state.PlatformSession{}, true, err
+	}
+
+	dir := ""
+	if h, ok := s.provider.(interface{ WorkspaceDir(string) string }); ok {
+		dir = h.WorkspaceDir(handle.ID)
+	}
+	row, err = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{
+		"status": state.PlatformSessionReady, "sandbox_id": handle.ID, "workspace_dir": dir,
+	})
+	if err != nil {
+		return state.PlatformSession{}, true, err
+	}
+	_ = s.emit(ctx, row.ID, "", "session.started", map[string]any{"status": row.Status, "sandbox_id": row.SandboxID})
+	return row, true, nil
+}
+
+// GetSession 获取会话并校验租户归属。
+func (s *Service) GetSession(ctx context.Context, tenantID, id string) (state.PlatformSession, error) {
+	if s.store == nil {
+		return state.PlatformSession{}, errors.New("platform store not configured")
+	}
+	row, ok, err := s.store.GetPlatformSession(ctx, id)
+	if err != nil {
+		return state.PlatformSession{}, err
+	}
+	if !ok || row.TenantID != s.normalizeTenant(tenantID) {
+		return state.PlatformSession{}, ErrNotFound
+	}
+	return row, nil
+}
+
+// StopSession 停止会话：取消活动 Run、停止沙箱（保留工作目录文件）。
+func (s *Service) StopSession(ctx context.Context, tenantID, id string) (state.PlatformSession, error) {
+	row, err := s.GetSession(ctx, tenantID, id)
+	if err != nil {
+		return state.PlatformSession{}, err
+	}
+	if row.Status == state.PlatformSessionStopped {
+		return row, nil
+	}
+	runs, err := s.store.ListActivePlatformRuns(ctx, row.ID)
+	if err != nil {
+		return state.PlatformSession{}, err
+	}
+	for _, r := range runs {
+		_, _ = s.store.UpdatePlatformRunFields(ctx, r.ID, map[string]any{
+			"status": state.PlatformRunCancelled, "finished_at": time.Now().Unix(), "error": "session stopped",
+		})
+		_ = s.emit(ctx, row.ID, r.ID, "run.cancelled", map[string]any{"reason": "session stopped"})
+	}
+	if row.SandboxID != "" {
+		if err := s.provider.Stop(ctx, row.SandboxID); err != nil {
+			logutil.Warn("平台停止沙箱失败", "session_id", row.ID, "sandbox_id", row.SandboxID, "err", err)
+		}
+	}
+	row, err = s.store.UpdatePlatformSessionFields(ctx, row.ID, map[string]any{"status": state.PlatformSessionStopped})
+	if err != nil {
+		return state.PlatformSession{}, err
+	}
+	_ = s.emit(ctx, row.ID, "", "session.stopped", map[string]any{"status": state.PlatformSessionStopped})
+	return row, nil
+}
+
+// CreateRun 在会话下创建 Run（单会话串行队列投递）；同 idempotency_key 幂等返回已有 Run。
+func (s *Service) CreateRun(ctx context.Context, tenantID, sessionID string, input map[string]any, idempotencyKey string) (state.PlatformRun, bool, error) {
+	sess, err := s.GetSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return state.PlatformRun{}, false, err
+	}
+	if sess.Status == state.PlatformSessionStopped || sess.Status == state.PlatformSessionStopping || sess.Status == state.PlatformSessionFailed {
+		return state.PlatformRun{}, false, ErrSessionClosed
+	}
+	if strings.TrimSpace(extractPrompt(input)) == "" {
+		return state.PlatformRun{}, false, fmt.Errorf("%w: input.message 或 input.prompt 必填", ErrInvalidInput)
+	}
+	idempotencyKey = strings.TrimSpace(idempotencyKey)
+	run := state.PlatformRun{
+		ID:             newID("run"),
+		SessionID:      sess.ID,
+		Status:         state.PlatformRunQueued,
+		InputJSON:      string(mustMarshal(input)),
+		IdempotencyKey: idempotencyKey,
+	}
+	row, created, err := s.store.CreatePlatformRun(ctx, run)
+	if err != nil {
+		return state.PlatformRun{}, false, err
+	}
+	if created {
+		_ = s.emit(ctx, sess.ID, row.ID, "run.queued", map[string]any{"run_id": row.ID})
+		go s.pump(context.Background(), sess.ID)
+	}
+	return row, created, nil
+}
+
+// GetRun 获取 Run 并校验租户归属。
+func (s *Service) GetRun(ctx context.Context, tenantID, runID string) (state.PlatformRun, error) {
+	if s.store == nil {
+		return state.PlatformRun{}, errors.New("platform store not configured")
+	}
+	run, ok, err := s.store.GetPlatformRun(ctx, runID)
+	if err != nil {
+		return state.PlatformRun{}, err
+	}
+	if !ok {
+		return state.PlatformRun{}, ErrNotFound
+	}
+	sess, ok, err := s.store.GetPlatformSession(ctx, run.SessionID)
+	if err != nil {
+		return state.PlatformRun{}, err
+	}
+	if !ok || sess.TenantID != s.normalizeTenant(tenantID) {
+		return state.PlatformRun{}, ErrNotFound
+	}
+	return run, nil
+}
+
+// CancelRun 取消未完成的 Run（幂等：终态 Run 直接返回）。
+func (s *Service) CancelRun(ctx context.Context, tenantID, runID string) (state.PlatformRun, error) {
+	run, err := s.GetRun(ctx, tenantID, runID)
+	if err != nil {
+		return state.PlatformRun{}, err
+	}
+	if isTerminalRun(run.Status) {
+		return run, nil
+	}
+	row, err := s.store.UpdatePlatformRunFields(ctx, run.ID, map[string]any{
+		"status": state.PlatformRunCancelled, "finished_at": time.Now().Unix(), "error": "cancelled by caller",
+	})
+	if err != nil {
+		return state.PlatformRun{}, err
+	}
+	_, _ = s.store.UpdatePlatformSessionFields(ctx, row.SessionID, map[string]any{"status": state.PlatformSessionIdle})
+	_ = s.emit(ctx, row.SessionID, row.ID, "run.cancelled", map[string]any{"reason": "cancelled by caller"})
+	if s.bridge != nil {
+		if err := s.bridge.CancelRun(ctx, row.SessionID, row.ID); err != nil {
+			logutil.Warn("平台通知插件取消 Run 失败", "run_id", row.ID, "err", err)
+		}
+	}
+	go s.pump(context.Background(), row.SessionID)
+	return row, nil
+}
+
+// WaitRun 等待 Run 进入终态或 ctx 超时/取消，返回最新 Run 状态。
+func (s *Service) WaitRun(ctx context.Context, tenantID, runID string) (state.PlatformRun, error) {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		run, err := s.GetRun(ctx, tenantID, runID)
+		if err != nil {
+			return state.PlatformRun{}, err
+		}
+		if isTerminalRun(run.Status) {
+			return run, nil
+		}
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// HandleBridgeEvent 处理插件回传的会话/Run 事件（经 /internal/platform/events 调用）。
+func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
+	if s.store == nil {
+		return errors.New("platform store not configured")
+	}
+	ev.SessionID = strings.TrimSpace(ev.SessionID)
+	ev.RunID = strings.TrimSpace(ev.RunID)
+	if ev.SessionID == "" || ev.RunID == "" || ev.Type == "" {
+		return fmt.Errorf("%w: session_id、run_id、type 必填", ErrInvalidInput)
+	}
+	run, ok, err := s.store.GetPlatformRun(ctx, ev.RunID)
+	if err != nil {
+		return err
+	}
+	if !ok || run.SessionID != ev.SessionID {
+		return fmt.Errorf("%w: run 不存在或与 session 不匹配", ErrNotFound)
+	}
+	// 已取消/已完成的 Run 忽略迟到事件，保证终态不被覆盖。
+	if isTerminalRun(run.Status) {
+		return nil
+	}
+
+	if ev.HarnessSessionID != "" {
+		_, _ = s.store.UpdatePlatformSessionFields(ctx, ev.SessionID, map[string]any{"harness_session_id": ev.HarnessSessionID})
+	}
+
+	switch ev.Type {
+	case "message", "message.delta":
+		payload := mergePayload(ev.Payload, map[string]any{"text": ev.Text})
+		return s.emit(ctx, ev.SessionID, ev.RunID, "message.delta", payload)
+	case "tool.called":
+		payload := mergePayload(ev.Payload, nil)
+		if _, ok := payload["name"]; !ok && ev.Text != "" {
+			payload["name"] = ev.Text
+		}
+		return s.emit(ctx, ev.SessionID, ev.RunID, "tool.called", payload)
+	case "run.completed":
+		result := mergePayload(ev.Payload, map[string]any{"text": ev.Text})
+		if _, err := s.store.UpdatePlatformRunFields(ctx, ev.RunID, map[string]any{
+			"status": state.PlatformRunCompleted, "result_json": string(mustMarshal(result)),
+			"finished_at": time.Now().Unix(), "error": "",
+		}); err != nil {
+			return err
+		}
+		_, _ = s.store.UpdatePlatformSessionFields(ctx, ev.SessionID, map[string]any{"status": state.PlatformSessionIdle})
+		if err := s.emit(ctx, ev.SessionID, ev.RunID, "run.completed", result); err != nil {
+			return err
+		}
+		go s.pump(context.Background(), ev.SessionID)
+		return nil
+	case "run.failed":
+		msg := strings.TrimSpace(ev.Error)
+		if msg == "" {
+			msg = fmt.Sprint(ev.Payload["error"])
+		}
+		payload := mergePayload(ev.Payload, map[string]any{"error": msg})
+		if _, err := s.store.UpdatePlatformRunFields(ctx, ev.RunID, map[string]any{
+			"status": state.PlatformRunFailed, "error": msg,
+			"result_json": string(mustMarshal(payload)), "finished_at": time.Now().Unix(),
+		}); err != nil {
+			return err
+		}
+		_, _ = s.store.UpdatePlatformSessionFields(ctx, ev.SessionID, map[string]any{"status": state.PlatformSessionIdle})
+		if err := s.emit(ctx, ev.SessionID, ev.RunID, "run.failed", payload); err != nil {
+			return err
+		}
+		go s.pump(context.Background(), ev.SessionID)
+		return nil
+	default:
+		return s.emit(ctx, ev.SessionID, ev.RunID, ev.Type, mergePayload(ev.Payload, nil))
+	}
+}
+
+// ListEvents 按 seq 回放会话事件（供 SSE 断点续传）。
+func (s *Service) ListEvents(ctx context.Context, tenantID, sessionID string, afterSeq int64, runID string, limit int) ([]state.PlatformSessionEvent, error) {
+	sess, err := s.GetSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.ListPlatformSessionEvents(ctx, sess.ID, afterSeq, runID, limit)
+}
+
+// SubscribeEvents 订阅会话实时事件；返回的 cancel 必须调用以释放订阅。
+func (s *Service) SubscribeEvents(sessionID string) (<-chan state.PlatformSessionEvent, func()) {
+	ch := make(chan state.PlatformSessionEvent, 256)
+	s.subsMu.Lock()
+	if s.subs[sessionID] == nil {
+		s.subs[sessionID] = make(map[chan state.PlatformSessionEvent]struct{})
+	}
+	s.subs[sessionID][ch] = struct{}{}
+	s.subsMu.Unlock()
+
+	var once sync.Once
+	cancel := func() {
+		once.Do(func() {
+			s.subsMu.Lock()
+			delete(s.subs[sessionID], ch)
+			if len(s.subs[sessionID]) == 0 {
+				delete(s.subs, sessionID)
+			}
+			close(ch)
+			s.subsMu.Unlock()
+		})
+	}
+	return ch, cancel
+}
+
+func (s *Service) emit(ctx context.Context, sessionID, runID, typ string, payload map[string]any) error {
+	ev, err := s.store.AppendPlatformSessionEvent(ctx, sessionID, runID, typ, string(mustMarshal(payload)))
+	if err != nil {
+		logutil.Warn("平台事件落库失败", "session_id", sessionID, "type", typ, "err", err)
+		return err
+	}
+	s.subsMu.Lock()
+	for ch := range s.subs[sessionID] {
+		select {
+		case ch <- ev:
+		default:
+			logutil.Warn("平台事件订阅者缓冲已满，丢弃实时事件（客户端可通过 seq 回放补齐）", "session_id", sessionID)
+		}
+	}
+	s.subsMu.Unlock()
+	return nil
+}
+
+func (s *Service) pump(ctx context.Context, sessionID string) {
+	m := s.sessionLock(sessionID)
+	m.Lock()
+	defer m.Unlock()
+
+	for {
+		active, err := s.store.ListActivePlatformRuns(ctx, sessionID)
+		if err != nil {
+			return
+		}
+		var next *state.PlatformRun
+		hasRunning := false
+		for i := range active {
+			switch active[i].Status {
+			case state.PlatformRunRunning, state.PlatformRunWaiting:
+				hasRunning = true
+			case state.PlatformRunQueued:
+				if next == nil {
+					next = &active[i]
+				}
+			}
+		}
+		if hasRunning || next == nil {
+			return
+		}
+		sess, ok, err := s.store.GetPlatformSession(ctx, sessionID)
+		if err != nil || !ok || sess.Status == state.PlatformSessionStopped || sess.Status == state.PlatformSessionFailed {
+			return
+		}
+		run, err := s.store.UpdatePlatformRunFields(ctx, next.ID, map[string]any{
+			"status": state.PlatformRunRunning, "started_at": time.Now().Unix(),
+		})
+		if err != nil {
+			return
+		}
+		_, _ = s.store.UpdatePlatformSessionFields(ctx, sessionID, map[string]any{"status": state.PlatformSessionRunning})
+		_ = s.emit(ctx, sessionID, run.ID, "run.started", map[string]any{"run_id": run.ID})
+
+		var input map[string]any
+		_ = json.Unmarshal([]byte(run.InputJSON), &input)
+		req := BridgeRunRequest{
+			RunID:            run.ID,
+			SessionID:        sessionID,
+			HarnessSessionID: sess.HarnessSessionID,
+			Prompt:           extractPrompt(input),
+			WorkspaceDir:     sess.WorkspaceDir,
+			Metadata:         mapStringAny(input, "metadata"),
+		}
+		if s.bridge == nil {
+			err = errors.New("平台 Bridge 未配置")
+		} else {
+			var resp BridgeRunResponse
+			resp, err = s.bridge.SubmitRun(ctx, req)
+			if err == nil && resp.HarnessSessionID != "" {
+				_, _ = s.store.UpdatePlatformSessionFields(ctx, sessionID, map[string]any{"harness_session_id": resp.HarnessSessionID})
+			}
+		}
+		if err != nil {
+			_, _ = s.store.UpdatePlatformRunFields(ctx, run.ID, map[string]any{
+				"status": state.PlatformRunFailed, "error": err.Error(), "finished_at": time.Now().Unix(),
+			})
+			_, _ = s.store.UpdatePlatformSessionFields(ctx, sessionID, map[string]any{"status": state.PlatformSessionIdle})
+			_ = s.emit(ctx, sessionID, run.ID, "run.failed", map[string]any{"error": err.Error()})
+			continue
+		}
+		return
+	}
+}
+
+// RecoverStaleRuns 控制面启动时把上次遗留的非终态本地 Run 标记为 failed（不做断点恢复）。
+func (s *Service) RecoverStaleRuns(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	runs, err := s.store.ListNonTerminalPlatformRuns(ctx)
+	if err != nil || len(runs) == 0 {
+		return
+	}
+	for _, r := range runs {
+		_, _ = s.store.UpdatePlatformRunFields(ctx, r.ID, map[string]any{
+			"status": state.PlatformRunFailed, "error": "控制面重启，未完成的本地 Run 已终止",
+			"finished_at": time.Now().Unix(),
+		})
+		_, _ = s.store.UpdatePlatformSessionFields(ctx, r.SessionID, map[string]any{"status": state.PlatformSessionIdle})
+		_ = s.emit(ctx, r.SessionID, r.ID, "run.failed", map[string]any{"error": "控制面重启中断"})
+	}
+}
+
+func (s *Service) sessionLock(sessionID string) *sync.Mutex {
+	s.locksMu.Lock()
+	defer s.locksMu.Unlock()
+	if l := s.locks[sessionID]; l != nil {
+		return l
+	}
+	l := &sync.Mutex{}
+	s.locks[sessionID] = l
+	return l
+}
+
+func (s *Service) normalizeTenant(t string) string {
+	if strings.TrimSpace(t) == "" {
+		return s.defaultTenant
+	}
+	return t
+}
+
+func (s *Service) normalizeScope(t, a string) (string, string) {
+	t = s.normalizeTenant(t)
+	if strings.TrimSpace(a) == "" {
+		a = s.defaultApp
+	}
+	return t, a
+}
+
+func extractPrompt(input map[string]any) string {
+	for _, k := range []string{"message", "prompt", "input"} {
+		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if nested, ok := input["input"].(map[string]any); ok {
+		return extractPrompt(nested)
+	}
+	return ""
+}
+
+func isTerminalRun(status string) bool {
+	switch status {
+	case state.PlatformRunCompleted, state.PlatformRunFailed, state.PlatformRunCancelled:
+		return true
+	}
+	return false
+}
+
+func marshalMap(m map[string]any) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	return string(mustMarshal(m))
+}
+
+func mustMarshal(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}
+
+func mergePayload(base, extra map[string]any) map[string]any {
+	out := make(map[string]any, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+func mapStringAny(m map[string]any, key string) map[string]any {
+	if v, ok := m[key].(map[string]any); ok {
+		return v
+	}
+	return nil
+}

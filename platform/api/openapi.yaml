@@ -5,13 +5,138 @@ info:
     云 Harness 平台对外 API（P0 骨架）。
     默认服务前缀为 `/v1`（由服务端 `platform.base_path` 决定，默认 `/v1`）。
     所有响应携带 `X-Request-ID`；错误统一返回 HTTP 状态码与 `{code,type,message,request_id}` 信封。
-  version: 0.1.0
+  version: 0.2.0
 servers:
   - url: /v1
 tags:
   - name: health
   - name: platform
+  - name: sessions
 paths:
+  /sessions:
+    post:
+      tags: [sessions]
+      summary: 创建或按 session_key 幂等复用会话
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: 复用已有会话
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionEnvelope' }
+        '201':
+          description: 新建会话
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionEnvelope' }
+  /sessions/{id}:
+    get:
+      tags: [sessions]
+      summary: 获取会话详情
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 会话详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionEnvelope' }
+        '404':
+          description: 不存在或不属于当前租户
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [sessions]
+      summary: 停止会话并回收沙箱（保留审计与工作目录文件）
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已停止的会话
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionEnvelope' }
+  /sessions/{id}/runs:
+    post:
+      tags: [sessions]
+      summary: 创建 Run（单会话串行队列；支持 Idempotency-Key 与 wait=true）
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string } }
+        - { name: wait, in: query, required: false, schema: { type: boolean } }
+        - { name: timeout_sec, in: query, required: false, schema: { type: integer, maximum: 120 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message: { type: string }
+                prompt: { type: string }
+                input: { type: object }
+      responses:
+        '202':
+          description: 已创建/投递 Run
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunEnvelope' }
+        '200':
+          description: 幂等命中已有 Run
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunEnvelope' }
+  /runs/{id}:
+    get:
+      tags: [sessions]
+      summary: 查询 Run 状态与结果
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Run 详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunEnvelope' }
+  /runs/{id}/cancel:
+    post:
+      tags: [sessions]
+      summary: 取消 Run（幂等）
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 取消后的 Run
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunEnvelope' }
+  /sessions/{id}/events:
+    get:
+      tags: [sessions]
+      summary: SSE 订阅会话事件（支持 Last-Event-ID 断点续传与 run_id 过滤）
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: Last-Event-ID, in: header, required: false, schema: { type: integer, format: int64 } }
+        - { name: run_id, in: query, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: text/event-stream；事件类型 session.started / run.queued / run.started / message.delta / tool.called / run.completed / run.failed / run.cancelled / session.stopped
+          content:
+            text/event-stream: {}
   /health:
     get:
       tags: [health]
@@ -104,3 +229,41 @@ components:
           type: string
         request_id:
           type: string
+    Session:
+      type: object
+      properties:
+        id: { type: string }
+        tenant_id: { type: string }
+        app_id: { type: string }
+        session_key: { type: string }
+        external_ref: { type: string }
+        template_id: { type: string }
+        status: { type: string, enum: [creating, ready, running, idle, stopping, stopped, failed] }
+        sandbox_id: { type: string }
+        workspace_dir: { type: string }
+        harness_session_id: { type: string }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    SessionEnvelope:
+      type: object
+      properties:
+        data: { $ref: '#/components/schemas/Session' }
+        request_id: { type: string }
+    Run:
+      type: object
+      properties:
+        id: { type: string }
+        session_id: { type: string }
+        status: { type: string, enum: [queued, running, waiting_input, completed, failed, cancelled] }
+        input_json: { type: string }
+        result_json: { type: string }
+        error: { type: string }
+        started_at: { type: integer, format: int64 }
+        finished_at: { type: integer, format: int64 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    RunEnvelope:
+      type: object
+      properties:
+        data: { $ref: '#/components/schemas/Run' }
+        request_id: { type: string }

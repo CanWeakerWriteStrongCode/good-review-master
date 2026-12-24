@@ -282,11 +282,11 @@ apps(id, tenant_id, name, description, status)
 api_keys(id, tenant_id, app_id, name, key_hash, scopes, expires_at, last_used_at)
 templates(id, tenant_id nullable, name, image, plugins_json, presets_json, resources_json, playbook_json, version, status)
 knowledge_sources(id, tenant_id, app_id, type, config_encrypted, status)
-sessions(id, tenant_id, app_id, session_key, template_id, status, sandbox_id, workspace_policy_json, metadata_json, created_at, updated_at)
+sessions(id, tenant_id, app_id, session_key, template_id, status, sandbox_id, workspace_policy_json, metadata_json, created_at, updated_at)  -- 落地表名 platform_sessions
 sandbox_instances(id, session_id, provider, provider_ref, status, node, started_at, stopped_at, reason)
 snapshots(id, session_id, provider, provider_ref, size_bytes, expires_at, created_at)
-runs(id, session_id, input_json, status, result_json, started_at, finished_at)
-session_events(id, session_id, seq, type, payload_json, created_at)
+runs(id, session_id, input_json, status, result_json, started_at, finished_at)                     -- 落地表名 platform_runs
+session_events(id, session_id, seq, type, payload_json, created_at)                                 -- 落地表名 platform_session_events
 usage_records(id, tenant_id, app_id, session_id, metric, value, unit, recorded_at)
 audit_logs(id, tenant_id, app_id, session_id, actor, action, target, status, detail_json, created_at)
 webhooks(id, tenant_id, app_id, url, secret_encrypted, events_json, status)

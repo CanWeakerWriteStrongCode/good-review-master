@@ -10,7 +10,24 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"gopkg.in/yaml.v3"
 )
+
+func TestOpenAPI契约YAML可解析且含会话接口(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(OpenAPISpec(), &doc); err != nil {
+		t.Fatalf("OpenAPI YAML 解析失败: %v", err)
+	}
+	paths, ok := doc["paths"].(map[string]any)
+	if !ok {
+		t.Fatal("OpenAPI 缺少 paths")
+	}
+	for _, p := range []string{"/health", "/info", "/sessions", "/sessions/{id}", "/sessions/{id}/runs", "/runs/{id}", "/runs/{id}/cancel", "/sessions/{id}/events"} {
+		if _, ok := paths[p]; !ok {
+			t.Fatalf("OpenAPI 缺少路径 %s", p)
+		}
+	}
+}
 
 func signTestJWT(t *testing.T, secret string) string {
 	t.Helper()

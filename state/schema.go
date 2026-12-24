@@ -20,7 +20,7 @@ const (
 	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
 	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
 	// 需要另外补显式迁移步骤。
-	schemaVersion = 24
+	schemaVersion = 25
 
 	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
 	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
@@ -406,6 +406,45 @@ func migrate(db *gorm.DB, where string) error {
 			created_at  BIGINT NOT NULL,
 			PRIMARY KEY (tenant_id, id)
 		)`,
+			// 云 Harness 平台会话/Run/事件模型（v25 新增，纯加法）。
+			`CREATE TABLE IF NOT EXISTS platform_sessions (
+			id                 TEXT PRIMARY KEY,
+			tenant_id          TEXT NOT NULL,
+			app_id             TEXT NOT NULL,
+			session_key        TEXT NOT NULL,
+			external_ref       TEXT NOT NULL DEFAULT '',
+			template_id        TEXT NOT NULL DEFAULT '',
+			status             TEXT NOT NULL DEFAULT 'creating',
+			sandbox_id         TEXT NOT NULL DEFAULT '',
+			workspace_dir      TEXT NOT NULL DEFAULT '',
+			harness_session_id TEXT NOT NULL DEFAULT '',
+			metadata_json      TEXT NOT NULL DEFAULT '{}',
+			created_at         BIGINT NOT NULL,
+			updated_at         BIGINT NOT NULL
+		)`,
+			`CREATE TABLE IF NOT EXISTS platform_runs (
+			id              TEXT PRIMARY KEY,
+			queue_seq       BIGSERIAL UNIQUE,
+			session_id      TEXT NOT NULL,
+			status          TEXT NOT NULL DEFAULT 'queued',
+			input_json      TEXT NOT NULL DEFAULT '{}',
+			result_json     TEXT NOT NULL DEFAULT '{}',
+			error           TEXT NOT NULL DEFAULT '',
+			idempotency_key TEXT NOT NULL DEFAULT '',
+			started_at      BIGINT NOT NULL DEFAULT 0,
+			finished_at     BIGINT NOT NULL DEFAULT 0,
+			created_at      BIGINT NOT NULL,
+			updated_at      BIGINT NOT NULL
+		)`,
+			`CREATE TABLE IF NOT EXISTS platform_session_events (
+			id           BIGSERIAL PRIMARY KEY,
+			session_id   TEXT NOT NULL,
+			run_id       TEXT NOT NULL DEFAULT '',
+			seq          BIGINT NOT NULL,
+			type         TEXT NOT NULL,
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			created_at   BIGINT NOT NULL
+		)`,
 			// schema_meta 只存一行：结构版本。最后插入，保证前面的表都建成功。
 			`CREATE TABLE IF NOT EXISTS schema_meta (
 			id      INTEGER PRIMARY KEY CHECK (id = 1),
@@ -447,6 +486,12 @@ func migrate(db *gorm.DB, where string) error {
 			`CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id)`,
 			`CREATE INDEX IF NOT EXISTS idx_task_artifacts_project ON task_artifacts(project_id)`,
 			`CREATE INDEX IF NOT EXISTS idx_apps_tenant ON apps(tenant_id)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_platform_sessions_key ON platform_sessions(tenant_id, app_id, session_key)`,
+			`CREATE INDEX IF NOT EXISTS idx_platform_sessions_tenant_updated ON platform_sessions(tenant_id, app_id, updated_at)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_platform_runs_idem ON platform_runs(session_id, idempotency_key) WHERE idempotency_key <> ''`,
+			`CREATE INDEX IF NOT EXISTS idx_platform_runs_session_created ON platform_runs(session_id, created_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_platform_runs_status ON platform_runs(status)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS uq_platform_session_events_seq ON platform_session_events(session_id, seq)`,
 		}
 		for _, statement := range indexes {
 			if err := tx.Exec(statement).Error; err != nil {

@@ -257,6 +257,10 @@ export function apply(ctx) {
   const bySession = new Map()
   /** task_id → { activation, childId } */
   const activations = new Map()
+  /** 平台 sessionId → { platformSessionId, harnessSessionId, activeRunId, cwd, textParts }（云 Harness 平台桥接） */
+  const platformSessions = new Map()
+  /** 平台 dshSessionId → platformSessionId（供 session/event 全局钩子路由） */
+  const platformByHarnessId = new Map()
   /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
   const taskCache = new Map()
   const sessionCwd = path.resolve(envString('GOOD_REVIEW_SESSION_CWD', process.cwd()))
@@ -2024,6 +2028,63 @@ export function apply(ctx) {
         sendJson(res, 200, { ok: true })
         return
       }
+      if (req.method === 'POST' && url.pathname === '/platform/inbound') {
+        const body = await readBody(req)
+        const runId = String(body.run_id ?? '').trim()
+        const platformSessionId = String(body.session_id ?? '').trim()
+        const prompt = String(body.prompt ?? '').trim()
+        if (runId === '' || platformSessionId === '' || prompt === '') {
+          sendJson(res, 400, { accepted: false, error: 'run_id、session_id、prompt 必填' })
+          return
+        }
+        let entry = platformSessions.get(platformSessionId)
+        if (entry === undefined) {
+          entry = { platformSessionId, harnessSessionId: String(body.harness_session_id ?? '').trim(), activeRunId: '', cwd: sessionCwd, textParts: [] }
+        }
+        if (typeof body.harness_session_id === 'string' && body.harness_session_id.trim() !== '') {
+          entry.harnessSessionId = body.harness_session_id.trim()
+        }
+        if (typeof body.cwd === 'string' && body.cwd.trim() !== '') entry.cwd = path.resolve(body.cwd.trim())
+        if (entry.activeRunId !== '') {
+          sendJson(res, 409, { accepted: false, error: '平台会话上一轮尚未结束' })
+          return
+        }
+        try {
+          const { agent, id: harnessSessionId } = await ensurePlatformAgent(entry)
+          entry.harnessSessionId = harnessSessionId
+          platformSessions.set(platformSessionId, entry)
+          platformByHarnessId.set(harnessSessionId, platformSessionId)
+          entry.activeRunId = runId
+          entry.textParts = []
+          agent.followup(createUserMessage({
+            content: [{ type: 'text', text: prompt }],
+            source: { kind: 'user' },
+          }))
+          sendJson(res, 200, { accepted: true, harness_session_id: harnessSessionId })
+        } catch (error) {
+          entry.activeRunId = ''
+          throw error
+        }
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/platform/cancel') {
+        const body = await readBody(req)
+        const platformSessionId = String(body.session_id ?? '').trim()
+        const runId = String(body.run_id ?? '').trim()
+        const entry = platformSessions.get(platformSessionId)
+        if (entry !== undefined && (runId === '' || entry.activeRunId === runId)) {
+          const agent = ctx.agents.get(entry.harnessSessionId)
+          if (typeof agent?.interrupt === 'function') {
+            try { await agent.interrupt({ kind: 'user' }) } catch (error) {
+              ctx.logger?.debug?.(`superagent: 平台会话中断未生效（由控制面终态兜底）：${String(error?.message ?? error)}`)
+            }
+          }
+          entry.activeRunId = ''
+          entry.textParts = []
+        }
+        sendJson(res, 200, { ok: true })
+        return
+      }
       sendJson(res, 404, { error: 'not found' })
     } catch (error) {
       ctx.logger?.warn?.(`superagent: 请求处理失败：${String(error?.stack ?? error)}`)
@@ -2080,6 +2141,88 @@ export function apply(ctx) {
     }
   }
   ctx.on?.('session/event', observeTurnEvent, { global: true })
+  ctx.on?.('session/event', observePlatformEvent, { global: true })
+
+  /** 平台会话专用 agent 获取/创建：不污染 QQ bySession 映射与群兜底回复逻辑。 */
+  async function ensurePlatformAgent(entry) {
+    const wanted = String(entry.harnessSessionId ?? '').trim()
+    if (wanted !== '') {
+      const live = ctx.agents.get(wanted)
+      if (live !== undefined && live !== null) {
+        ensureSessionPreset(wanted)
+        return { agent: live, id: wanted }
+      }
+      try {
+        const resumed = await ctx.agents.resume({ resumeSessionId: wanted })
+        const id = resumed.agent?.session?.id ?? resumed.session?.id ?? wanted
+        ensureSessionPreset(id)
+        return { agent: resumed.agent ?? resumed, id }
+      } catch (error) {
+        ctx.logger?.warn?.(`superagent: 平台会话 resume 失败，改为新建：${String(error?.message ?? error)}`)
+      }
+    }
+    const sessionId = `platform-${randomUUID()}`
+    const cwd = entry.cwd || sessionCwd
+    const agentOptions = ctx.get('agentDefaultModel')?.currentSelection?.()
+    const preset = await resolveDefaultPreset()
+    const handle = await ctx.agents.create({
+      sessionId,
+      meta: { cwd, ...(preset === undefined ? {} : { agentPreset: preset.id }) },
+      ...(agentOptions === undefined ? {} : { agentOptions }),
+      ...(preset === undefined ? {} : {
+        setup: async (agentCtx) => { await preset.service.mount(agentCtx, preset.id) },
+      }),
+    })
+    ensureSessionPreset(sessionId)
+    return { agent: handle.agent ?? handle, id: sessionId }
+  }
+
+  /** 平台 Run 事件监听：assistant/message → message.delta，tool/call → tool.called，turn/end → run.completed。 */
+  function observePlatformEvent(session, event) {
+    const harnessId = session?.id
+    if (harnessId === undefined || !platformByHarnessId.has(harnessId)) return
+    const platformSessionId = platformByHarnessId.get(harnessId)
+    const entry = platformSessions.get(platformSessionId)
+    if (entry === undefined || entry.activeRunId === '') return
+    const runId = entry.activeRunId
+
+    if (event.type === 'assistant/message') {
+      const texts = (event.data?.message?.content ?? [])
+        .filter(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim() !== '')
+        .map(part => part.text.trim())
+      if (texts.length === 0) return
+      const chunk = texts.join('\n\n')
+      entry.textParts.push(chunk)
+      void goWrite('/internal/platform/events', {
+        body: { session_id: platformSessionId, run_id: runId, type: 'message.delta', text: chunk, harness_session_id: harnessId },
+        label: '平台消息事件',
+      }).catch(error => ctx.logger?.warn?.(`superagent: 平台消息事件回传失败：${String(error?.message ?? error)}`))
+      return
+    }
+    if (event.type === 'tool/call') {
+      const toolName = String(event.data?.name ?? '').trim()
+      void goWrite('/internal/platform/events', {
+        body: { session_id: platformSessionId, run_id: runId, type: 'tool.called', payload: { name: toolName }, harness_session_id: harnessId },
+        label: '平台工具事件',
+      }).catch(error => ctx.logger?.warn?.(`superagent: 平台工具事件回传失败：${String(error?.message ?? error)}`))
+      return
+    }
+    if (event.type === 'turn/end') {
+      entry.activeRunId = ''
+      const text = entry.textParts.join('\n\n').trim()
+      entry.textParts = []
+      const turnError = event.data?.error ? String(event.data?.error?.message ?? event.data?.error) : ''
+      void goWrite('/internal/platform/events', {
+        ...(turnError !== '' ? {
+          body: { session_id: platformSessionId, run_id: runId, type: 'run.failed', error: turnError, harness_session_id: harnessId },
+        } : {
+          body: { session_id: platformSessionId, run_id: runId, type: 'run.completed', text, harness_session_id: harnessId },
+        }),
+        dedupeKey: `platform-end:${runId}`,
+        label: turnError !== '' ? '平台失败事件' : '平台完成事件',
+      }).catch(error => ctx.logger?.warn?.(`superagent: 平台结束事件回传失败：${String(error?.message ?? error)}`))
+    }
+  }
 
   ctx.effect(() => {
     server.listen(port, '127.0.0.1', () => {

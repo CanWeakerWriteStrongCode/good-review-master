@@ -32,8 +32,13 @@ func Test平台表v23到v24迁移与默认seed(t *testing.T) {
 		t.Fatal("升级后应存在 tenants 与 apps 表")
 	}
 	var version int
-	if err := st.db.Raw(`SELECT version FROM schema_meta WHERE id = 1`).Scan(&version).Error; err != nil || version != 24 {
-		t.Fatalf("schema_meta.version = %d, err=%v, want 24", version, err)
+	if err := st.db.Raw(`SELECT version FROM schema_meta WHERE id = 1`).Scan(&version).Error; err != nil || version != schemaVersion {
+		t.Fatalf("schema_meta.version = %d, err=%v, want %d", version, err, schemaVersion)
+	}
+	for _, tbl := range []string{"platform_sessions", "platform_runs", "platform_session_events"} {
+		if !tableExists(st.db, tbl) {
+			t.Fatalf("升级后应存在 %s 表", tbl)
+		}
 	}
 
 	// seed 幂等：第一次写入，第二次不覆盖已有名称/描述，也不报错。

@@ -2,11 +2,13 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
 	"time"
 
+	sessionpkg "good-review-master/platform/session"
 	"good-review-master/state"
 
 	"github.com/gin-gonic/gin"
@@ -17,12 +19,26 @@ const requestIDKey = "platform_request_id"
 
 // Options /v1 路由挂载配置。
 type Options struct {
-	Enabled       bool
-	BasePath      string // 默认 /v1
-	DefaultTenant string
-	DefaultApp    string
-	JWTSecret     string
-	Store         *state.Store // 可空（仅无 DB 的单测）；非空时 seed 默认租户/App
+	Enabled        bool
+	BasePath       string // 默认 /v1
+	DefaultTenant  string
+	DefaultApp     string
+	JWTSecret      string
+	Store          *state.Store      // 可空（仅无 DB 的单测）；非空时 seed 默认租户/App
+	SessionService SessionServiceAPI // 可空：非空时挂载 sessions/runs/events 接口
+}
+
+// SessionServiceAPI 平台会话服务在路由层用到的接口（便于解耦与测试替身）。
+type SessionServiceAPI interface {
+	CreateSession(ctx context.Context, tenantID, appID, sessionKey string, opts sessionpkg.CreateSessionOptions) (state.PlatformSession, bool, error)
+	GetSession(ctx context.Context, tenantID, id string) (state.PlatformSession, error)
+	StopSession(ctx context.Context, tenantID, id string) (state.PlatformSession, error)
+	CreateRun(ctx context.Context, tenantID, sessionID string, input map[string]any, idempotencyKey string) (state.PlatformRun, bool, error)
+	GetRun(ctx context.Context, tenantID, runID string) (state.PlatformRun, error)
+	CancelRun(ctx context.Context, tenantID, runID string) (state.PlatformRun, error)
+	WaitRun(ctx context.Context, tenantID, runID string) (state.PlatformRun, error)
+	ListEvents(ctx context.Context, tenantID, sessionID string, afterSeq int64, runID string, limit int) ([]state.PlatformSessionEvent, error)
+	SubscribeEvents(sessionID string) (<-chan state.PlatformSessionEvent, func())
 }
 
 type apiEnvelope struct {
@@ -73,18 +89,40 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 		auth.GET("/info", func(c *gin.Context) {
 			subject, _ := c.Get("platform_subject")
 			sub, _ := subject.(string)
+			tenantID, appID := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			writeOK(c, gin.H{
-				"tenant_id": opts.DefaultTenant,
-				"app_id":    opts.DefaultApp,
+				"tenant_id": tenantID,
+				"app_id":    appID,
 				"subject":   sub,
 			})
 		})
+		if opts.SessionService != nil {
+			registerSessionRoutes(auth, opts.DefaultTenant, opts.DefaultApp, opts.SessionService)
+		}
 	}
 	return nil
 }
 
 func writeOK(c *gin.Context, data any) {
-	c.JSON(200, apiEnvelope{Data: data, RequestID: requestIDOf(c)})
+	writeData(c, 200, data)
+}
+
+func writeData(c *gin.Context, status int, data any) {
+	c.JSON(status, apiEnvelope{Data: data, RequestID: requestIDOf(c)})
+}
+
+func scopeOf(c *gin.Context, defaultTenant, defaultApp string) (string, string) {
+	tenant, _ := c.Get("platform_tenant_id")
+	t, _ := tenant.(string)
+	if strings.TrimSpace(t) == "" {
+		t = defaultTenant
+	}
+	app, _ := c.Get("platform_app_id")
+	a, _ := app.(string)
+	if strings.TrimSpace(a) == "" {
+		a = defaultApp
+	}
+	return t, a
 }
 
 func writeError(c *gin.Context, status int, code, typ, message string) {
@@ -163,6 +201,12 @@ func jwtAuthMiddleware(secret string) gin.HandlerFunc {
 		sub, _ := claims["sub"].(string)
 		c.Set("platform_subject", sub)
 		c.Set("platform_claims", claims)
+		if tid, ok := claims["tenant_id"].(string); ok && strings.TrimSpace(tid) != "" {
+			c.Set("platform_tenant_id", tid)
+		}
+		if aid, ok := claims["app_id"].(string); ok && strings.TrimSpace(aid) != "" {
+			c.Set("platform_app_id", aid)
+		}
 		c.Next()
 	}
 }

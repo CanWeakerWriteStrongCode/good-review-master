@@ -17,6 +17,8 @@ import (
 	"good-review-master/knowledge"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
+	platformsession "good-review-master/platform/session"
+	"good-review-master/state"
 	"good-review-master/workspace"
 
 	"github.com/gin-gonic/gin"
@@ -40,6 +42,11 @@ type Server struct {
 	// pullKnowledgeSvc 供 harness 按需拉取云文档/仓库凭据的内部接口复用。
 	pullKnowledgeOnce sync.Once
 	pullKnowledgeSvc  *knowledge.Service
+
+	// 云 Harness 平台会话服务（platform.enabled=true 时构建）。
+	platformMu         sync.Mutex
+	platformSessionSvc *platformsession.Service
+	platformStore      *state.Store // 测试可注入；空则用 workspaces.StateStore()
 }
 
 // New 创建 Web 服务器实例。

@@ -99,12 +99,18 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## 云 Harness 平台 API（/v1，P0 骨架）
 
-- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v24**，新增 `tenants`、`apps` 两张平台表（纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
+- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v25**：v24 新增 `tenants`、`apps`，v25 新增 `platform_sessions`、`platform_runs`、`platform_session_events`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
 - 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
 - 接口：
   - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
   - `GET {base_path}/openapi.yaml`：OpenAPI 契约文档。
   - `GET {base_path}/info`：受保护接口，当前要求面板 JWT（`Authorization: Bearer <jwt>`，与 `/api/login` 同一 `jwt_secret`）。
+  - P1 会话闭环（均需 JWT；JWT 里带 `tenant_id`/`app_id` claim 时按之隔离，否则用默认租户/App）：
+    - `POST {base_path}/sessions`（按 `session_key` 幂等，201 新建 / 200 复用）、`GET /sessions/{id}`、`DELETE /sessions/{id}`（停止会话并取消活动 Run）；
+    - `POST /sessions/{id}/runs`（支持 `Idempotency-Key` 头、`?wait=true&timeout_sec=60`）、`GET /runs/{id}`、`POST /runs/{id}/cancel`；
+    - `GET /sessions/{id}/events`（SSE，`Last-Event-ID` 头或 `after_seq` 参数断点续传，`run_id` 过滤，15s 心跳；服务端自动续写超时）。
+  - 内部回调：插件通过 `/internal/platform/events`（Bearer `harness_token`）回传 `message.delta` / `tool.called` / `run.completed` / `run.failed`；控制面通过 `harness.plugin_url` 的 `/platform/inbound`、`/platform/cancel` 投递/取消平台 Run。
+  - 本地模式说明：Session 使用 `LocalProcessProvider` 分配工作目录（`<harness.workspace_root>/platform/` 下），计算面复用现有单 DSH 进程；单会话多个 Run 串行队列投递，控制面重启遗留的非终态 Run 启动时标记为 `failed`。
 - 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
 - 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
 
