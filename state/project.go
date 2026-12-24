@@ -54,6 +54,8 @@ type ProjectKnowledgeConfig struct {
 	RepoRef        string                 `json:"repo_ref,omitempty"`
 	RepoPath       string                 `json:"repo_path,omitempty"`
 	RepoCredential *ProjectRepoCredential `json:"repo_credential,omitempty"`
+	// RepoProtectedBranches 代理推送时禁止直接更新的分支（如 main/master）；空 = 仅禁删除与非分支 ref。
+	RepoProtectedBranches []string `json:"repo_protected_branches,omitempty"`
 }
 
 // ProjectRepoCredential 是单个项目自己的代码仓库鉴权凭据，随 projects.knowledge 一起保存。

@@ -426,6 +426,15 @@ func (s *Server) normalizeKnowledge(raw string, prev state.ProjectKnowledgeConfi
 	if err := state.ValidateRepoPath(cfg.RepoPath); err != nil {
 		return "", err
 	}
+	if cfg.RepoProtectedBranches == nil {
+		// 前端暂未暴露该字段：未传时沿用旧配置，显式传 [] 才清空。
+		cfg.RepoProtectedBranches = prev.RepoProtectedBranches
+	}
+	protected, err := state.ValidateRepoProtectedBranches(cfg.RepoProtectedBranches)
+	if err != nil {
+		return "", err
+	}
+	cfg.RepoProtectedBranches = protected
 	cfg.RepoCredential = normalizeRepoCredential(cfg.RepoCredential, prev.RepoCredential)
 	if cfg.RepoURL == "" {
 		cfg.RepoRef = ""

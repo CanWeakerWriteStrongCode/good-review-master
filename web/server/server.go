@@ -91,6 +91,8 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 
 	// harness 插件回调的内部接口（/internal/*，Bearer harness_token，仅回环使用）
 	s.registerHarnessInternalRoutes(engine)
+	// git smart HTTP 凭证代理（/gitproxy/*）：沙箱内原生 git 通过短期代理令牌访问项目代码仓库
+	s.registerGitProxyRoute(engine)
 
 	// API 路由
 	apiGroup := engine.Group("/api")

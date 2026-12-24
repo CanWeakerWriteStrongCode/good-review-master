@@ -35,6 +35,9 @@ type Service struct {
 	docCacheMu   sync.Mutex
 	docListCache map[string]docListCacheItem
 	docObjCache  map[string]docObjCacheItem
+
+	branchCacheMu sync.Mutex
+	branchCache   map[string]branchCacheEntry
 }
 
 // New 创建项目知识服务。

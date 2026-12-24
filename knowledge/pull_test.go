@@ -91,34 +91,9 @@ func Test按需拉取云文档与仓库凭据下发(t *testing.T) {
 		t.Fatal("未配置对象存储的项目 scope 不应拉到文档")
 	}
 
-	// 代码仓库凭据解密下发（含子代理任务 scope）。
-	if _, err := svc.RepoGitSourceForScope(mcpserver.KnowledgeScope{Scope: fx.task1Scope}); err == nil {
-		t.Fatal("未配置 repo_url 时仓库源应报错")
-	}
-	repoEnc, err := state.EncryptProjectKnowledgeSecrets(state.ProjectKnowledgeConfig{
-		RepoURL: "https://git.example.com/org/repo.git", RepoRef: "main", RepoPath: "src",
-		RepoCredential: &state.ProjectRepoCredential{Type: "token", Username: "bot", Token: "ghp-secret"},
-	}, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repoRaw, _ := json.Marshal(repoEnc)
-	p1.Knowledge = string(repoRaw)
-	if _, err := st.SaveProject(p1); err != nil {
-		t.Fatal(err)
-	}
-	src, err := svc.RepoGitSourceForScope(mcpserver.KnowledgeScope{Scope: fx.task1Scope})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if src.RepoURL != "https://git.example.com/org/repo.git" || src.RepoRef != "main" || src.RepoPath != "src" ||
-		src.CredType != "token" || src.Username != "bot" || src.Token != "ghp-secret" {
-		t.Fatalf("RepoGitSource 解密下发不符：%+v", src)
-	}
 }
 
 func hexValid(s string) bool {
 	_, err := hex.DecodeString(s)
 	return err == nil
 }
-

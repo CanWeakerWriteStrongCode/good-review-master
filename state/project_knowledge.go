@@ -139,6 +139,31 @@ func ValidateRepoRef(raw string) error {
 	return nil
 }
 
+// ValidateRepoProtectedBranches 校验代理推送保护分支名列表（允许带或不带 refs/heads/ 前缀）。
+func ValidateRepoProtectedBranches(list []string) ([]string, error) {
+	if len(list) > 50 {
+		return nil, errors.New("repo_protected_branches 最多配置 50 个分支")
+	}
+	out := make([]string, 0, len(list))
+	seen := map[string]bool{}
+	for _, raw := range list {
+		name := strings.TrimSpace(raw)
+		name = strings.TrimPrefix(name, "refs/heads/")
+		if name == "" {
+			continue
+		}
+		if err := ValidateRepoRef(name); err != nil {
+			return nil, fmt.Errorf("repo_protected_branches 包含非法分支名 %q：%v", raw, err)
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out, nil
+}
+
 // ValidateRepoPath 校验可选的仓库内子目录路径（相对路径）；空 = 整个仓库。
 func ValidateRepoPath(raw string) error {
 	raw = strings.TrimSpace(raw)

@@ -24,7 +24,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import http from 'node:http'
 import path from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -44,7 +43,7 @@ const ROOT_RULES = [
   '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
   '5) #修改任务：在每轮用户消息的【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
   '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
-  '7) 需要核对项目资料时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件和图片，只读不要改）里的相对 path 本地文件；项目云文档（OSS/MinIO）先用 mcp__good-review__list_project_docs / search_project_docs 查清单，要看具体文件用本地工具 download_project_doc（传清单里的 path）按需下载到本地 knowledge/docs/，拿到返回的本地 path 后用本地文件工具读取；代码仓库用本地工具 pull_project_code 拉到本地 code/（已克隆默认不覆盖本地修改，需要最新传 refresh=true）后用本地文件或 git 命令查看修改；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用云文档 MCP 时只传 scope（取【会话身份】里的 scope 值）；本地工具 download_project_doc / pull_project_code 不用传 scope（自动识别当前会话身份）；资料里没有的内容就如实说没有，禁止编造。',
+  '7) 需要核对项目资料或代码时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件和图片，只读不要改）里的相对 path 本地文件；项目云文档（OSS/MinIO）先用 mcp__good-review__list_project_docs / search_project_docs 查清单，要看具体文件用本地工具 download_project_doc（传 path）按需下载到本地 knowledge/docs/，拿到返回的本地 path 后用本地文件工具读取；代码仓库用本地工具 pull_project_code 首次克隆到本地 code/（会自动配置 git 代理 remote，真实凭据由服务端注入，不要试图读取或索取凭据）；之后可直接在 code/ 里用原生 git 命令（git fetch/pull/checkout/merge/add/commit/push 等，远端地址就是代理）；远端分支用 list_project_branches 或 git ls-remote origin；push 也可用原生 git push 或 push_project_code(branch=分支名)，代理只允许推送分支、禁止删除分支、受保护分支会被拒绝，非快进会被远端拒绝；若 git 报认证失败/401 说明代理令牌过期，重新调用 pull_project_code 刷新 remote 令牌；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用云文档 MCP 时只传 scope（取【会话身份】里的 scope 值）；本地工具（download_project_doc / pull_project_code / push_project_code / list_project_branches）都不用传 scope（自动识别当前会话身份）；资料里没有的内容就如实说没有，禁止编造。',
   '8) 每轮用户消息里 dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
   '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
   '10) 每轮用户消息里【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），只是背景语境，不是要执行的任务；【本次群任务指令】里才是本次 @机器人 下达、要你处理的那一条。需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
@@ -540,7 +539,7 @@ export function apply(ctx) {
     // 每次续聊都带上任务身份（短号即 MCP scope），冷恢复/旧任务也能通过 MCP 校验。
     const identity = [
       `任务身份：task_id=${ref}; scope=${ref}`,
-      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 good-review MCP 的 list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取正文；代码仓库用本地工具 pull_project_code 拉到本地 code/（默认保留本地已有副本不覆盖，需更新传 refresh=true）后查看；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），本地工具 download_project_doc / pull_project_code 不传 scope；不要修改 knowledge/ 里的群文件与图片，不要编造资料里没有的内容。',
+      '查项目聊天记录用 good-review MCP 的 search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 good-review MCP 的 list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取正文；代码仓库用本地工具 pull_project_code 首次克隆到本地 code/（自动配置 git 代理 remote，凭据由服务端注入），之后可直接在 code/ 里用原生 git 命令 fetch/pull/checkout/merge/commit/push（代理仅允许推分支、禁删分支、受保护分支会被拒；令牌过期重新调 pull_project_code 刷新）；远端分支用 list_project_branches 或 git ls-remote origin；push 也可用 push_project_code(branch=分支名)；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），本地工具不传 scope；不要修改 knowledge/ 里的群文件与图片，不要编造资料里没有的内容。',
     ].join('\n')
     await subagents.sendMessage(execAgent(mapping), childId, [{ type: 'text', text: `${text}\n${identity}` }], { signal })
   }
@@ -993,7 +992,7 @@ export function apply(ctx) {
         `任务身份：task_id=${ref}; scope=${ref}`,
         `任务标题：${args.title}`,
         `任务说明：${args.brief}`,
-        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context；群文件、图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 good-review MCP 的 list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取；代码仓库用本地工具 pull_project_code 拉到本地 code/（默认不覆盖本地副本，需最新传 refresh=true）后查看；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），本地工具 download_project_doc / pull_project_code 不传 scope，MCP 会按 scope 校验子代理身份；不要修改 knowledge/ 里的群文件与图片，禁止编造。',
+        '查项目聊天记录用 good-review MCP 的 search_project_messages（可按关键词/群/时间检索并分页）/ get_message_context；群文件、图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 good-review MCP 的 list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取；代码仓库用本地工具 pull_project_code 首次克隆到本地 code/（自动配置 git 代理 remote，凭据由服务端注入），之后可直接在 code/ 里用原生 git 命令 fetch/pull/checkout/merge/commit/push（代理仅允许推分支、禁删分支、受保护分支会被拒；令牌过期重新调 pull_project_code 刷新）；远端分支用 list_project_branches 或 git ls-remote origin；push 也可用 push_project_code(branch=分支名)；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（即任务号 t<id>），本地工具不传 scope；不要修改 knowledge/ 里的群文件与图片，禁止编造。',
         '最后只输出计划文本，计划里必须写明唯一的产物文档名 doc_name（如 文档a.md）。',
       ].join('\n')
       let activation
@@ -1089,7 +1088,7 @@ export function apply(ctx) {
         '你是本群的只读项目查询子代理，只回答这一次查询，不进入计划/评审流程，不写产物、不修改任何任务或配置。',
         `任务身份：task_id=${ref}; scope=${ref}`,
         `群成员的问题：${question}`,
-        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 mcp__good-review__list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取；代码仓库用本地工具 pull_project_code 拉到本地 code/（只读参考用）后查看；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（任务号 t<id>），本地工具 download_project_doc / pull_project_code 不传 scope，不要修改 knowledge/ 目录，禁止编造。',
+        '查项目资料时：本项目群聊历史用 good-review MCP 只读工具 mcp__good-review__search_project_messages / get_message_context（可用关键词/群/时间筛选与分页）；群文件、图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件与图片，只读）里的 path 本地读取；项目云文档先用 mcp__good-review__list_project_docs / search_project_docs（传 scope）查清单，再用本地工具 download_project_doc（传 path）下载到本地 knowledge/docs/ 后按返回路径读取；代码仓库用本地工具 pull_project_code 克隆到本地 code/ 后只读查看（本查询子代理只读，禁止修改代码、commit 或 push；远端分支可只读查 list_project_branches 或 git ls-remote origin）；图片在 manifest.images，若不能直接读本地图片则用 mcp__good-review__view_image（传 scope + image_id）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用 MCP 时只原样传 scope（任务号 t<id>），本地工具不传 scope，不要修改 knowledge/ 目录，禁止编造。',
         '不要写文件、不要改任务、不要发送群消息。若问题需要查看本机实时状态（如正在运行的程序/进程数）：直接用 pwsh 工具执行只读命令，例如 `Get-Process | Select-Object -ExpandProperty Name | Sort-Object -Unique` 或 `(Get-Process).Count`。不要用 cua_run_code 里的 child_process/exec 调用系统命令——PTC 环境禁止创建子进程，会全部失败、白费轮次。禁止任何修改操作。',
         '最后只输出一份可直接发到群里的中文最终回答：先给结论，再列依据/来源；不要把思考过程、英文草稿或工具排查过程写进正文；查不到就如实说明查不到，禁止编造。',
       ].join('\n')
@@ -1396,10 +1395,12 @@ export function apply(ctx) {
   function withPullLock(key, fn) {
     const prev = pullLocks.get(key) || Promise.resolve()
     const next = prev.catch(() => undefined).then(fn)
-    const done = next.finally(() => {
-      if (pullLocks.get(key) === done) pullLocks.delete(key)
+    // 队列尾部吞掉 rejection（仅用于串行排队），错误只通过 next 返回给本次调用方，避免 unhandledRejection。
+    const tail = next.catch(() => undefined)
+    pullLocks.set(key, tail)
+    tail.then(() => {
+      if (pullLocks.get(key) === tail) pullLocks.delete(key)
     })
-    pullLocks.set(key, done)
     return next
   }
 
@@ -1525,70 +1526,6 @@ export function apply(ctx) {
     return { scope, windowDir: dir }
   }
 
-  function runGitCommand(args, { cwd, envExtra, timeoutMs = 120000, signal, secrets = [] }) {
-    return new Promise((resolve, reject) => {
-      const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...envExtra }
-      execFile('git', args, {
-        cwd, env, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024,
-        ...(signal ? { signal } : {}),
-      }, (error, stdout, stderr) => {
-        const redact = (text) => {
-          let out = String(text ?? '')
-          for (const sec of secrets) {
-            if (sec && String(sec).length >= 4) out = out.split(String(sec)).join('***')
-          }
-          return out.trim().slice(-800)
-        }
-        if (error) {
-          const detail = redact(stderr || error.message || 'git 执行失败')
-          const err = new Error(`git ${args[0] || ''} 失败：${detail || '无详细输出'}`)
-          reject(err)
-          return
-        }
-        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') })
-      })
-    })
-  }
-
-  // prepareLocalGitAuth 构造不写入 remote URL 的临时 git 鉴权环境；返回清理函数。
-  function prepareLocalGitAuth(src) {
-    const credType = String(src.cred_type || '').trim()
-    const envExtra = { GIT_TERMINAL_PROMPT: '0' }
-    const secrets = [src.token, src.private_key].filter(Boolean)
-    let keyFile = ''
-    if (credType === 'token') {
-      const token = String(src.token || '')
-      if (token === '') throw new Error('项目配置了 HTTPS Token 凭据，但服务端下发为空')
-      const user = String(src.username || 'oauth2')
-      const basic = Buffer.from(`${user}:${token}`, 'utf8').toString('base64')
-      secrets.push(basic)
-      // 通过 GIT_CONFIG_* 环境变量注入 header（不出现在进程命令行参数里），并绑定到本仓库 URL 前缀防跳转泄露。
-      const base = Number.parseInt(envExtra.GIT_CONFIG_COUNT || process.env.GIT_CONFIG_COUNT || '0', 10) || 0
-      envExtra.GIT_CONFIG_COUNT = String(base + 2)
-      envExtra[`GIT_CONFIG_KEY_${base}`] = 'credential.helper'
-      envExtra[`GIT_CONFIG_VALUE_${base}`] = ''
-      envExtra[`GIT_CONFIG_KEY_${base + 1}`] = `http.${src.repo_url}.extraHeader`
-      envExtra[`GIT_CONFIG_VALUE_${base + 1}`] = `Authorization: Basic ${basic}`
-    } else if (credType === 'ssh_key') {
-      const pk = String(src.private_key || '')
-      if (pk === '') throw new Error('项目配置了 SSH 私钥凭据，但服务端下发为空')
-      keyFile = path.join(os.tmpdir(), `gr-repo-key-${randomUUID()}`)
-      fs.writeFileSync(keyFile, pk.endsWith('\n') ? pk : pk + '\n', { mode: 0o600 })
-      try { fs.chmodSync(keyFile, 0o600) } catch { /* Windows 权限模型不同，尽力而为 */ }
-      const quotedKey = `"${keyFile.replace(/"/gu, '')}"`
-      envExtra.GIT_SSH_COMMAND = `ssh -i ${quotedKey} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`
-    }
-    return {
-      envExtra,
-      secrets,
-      cleanup() {
-        if (keyFile) {
-          try { fs.rmSync(keyFile, { force: true }) } catch { /* ignore */ }
-        }
-      },
-    }
-  }
-
   ctx.tools.register(defineTool({
     name: 'download_project_doc',
     description: '把项目云对象存储文档（OSS/MinIO）按相对路径下载到当前工作目录 knowledge/docs/ 下。先调 MCP list_project_docs / search_project_docs 查清单，把返回的 path 传给本工具；下载完成后按返回的本地 path 用本地文件工具读取。身份由系统自动校验，不需要也不接受 scope。',
@@ -1651,95 +1588,301 @@ export function apply(ctx) {
     },
   }), {})
 
+  function runLocalToolCommand(cmd, args, { cwd, timeoutMs = 30000, signal, allowExitCodes = null }) {
+    return new Promise((resolve, reject) => {
+      execFile(cmd, args, { cwd, windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, ...(signal ? { signal } : {}) }, (error, stdout, stderr) => {
+        if (error) {
+          const code = typeof error.code === 'number' ? error.code : null
+          if (allowExitCodes !== null && code !== null && allowExitCodes.includes(code)) {
+            resolve({ code, stdout: String(stdout || ''), stderr: String(stderr || '') })
+            return
+          }
+          reject(new Error(`${cmd} ${args[0] || ''} 失败：${String(stderr || error.message || '').trim().slice(-600)}`))
+          return
+        }
+        resolve({ code: 0, stdout: String(stdout || ''), stderr: String(stderr || '') })
+      })
+    })
+  }
+
+  function localGitOk(codeDir, args, exec) {
+    return new Promise(resolve => {
+      execFile('git', args, { cwd: codeDir, windowsHide: true, timeout: 60000, ...(exec?.signal ? { signal: exec.signal } : {}) }, (err) => resolve(!err))
+    })
+  }
+
+  async function localGit(codeDir, args, exec, allowExitCodes = null, timeoutMs = 60000) {
+    const r = await runLocalToolCommand('git', args, { cwd: codeDir, timeoutMs, signal: exec?.signal, allowExitCodes })
+    return r.stdout.trim()
+  }
+
+  function rmDirQuiet(p) {
+    try { fs.rmSync(p, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+
+  function redactGitSecrets(text, secrets) {
+    let out = String(text ?? '')
+    for (const sec of secrets) {
+      if (sec && String(sec).length >= 4) out = out.split(String(sec)).join('***')
+    }
+    return out.trim().slice(-800)
+  }
+
+  function parseProxyURLSecrets(rawUrl) {
+    const secrets = []
+    try {
+      const u = new URL(rawUrl)
+      secrets.push(rawUrl, u.password)
+      if (u.username && u.password) secrets.push(`${u.username}:${u.password}`)
+    } catch { /* ignore */ }
+    return secrets.filter(Boolean)
+  }
+
+  // getProxyRepoURL 向 Go 取带短期令牌的 git 代理 remote 地址（令牌绑定 scope+项目+过期时间，不是真实仓库凭据）。
+  async function getProxyRepoURL(info, exec) {
+    const data = await goRequest('/internal/knowledge/repo/proxy-url', {
+      method: 'POST',
+      body: { scope: info.scope },
+      signal: exec?.signal,
+    })
+    const url = String(data?.url || '').trim()
+    if (url === '') throw new Error('服务端未返回 git 代理地址（请确认项目已配置代码仓库）')
+    return { url, branch: String(data?.branch || '').trim(), expiresAt: Number(data?.expires_at || 0) }
+  }
+
+  async function ensureProxyRemote(codeDir, proxyUrl, exec) {
+    const secrets = parseProxyURLSecrets(proxyUrl)
+    const hasOrigin = await localGitOk(codeDir, ['remote', 'get-url', 'origin'], exec)
+    try {
+      if (hasOrigin) await localGit(codeDir, ['remote', 'set-url', 'origin', proxyUrl], exec)
+      else await localGit(codeDir, ['remote', 'add', 'origin', proxyUrl], exec)
+    } catch (err) {
+      throw new Error(`配置 git 代理 remote 失败：${redactGitSecrets(err.message, secrets)}`)
+    }
+    // 机器未配置全局 git 身份时兜底 bot 身份，保证 AI 可直接 git commit。
+    const email = await localGit(codeDir, ['config', '--get', 'user.email'], exec, [1]).catch(() => '')
+    if (email === '') await localGit(codeDir, ['config', 'user.email', 'good-review-bot@localhost'], exec)
+    const name = await localGit(codeDir, ['config', '--get', 'user.name'], exec, [1]).catch(() => '')
+    if (name === '') await localGit(codeDir, ['config', 'user.name', 'good-review-bot'], exec)
+    return secrets
+  }
+
+  async function cloneViaProxy(proxyUrl, codeDir, branch, exec) {
+    const secrets = parseProxyURLSecrets(proxyUrl)
+    const parent = path.dirname(codeDir)
+    fs.mkdirSync(parent, { recursive: true })
+    const staging = path.join(parent, `.code-clone-${randomUUID()}`)
+    const oldDir = path.join(parent, `.code-old-${randomUUID()}`)
+    const args = ['clone']
+    if (branch) args.push('--branch', branch)
+    args.push('--', proxyUrl, staging)
+    try {
+      try {
+        await localGit(parent, args, exec, null, 300000)
+      } catch (err) {
+        throw new Error(`克隆代码仓库失败：${redactGitSecrets(err.message, secrets)}`)
+      }
+      await ensureProxyRemote(staging, proxyUrl, exec)
+      let swappedOld = false
+      if (fs.existsSync(codeDir)) {
+        fs.renameSync(codeDir, oldDir)
+        swappedOld = true
+      }
+      try {
+        fs.renameSync(staging, codeDir)
+      } catch (err) {
+        if (swappedOld && !fs.existsSync(codeDir)) fs.renameSync(oldDir, codeDir)
+        throw err
+      }
+      rmDirQuiet(oldDir)
+    } finally {
+      rmDirQuiet(staging)
+    }
+  }
+
+  async function branchSummary(codeDir, exec) {
+    const branch = await localGit(codeDir, ['rev-parse', '--abbrev-ref', 'HEAD'], exec)
+    const commit = await localGit(codeDir, ['rev-parse', 'HEAD'], exec)
+    const out = await localGit(codeDir, ['branch', '--format=%(refname:short)'], exec)
+    const localBranches = out ? out.split('\n').map(s => s.trim()).filter(Boolean) : []
+    return { branch, commit, local_branches: localBranches }
+  }
+
   ctx.tools.register(defineTool({
-    name: 'pull_project_code',
-    description: '把当前项目配置的代码仓库（知识来源里的代码仓库配置）克隆/拉取到当前工作目录的 code/ 目录，返回本地路径、分支与 commit。首次拉取后本地保留；已克隆时默认不覆盖本地修改（返回现有副本），传 refresh=true 才 fetch 远端最新并更新。可用本地文件工具或 git 命令查看 code/。',
-    parameters: {
-      ref: { type: 'string', description: '可选：指定分支、标签或提交（默认使用项目配置的 repo_ref，未配置则用远端默认分支）' },
-      refresh: { type: 'boolean', description: '可选：true 时拉取远端最新并强制更新本地 code/（会丢弃本地未提交修改）；默认 false' },
-    },
+    name: 'list_project_branches',
+    description: '查询当前项目代码仓库在远端有哪些分支及默认分支（由服务端持项目凭据 ls-remote 查询，模型拿不到凭据）。code/ 已克隆后也可直接在本地运行 git ls-remote origin / git branch -r 查看。切换/拉取分支用 pull_project_code(branch=分支名) 或本地 git checkout。',
+    parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     async execute(args, exec) {
       const info = await resolveCallerPullContext(exec)
-      const src = await goRequest('/internal/knowledge/repo/git-source', {
+      const data = await goRequest('/internal/knowledge/repo/branches', {
         method: 'POST',
         body: { scope: info.scope },
         signal: exec?.signal,
       })
-      if (!src || !src.repo_url) throw new Error('服务端未返回代码仓库地址')
+      return JSON.stringify(data)
+    },
+  }), {})
 
+  ctx.tools.register(defineTool({
+    name: 'pull_project_code',
+    description: '首次把项目代码仓库通过 git 代理克隆到当前工作目录 code/，或刷新 code/ 的代理 remote 令牌并按需 fetch/切分支。代理 remote 配好后，沙箱内可直接用原生 git 命令（git fetch / git pull / git checkout / git merge / git push 等），真实凭据由服务端代理注入、不经过模型。本地已有目标分支时本工具只做本地 checkout 不联网；未提交改动默认受保护（需先 commit 或传 force=true）。',
+    parameters: {
+      branch: { type: 'string', description: '可选：要拉取并切换到的目标分支名（默认用项目配置的 repo_ref 或远端默认分支）' },
+      extra_branches: { type: 'array', items: { type: 'string' }, description: '可选：额外一起 fetch 到本地仓库的分支名列表（不切过去），方便本地 merge 或后续 git checkout' },
+      refresh: { type: 'boolean', description: '可选：true 强制经代理 fetch 远端最新并更新当前分支；默认 false（本地已有仓库时只刷新代理 remote 令牌、不联网，除非指定了尚未拉取的分支）' },
+      force: { type: 'boolean', description: '可选：true 允许覆盖未提交的本地修改；默认 false（有未提交改动需要远端拉取覆盖时会拒绝并提示先 commit）' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const info = await resolveCallerPullContext(exec)
       const codeDir = assertInsideDir(info.windowDir, path.join(info.windowDir, 'code'))
       return await withPullLock(`code:${codeDir}`, async () => {
-        const auth = prepareLocalGitAuth(src)
-        try {
-          const opt = { cwd: codeDir, envExtra: auth.envExtra, secrets: auth.secrets, signal: exec?.signal }
-          let isGit = fs.existsSync(path.join(codeDir, '.git'))
-          if (isGit) {
-            let existingHead = ''
-            try {
-              const head = await runGitCommand(['rev-parse', '--verify', 'HEAD'], { ...opt, timeoutMs: 15000 })
-              existingHead = head.stdout.trim()
-            } catch { existingHead = '' }
-            if (existingHead === '') {
-              // 上次 init 后 fetch 失败的半成品仓库：重新走完整拉取流程
-              isGit = false
-            } else if (args.refresh !== true) {
-              const head = { stdout: existingHead }
-              return JSON.stringify({
-                ok: true,
-                path: 'code',
-                abs_path: codeDir,
-                commit: head.stdout.trim(),
-                repo_subdir: src.repo_path || '',
-                updated: false,
-                message: 'code/ 已有本地仓库副本，未覆盖本地修改；如需同步远端最新请传 refresh=true',
-              })
-            }
-            const wantRef = String(args.ref || src.repo_ref || 'HEAD').trim() || 'HEAD'
-            await runGitCommand(['fetch', '--depth', '1', 'origin', wantRef], { ...opt, timeoutMs: 180000 })
-            await runGitCommand(['reset', '--hard', 'FETCH_HEAD'], { ...opt, timeoutMs: 30000 })
-            const head = await runGitCommand(['rev-parse', 'HEAD'], { ...opt, timeoutMs: 15000 })
-            return JSON.stringify({
-              ok: true,
-              path: 'code',
-              abs_path: codeDir,
-              commit: head.stdout.trim(),
-              ref: wantRef,
-              repo_subdir: src.repo_path || '',
-              updated: true,
-              message: '已从远端拉取并更新 code/ 到指定引用（保留未跟踪文件）',
-            })
-          }
+        const proxy = await getProxyRepoURL(info, exec)
+        const secrets = parseProxyURLSecrets(proxy.url)
+        const isGit = fs.existsSync(path.join(codeDir, '.git'))
+        const reqBranch = String(args.branch || '').trim()
+        const extraBranches = Array.isArray(args.extra_branches) ? args.extra_branches.map(v => String(v || '').trim()).filter(Boolean) : []
+        const wantBranch = reqBranch || proxy.branch || ''
 
-          // 首次拉取：在 code/ 内 init + shallow fetch + checkout（兼容 code/ 已存在但为空的目录）
-          fs.mkdirSync(codeDir, { recursive: true })
-          const wantRef = String(args.ref || src.repo_ref || 'HEAD').trim() || 'HEAD'
-          await runGitCommand(['init'], { ...opt, timeoutMs: 30000 })
-          try {
-            await runGitCommand(['remote', 'add', 'origin', src.repo_url], { ...opt, timeoutMs: 15000 })
-          } catch {
-            await runGitCommand(['remote', 'set-url', 'origin', src.repo_url], { ...opt, timeoutMs: 15000 })
+        if (!isGit) {
+          if (fs.existsSync(codeDir)) {
+            let entries = []
+            try { entries = fs.readdirSync(codeDir) } catch { entries = [] }
+            if (entries.length > 0 && args.force !== true) {
+              throw new Error('code/ 目录已存在非 git 文件；如确认覆盖请传 force=true')
+            }
           }
-          try {
-            await runGitCommand(['fetch', '--depth', '1', 'origin', wantRef], { ...opt, timeoutMs: 240000 })
-          } catch (err) {
-            throw new Error(`${err.message}（若远端地址在云 harness 网络不可达，请确认仓库地址对 harness 所在网络可访问）`)
+          await cloneViaProxy(proxy.url, codeDir, wantBranch, exec)
+          if (extraBranches.length > 0) {
+            try {
+              await localGit(codeDir, ['fetch', 'origin', ...extraBranches], exec, null, 300000)
+            } catch (err) {
+              throw new Error(`拉取附加分支失败：${redactGitSecrets(err.message, secrets)}`)
+            }
           }
-          await runGitCommand(['checkout', '--force', 'FETCH_HEAD'], { ...opt, timeoutMs: 60000 })
-          const head = await runGitCommand(['rev-parse', 'HEAD'], { ...opt, timeoutMs: 15000 })
+          const summary = await branchSummary(codeDir, exec)
           return JSON.stringify({
-            ok: true,
-            path: 'code',
-            abs_path: codeDir,
-            commit: head.stdout.trim(),
-            ref: wantRef,
-            repo_subdir: src.repo_path || '',
-            updated: true,
-            message: '代码仓库已克隆到当前工作目录 code/（浅克隆，后续本地查看不会自动联网更新）',
+            ok: true, path: 'code', abs_path: codeDir, ...summary, updated: true, from_cache: false, proxy_remote: true,
+            message: `已通过 git 代理克隆到本地 code/（当前分支 ${summary.branch}）。后续可直接在 code/ 里用原生 git 命令 fetch/pull/checkout/merge/push；推送受代理策略约束（仅分支、禁删分支、受保护分支可能拒绝）`,
           })
-        } finally {
-          auth.cleanup()
         }
+
+        // 已有仓库：先刷新代理 remote（代理令牌会过期，重新生成并写回 origin）
+        await ensureProxyRemote(codeDir, proxy.url, exec)
+        const summary0 = await branchSummary(codeDir, exec)
+
+        if (args.refresh !== true && reqBranch === '' && extraBranches.length === 0) {
+          return JSON.stringify({
+            ok: true, path: 'code', abs_path: codeDir, ...summary0, updated: false, from_cache: true, proxy_remote: true,
+            message: 'code/ 已有本地仓库，git 代理 remote 已刷新令牌，未改动本地文件；可直接用原生 git 命令 fetch/pull/push；需要立即同步远端可传 refresh=true 或直接 git pull',
+          })
+        }
+
+        // 仅本地切分支（不联网）：目标分支已在本地
+        if (reqBranch !== '' && !reqBranch.startsWith('-') && args.refresh !== true && extraBranches.length === 0) {
+          const localExists = await localGitOk(codeDir, ['show-ref', '--verify', '--quiet', `refs/heads/${reqBranch}`], exec)
+          if (localExists) {
+            try {
+              await localGit(codeDir, ['checkout', reqBranch], exec)
+              const s2 = await branchSummary(codeDir, exec)
+              return JSON.stringify({
+                ok: true, path: 'code', abs_path: codeDir, ...s2, updated: false, from_cache: true, proxy_remote: true,
+                message: `目标分支 ${reqBranch} 已在本地，已直接切换（未联网拉取）`,
+              })
+            } catch (err) {
+              throw new Error(`本地切换分支 ${reqBranch} 失败（可能有未提交冲突）：${redactGitSecrets(err.message, secrets)}`)
+            }
+          }
+        }
+
+        const dirty = await localGit(codeDir, ['status', '--porcelain', '--untracked-files=no'], exec)
+        if (dirty !== '' && args.force !== true) {
+          throw new Error('code/ 存在未提交的本地修改，拒绝直接覆盖；请先 git commit（或 git stash）保留修改，或确认放弃修改后传 force=true')
+        }
+        if (dirty !== '' && args.force === true) {
+          await localGit(codeDir, ['reset', '--hard', 'HEAD'], exec)
+        }
+
+        try {
+          if (extraBranches.length > 0) {
+            await localGit(codeDir, ['fetch', 'origin', '--prune', ...extraBranches], exec, null, 300000)
+          } else {
+            await localGit(codeDir, ['fetch', 'origin', '--prune'], exec, null, 300000)
+          }
+        } catch (err) {
+          throw new Error(`git fetch 经代理失败：${redactGitSecrets(err.message, secrets)}`)
+        }
+
+        const target = reqBranch || summary0.branch
+        if (target && target !== 'HEAD' && !target.startsWith('-')) {
+          const localExists = await localGitOk(codeDir, ['show-ref', '--verify', '--quiet', `refs/heads/${target}`], exec)
+          const remoteExists = await localGitOk(codeDir, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${target}`], exec)
+          if (remoteExists) {
+            if (localExists) {
+              await localGit(codeDir, ['checkout', target], exec)
+              try {
+                await localGit(codeDir, ['merge', '--ff-only', `origin/${target}`], exec)
+              } catch {
+                if (args.force === true) await localGit(codeDir, ['reset', '--hard', `origin/${target}`], exec)
+                else throw new Error(`本地分支 ${target} 与远端已分叉，无法快进；请手动合并，或传 force=true 强制重置到远端`)
+              }
+            } else {
+              await localGit(codeDir, ['checkout', '-b', target, '--track', `origin/${target}`], exec)
+            }
+          } else if (localExists) {
+            await localGit(codeDir, ['checkout', target], exec)
+          } else if (reqBranch !== '') {
+            throw new Error(`远端不存在分支 ${reqBranch}；可用 list_project_branches 查看远端分支`)
+          }
+        }
+        const summary = await branchSummary(codeDir, exec)
+        return JSON.stringify({
+          ok: true, path: 'code', abs_path: codeDir, ...summary, updated: true, from_cache: false, proxy_remote: true,
+          message: `已通过 git 代理同步远端并切到分支 ${summary.branch}；可直接用原生 git 命令继续操作`,
+        })
+      })
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'push_project_code',
+    description: '把本地 code/ 中指定分支的新提交经 git 代理推送到远端（凭据由服务端注入，模型拿不到真实凭据；非强推）。等价于在 code/ 里直接执行 git push origin <branch>（代理已配置为 origin，也可直接原生 git push）。若远端有新提交导致非快进被拒绝或分支受保护，先 git pull/合并或换分支再推。',
+    parameters: {
+      branch: { type: 'string', required: true, description: '要推送到远端的分支名，如 feat/login；该分支必须已在本地 code/ 中并包含要推送的新提交' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const info = await resolveCallerPullContext(exec)
+      const branch = String(args.branch || '').trim()
+      if (branch === '' || branch.startsWith('-')) throw new Error('branch 必填且须为合法分支名')
+      const codeDir = assertInsideDir(info.windowDir, path.join(info.windowDir, 'code'))
+      if (!fs.existsSync(path.join(codeDir, '.git'))) {
+        throw new Error('本地 code/ 还没有代码仓库，请先调用 pull_project_code 拉取代码')
+      }
+      return await withPullLock(`code-push:${codeDir}`, async () => {
+        const proxy = await getProxyRepoURL(info, exec)
+        const secrets = parseProxyURLSecrets(proxy.url)
+        await ensureProxyRemote(codeDir, proxy.url, exec)
+        const hasBranch = await localGitOk(codeDir, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], exec)
+        if (!hasBranch) throw new Error(`本地 code/ 中不存在分支 ${branch}，请先用 git branch/checkout 建好并提交后再推送`)
+        try {
+          await localGit(codeDir, ['push', 'origin', branch], exec, null, 300000)
+        } catch (err) {
+          const msg = redactGitSecrets(err.message, secrets)
+          if (/rejected|non-fast-forward|fetch first/i.test(msg)) {
+            throw new Error(`推送分支 ${branch} 被远端拒绝（可能非快进或分支受保护）：${msg}；请先 git pull/合并后再推`)
+          }
+          throw new Error(`推送分支 ${branch} 失败：${msg}`)
+        }
+        const commit = await localGit(codeDir, ['rev-parse', `refs/heads/${branch}`], exec)
+        return JSON.stringify({
+          ok: true,
+          branch,
+          commit,
+          pushed: true,
+          message: `分支 ${branch} 已通过 git 代理推送到远端（非强推）`,
+        })
       })
     },
   }), {})

@@ -116,21 +116,33 @@ func Close() {
 
 // Info 输出 Info 级别日志
 func Info(msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Infow(msg, keysAndValues...)
 }
 
 // Error 输出 Error 级别日志
 func Error(msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Errorw(msg, keysAndValues...)
 }
 
 // Warn 输出 Warn 级别日志
 func Warn(msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Warnw(msg, keysAndValues...)
 }
 
 // Debug 输出 Debug 级别日志
 func Debug(msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Debugw(msg, keysAndValues...)
 }
 
@@ -164,20 +176,32 @@ func withTrace(ctx context.Context, keysAndValues []interface{}) []interface{} {
 // 位置参数是 ctx 而不是可选的 kv：调用点写成 logutil.InfoCtx(ctx, "msg", "k", v)，
 // trace_id 一定在最后，日志里不会出现同一字段两处摆放的混乱。
 func InfoCtx(ctx context.Context, msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Infow(msg, withTrace(ctx, keysAndValues)...)
 }
 
 // ErrorCtx 同 Error，但会从 ctx 里带上 trace_id。
 func ErrorCtx(ctx context.Context, msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Errorw(msg, withTrace(ctx, keysAndValues)...)
 }
 
 // WarnCtx 同 Warn，但会从 ctx 里带上 trace_id。
 func WarnCtx(ctx context.Context, msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Warnw(msg, withTrace(ctx, keysAndValues)...)
 }
 
 // DebugCtx 同 Debug，但会从 ctx 里带上 trace_id。
 func DebugCtx(ctx context.Context, msg string, keysAndValues ...interface{}) {
+	if sugar == nil {
+		return
+	}
 	sugar.Debugw(msg, withTrace(ctx, keysAndValues)...)
 }
