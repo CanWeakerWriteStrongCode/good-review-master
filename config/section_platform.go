@@ -11,17 +11,24 @@ import (
 //
 // 默认 enabled=false：不挂载 /v1 路由，现有 good-review 行为完全不变。
 type platformSection struct {
-	Enabled       bool   `yaml:"enabled"`
-	BasePath      string `yaml:"base_path"`
-	DefaultTenant string `yaml:"default_tenant"`
-	DefaultApp    string `yaml:"default_app"`
-	PublicBaseURL string `yaml:"public_base_url"`
+	Enabled           bool   `yaml:"enabled"`
+	BasePath          string `yaml:"base_path"`
+	DefaultTenant     string `yaml:"default_tenant"`
+	DefaultApp        string `yaml:"default_app"`
+	PublicBaseURL     string `yaml:"public_base_url"`
+	Runtime           string `yaml:"runtime"` // local（默认）| opensandbox
+	OpenSandboxDomain string `yaml:"opensandbox_domain"`
+	OpenSandboxAPIKey string `yaml:"opensandbox_api_key"` // 可空，空则读环境变量 OPEN_SANDBOX_API_KEY
+	SandboxImage      string `yaml:"sandbox_image"`       // 未指定模板时的默认沙箱镜像
+	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
 }
 
 const (
-	defaultPlatformBasePath = "/v1"
-	defaultPlatformTenant   = "default"
-	defaultPlatformApp      = "good-review"
+	defaultPlatformBasePath     = "/v1"
+	defaultPlatformTenant       = "default"
+	defaultPlatformApp          = "good-review"
+	defaultPlatformSandboxImage = "alpine:latest"
+	defaultPlatformTTLSeconds   = 1800
 )
 
 // platformReservedPrefixes 平台 API base_path 不能占用的顶层前缀。
@@ -48,6 +55,22 @@ func (s *platformSection) SetDefaults() {
 		s.DefaultApp = defaultPlatformApp
 	}
 	s.PublicBaseURL = strings.TrimRight(strings.TrimSpace(s.PublicBaseURL), "/")
+	s.Runtime = strings.ToLower(strings.TrimSpace(s.Runtime))
+	if s.Runtime == "" {
+		s.Runtime = "local"
+	}
+	s.OpenSandboxDomain = strings.TrimSpace(s.OpenSandboxDomain)
+	if s.OpenSandboxDomain == "" {
+		s.OpenSandboxDomain = "localhost:8080"
+	}
+	s.OpenSandboxAPIKey = strings.TrimSpace(s.OpenSandboxAPIKey)
+	s.SandboxImage = strings.TrimSpace(s.SandboxImage)
+	if s.SandboxImage == "" {
+		s.SandboxImage = defaultPlatformSandboxImage
+	}
+	if s.SandboxTTLSeconds <= 0 {
+		s.SandboxTTLSeconds = defaultPlatformTTLSeconds
+	}
 }
 
 func (s *platformSection) Validate() error {
@@ -64,6 +87,12 @@ func (s *platformSection) Validate() error {
 	}
 	if !validPlatformIdentifier(s.DefaultApp) {
 		return fmt.Errorf("platform.default_app 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.DefaultApp)
+	}
+	if s.Runtime != "local" && s.Runtime != "opensandbox" {
+		return fmt.Errorf("platform.runtime 只能是 local 或 opensandbox（当前 %q）", s.Runtime)
+	}
+	if strings.ContainsAny(s.OpenSandboxDomain, " \t\r\n") || s.OpenSandboxDomain == "" {
+		return fmt.Errorf("platform.opensandbox_domain 应为 host 或 host:port（当前 %q）", s.OpenSandboxDomain)
 	}
 	if s.PublicBaseURL != "" {
 		if err := validateEndpoint("platform.public_base_url", s.PublicBaseURL); err != nil {
@@ -88,10 +117,15 @@ func validPlatformIdentifier(v string) bool {
 
 func (s *platformSection) convert() PlatformConf {
 	return PlatformConf{
-		Enabled:       s.Enabled,
-		BasePath:      s.BasePath,
-		DefaultTenant: s.DefaultTenant,
-		DefaultApp:    s.DefaultApp,
-		PublicBaseURL: s.PublicBaseURL,
+		Enabled:           s.Enabled,
+		BasePath:          s.BasePath,
+		DefaultTenant:     s.DefaultTenant,
+		DefaultApp:        s.DefaultApp,
+		PublicBaseURL:     s.PublicBaseURL,
+		Runtime:           s.Runtime,
+		OpenSandboxDomain: s.OpenSandboxDomain,
+		OpenSandboxAPIKey: s.OpenSandboxAPIKey,
+		SandboxImage:      s.SandboxImage,
+		SandboxTTLSeconds: s.SandboxTTLSeconds,
 	}
 }

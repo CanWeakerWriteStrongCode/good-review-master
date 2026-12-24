@@ -99,7 +99,7 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## 云 Harness 平台 API（/v1，P0 骨架）
 
-- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v27**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`，v27 `platform_api_keys`/`platform_webhooks`/`platform_usage_records`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
+- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v28**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`，v27 `platform_api_keys`/`platform_webhooks`/`platform_usage_records`，v28 `platform_sandbox_instances`/`platform_snapshots`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
 - 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
 - 接口：
   - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
@@ -123,6 +123,13 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
     - Webhook：`GET/POST /v1/webhooks`、`DELETE /v1/webhooks/{id}`（secret 加密落库，仅创建时返回一次明文）。事件投递带 `X-Platform-Event`、`X-Platform-Event-ID`（重试复用同一 ID 供去重）、`X-Platform-Signature-256: sha256=<hex>`，失败按 1s/3s/10s 指数退避重试，按订阅 `events` 与 `app_id` 过滤。
     - 用量与审计：`GET /v1/usage`（聚合 `run` 次数、`run.duration_seconds`、`session.duration_seconds` 等指标）；审计接口 `GET /v1/audit` 支持 `id` 游标 `cursor`，列表类接口支持 `limit`/`cursor`（不透明 base64 偏移）并在响应顶层返回 `next_cursor`。
     - 契约与客户端：OpenAPI 定稿 `1.0.0`；Go SDK 在 `sdks/go`（`package harness`），CLI 为 `go run ./cmd/harnessctl`（子命令 `session create/get/run/events/stop`、`run get/cancel`，环境变量 `HARNESS_BASE_URL`/`HARNESS_API_KEY`），TypeScript SDK 在 `sdks/ts/client.ts`，Python SDK 在 `sdks/python/harness_client.py`（纯标准库）。
+  - P4 OpenSandbox 远程沙箱模式（`platform.runtime: opensandbox`）：
+    - 配置：`runtime: opensandbox`、`opensandbox_domain`（默认 `localhost:8080`，可指 WSL 或远端 Docker runtime，无需 K8s）、`opensandbox_api_key`（或环境变量 `OPEN_SANDBOX_API_KEY`）、`sandbox_image`（默认 `alpine:latest`，生产换内置 DSH+插件的 harness 镜像）、`sandbox_ttl_seconds`（默认 1800）、`public_base_url`（沙箱可回连控制面的基地址，如 Docker bridge 网关地址 `http://172.17.0.1:<web_port>`，沙箱内插件需要它）。
+    - 会话创建支持 `POST /v1/sessions` 传 `template_id`：按模板渲染 `SandboxSpec`（镜像、entrypoint、CPU/内存、TTL、env、工作目录）并调用 `OpenSandboxProvider.Start` 创建远程沙箱；沙箱台账写 `platform_sandbox_instances`。
+    - 拉取式 Run 桥接（沙箱只需出站访问控制面，无需入站端口）：拉取模式下 Run 保持 `queued`；沙箱内插件每 1.5s 调 `POST /internal/platform/runs/claim` 原子领取（`FOR UPDATE SKIP LOCKED` 防重复领取）并 `agent.followup` 执行，事件仍回传 `/internal/platform/events`。
+    - 沙箱短期令牌：启动沙箱注入 `GOOD_REVIEW_PLATFORM_TOKEN`（`pst_...` HMAC 令牌，绑定 `session_id` 和有效期，24h），不注入全局 `harness_token`；`/internal/platform/events` 与 `/internal/platform/runs/claim` 接受全局 token 或匹配 `session_id` 的短期令牌（跨 session 冒领返回 401）。插件在远程模式需把仓库作为 `opensandbox` runtime 启动镜像内的 superagent 插件并设置 `GOOD_REVIEW_PLUGIN_PORT` 等环境。
+    - 生命周期回收：停止会话会停止沙箱并把台账置为 `stopped`；服务首次构建 Service 时执行 `RecoverOrphanSandboxes`（后端已消失的实例修正台账，会话已停止但沙箱仍活着的销毁回收）。
+    - 本地验证：设置 `platform.enabled: true`、`runtime: opensandbox`、`opensandbox_api_key`（或 env），启动后即可通过 `/v1` 操作远程沙箱。
 - 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
 - 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
 

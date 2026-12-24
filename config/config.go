@@ -59,11 +59,16 @@ type Config struct {
 
 // PlatformConf 云 Harness 平台 API 配置。
 type PlatformConf struct {
-	Enabled       bool   // 是否挂载 /v1 平台接口；默认 false
-	BasePath      string // API 前缀（默认 /v1）
-	DefaultTenant string // 默认租户 ID（默认 default）
-	DefaultApp    string // 默认 App ID（默认 good-review）
-	PublicBaseURL string // 对外公开回调基地址（供沙箱/接入方访问，可空）
+	Enabled           bool   // 是否挂载 /v1 平台接口；默认 false
+	BasePath          string // API 前缀（默认 /v1）
+	DefaultTenant     string // 默认租户 ID（默认 default）
+	DefaultApp        string // 默认 App ID（默认 good-review）
+	PublicBaseURL     string // 对外公开回调基地址（供沙箱/接入方访问，可空）
+	Runtime           string // 计算面：local（默认）| opensandbox（远程沙箱）
+	OpenSandboxDomain string // OpenSandbox server 地址（如 localhost:8080）
+	OpenSandboxAPIKey string // OpenSandbox server API Key（空则读环境变量 OPEN_SANDBOX_API_KEY）
+	SandboxImage      string // 默认沙箱镜像（未指定模板时使用）
+	SandboxTTLSeconds int    // 沙箱默认存活秒数
 }
 
 // DatabaseConf PostgreSQL 连接信息（密码来自 secret.yaml / 环境变量）。

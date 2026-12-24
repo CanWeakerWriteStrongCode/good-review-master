@@ -33,6 +33,13 @@ func New(passphrase string) (*Broker, error) {
 	return &Broker{key: secretbox.DeriveKey(passphrase), hmacKey: mac[:]}, nil
 }
 
+// HMACKeyFor 派生一个用途隔离的 HMAC 密钥（domain 隔离不同令牌用途）。
+func (b *Broker) HMACKeyFor(domain string) []byte {
+	mac := hmac.New(sha256.New, b.hmacKey)
+	_, _ = mac.Write([]byte(domain))
+	return mac.Sum(nil)
+}
+
 // EncryptJSON 将任意结构加密为 enc:v1:... 字符串。
 func (b *Broker) EncryptJSON(v any) (string, error) {
 	raw, err := json.Marshal(v)

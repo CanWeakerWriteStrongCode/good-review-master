@@ -16,6 +16,13 @@ import (
 func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 	g := engine.Group("/internal")
 	g.Use(func(c *gin.Context) {
+		// 平台会话事件回传与 Run 领取允许使用「全局 harness_token 或沙箱短期令牌（pst_）」，
+		// 具体校验在对应 handler 内完成（需读取请求体中的 session_id 核对绑定）。
+		p := c.Request.URL.Path
+		if strings.HasSuffix(p, "/platform/events") || strings.HasSuffix(p, "/platform/runs/claim") {
+			c.Next()
+			return
+		}
 		token := strings.TrimSpace(s.cfg().HarnessToken)
 		if token == "" {
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "harness_token 未配置"})
@@ -40,6 +47,7 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 	g.POST("/knowledge/repo/proxy-url", s.handleInternalRepoProxyURL)
 	g.POST("/knowledge/repo/branches", s.handleInternalRepoBranches)
 	g.POST("/platform/events", s.handleInternalPlatformEvent)
+	g.POST("/platform/runs/claim", s.handleInternalPlatformClaimRun)
 }
 
 func (s *Server) harnessStore() *state.Store {

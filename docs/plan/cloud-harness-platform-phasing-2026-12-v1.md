@@ -28,7 +28,7 @@
 | **P1** | 会话 / Run / 事件最小闭环（本地 harness，✅ 代码与模拟插件 e2e 完成，待真实 DSH 联调） | Stage 1 | 8-10 人日 | `platform_sessions/platform_runs/platform_session_events` 表、`LocalProcessProvider`、`POST/GET/DELETE /v1/sessions`、`POST /v1/sessions/{id}/runs`、Run 取消、SSE 事件流、幂等键、插件 `/platform/inbound` 桥接 |
 | **P2** | 模板、知识源与 Git 代理租户化（✅ 代码与 e2e 已完成） | Stage 2 | 8-10 人日 | `platform_templates/platform_knowledge_sources/platform_audit_logs/platform_artifacts` 表、模板 CRUD/版本/回滚、知识源按 App 配置与加密脱敏、Git 代理平台令牌（`psess~` scope 绑定 session/source）、Secret Broker 雏形、`objectstore` 换 `minio-go/v7` |
 | **P3** | API 契约冻结、Webhook 与 SDK/CLI（✅ 已完成；拆仓决策：暂不拆仓，继续同仓 `platform/`） | Stage 2 | 6-8 人日 | `platform_api_keys/platform_webhooks/platform_usage_records` 表、API Key + scopes、API Key 限流、Webhook 签名重试、SSE `Last-Event-ID` 续传（P1 已落）、OpenAPI 1.0.0 定稿、Go/TS/Python SDK + `harnessctl`、cursor 分页与用量统计 |
-| **P4** | 远程沙箱 Provider 与调度 | Stage 3 | 12-15 人日 | `sandbox_instances` 表、`SandboxProvider` 接口 + `DockerProvider` PoC + `OpenSandbox`/`agent-sandbox` 之一、`Template→SandboxSpec`、调度/预热/TTL/孤儿回收、短期沙箱令牌、生命周期钩子 |
+| **P4** | 远程沙箱 Provider 与调度（🔶 核心已落地并经真实 OpenSandbox e2e 验证；预热池/K8s 多集群/完整快照 API 待后续） | Stage 3 | 12-15 人日 | `platform_sandbox_instances`/`platform_snapshots` 表、`OpenSandboxProvider` 接入 Session 生命周期、模板 → SandboxSpec、拉取式 Run 桥接（原子 claim）、沙箱短期 `pst_` 令牌、孤儿沙箱回收 |
 | **P5** | 多租户治理、管理台与拆仓评估 | Stage 4 起步 | 8-10 人日 | 租户/App/API Key/模板/会话/审计/用量管理台页面、配额与用量报表、OTel 指标、可选强隔离/快照、拆仓决策与执行 |
 
 **总计约 45-58 人日**（含单测与联调，不含跨团队评审等待）。2 人并行（后端 + 前端/插件）可压缩到约 7-8 周；P2 与 P3 部分工作可并行。
@@ -209,7 +209,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 | P1 | 25 | `platform_sessions`、`platform_runs`、`platform_session_events`（落地加 `platform_` 前缀避免与业务表混淆） |
 | P2 | 26 | `platform_templates`、`platform_knowledge_sources`、`platform_audit_logs`、`platform_artifacts` |
 | P3 | 27 | `platform_api_keys`、`platform_webhooks`、`platform_usage_records` |
-| P4 | 28 | `sandbox_instances`、`snapshots` |
+| P4 | 28 | `platform_sandbox_instances`、`platform_snapshots` |
 | P5 | 29（如需） | 配额/告警/审计保留策略等辅助表 |
 
 > 现有 `projects/project_groups/messages/tasks/group_settings` 等业务表不改；good-review 作为默认租户下的 App，通过 `sessions.external_ref`（如 `group:<workspace>:<group>`）映射平台 Session。

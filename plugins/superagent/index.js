@@ -59,7 +59,8 @@ function goBaseUrl() {
 }
 
 function harnessToken() {
-  return envString('GOOD_REVIEW_HARNESS_TOKEN', '')
+  // 平台沙箱内不注入全局 harness_token，而是注入会话级短期令牌 GOOD_REVIEW_PLATFORM_TOKEN。
+  return envString('GOOD_REVIEW_HARNESS_TOKEN', '') || envString('GOOD_REVIEW_PLATFORM_TOKEN', '')
 }
 
 function authorized(req) {
@@ -72,8 +73,8 @@ function timeoutSignal(ms) {
   return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(ms) : undefined
 }
 
-async function rawGoRequest(path, { method = 'GET', body, signal } = {}) {
-  const token = harnessToken()
+async function rawGoRequest(path, { method = 'GET', body, signal, token: overrideToken } = {}) {
+  const token = overrideToken !== undefined ? overrideToken : harnessToken()
   let response
   try {
     response = await fetch(goBaseUrl() + path, {
@@ -272,6 +273,8 @@ export function apply(ctx) {
   let mappingWarned = false
   let flushing = false
   let loopTimer = null
+  let platformPollTimer = null
+  let platformPolling = false
   let closing = false
 
   const groupKey = (workspaceId, groupId) => `${workspaceId}\u0000${groupId}`
@@ -1894,6 +1897,92 @@ export function apply(ctx) {
   // ---------- HTTP 入口 ----------
   const port = Number.parseInt(envString('GOOD_REVIEW_PLUGIN_PORT', '19300'), 10) || 19300
   const pluginBuild = envString('GOOD_REVIEW_PLUGIN_BUILD', '')
+  // 平台 Run 投递共用处理：HTTP /platform/inbound 推送与 GOOD_REVIEW_PLATFORM_POLL 轮询领取共用。
+  async function handlePlatformInboundBody(body) {
+    const runId = String(body.run_id ?? '').trim()
+    const platformSessionId = String(body.session_id ?? '').trim()
+    const prompt = String(body.prompt ?? '').trim()
+    if (runId === '' || platformSessionId === '' || prompt === '') {
+      return { status: 400, body: { accepted: false, error: 'run_id、session_id、prompt 必填' } }
+    }
+    let entry = platformSessions.get(platformSessionId)
+    if (entry === undefined) {
+      entry = { platformSessionId, harnessSessionId: String(body.harness_session_id ?? '').trim(), activeRunId: '', cwd: sessionCwd, textParts: [] }
+    }
+    if (typeof body.harness_session_id === 'string' && body.harness_session_id.trim() !== '') {
+      entry.harnessSessionId = body.harness_session_id.trim()
+    }
+    if (typeof body.cwd === 'string' && body.cwd.trim() !== '') entry.cwd = path.resolve(body.cwd.trim())
+    if (entry.activeRunId !== '') {
+      return { status: 409, body: { accepted: false, error: '平台会话上一轮尚未结束' } }
+    }
+    try {
+      const { agent, id: harnessSessionId } = await ensurePlatformAgent(entry)
+      entry.harnessSessionId = harnessSessionId
+      platformSessions.set(platformSessionId, entry)
+      platformByHarnessId.set(harnessSessionId, platformSessionId)
+      entry.activeRunId = runId
+      entry.textParts = []
+      agent.followup(createUserMessage({
+        content: [{ type: 'text', text: prompt }],
+        source: { kind: 'user' },
+      }))
+      return { status: 200, body: { accepted: true, harness_session_id: harnessSessionId } }
+    } catch (error) {
+      entry.activeRunId = ''
+      throw error
+    }
+  }
+
+  // 沙箱轮询模式：沙箱只需出站访问控制面即可领取 Run，无需暴露入站端口。
+  async function pollOnePlatformRun() {
+    if (closing || platformPolling) return
+    const platformSessionId = envString('GOOD_REVIEW_PLATFORM_SESSION_ID', '').trim()
+    if (platformSessionId === '') return
+    const platformToken = envString('GOOD_REVIEW_PLATFORM_TOKEN', '')
+    platformPolling = true
+    try {
+      const data = await rawGoRequest('/internal/platform/runs/claim', {
+        method: 'POST',
+        body: { session_id: platformSessionId },
+        token: platformToken,
+        signal: timeoutSignal(10000),
+      })
+      if (data?.claimed && data?.run_id) {
+        try {
+          const out = await handlePlatformInboundBody({
+            run_id: data.run_id,
+            session_id: data.session_id || platformSessionId,
+            harness_session_id: data.harness_session_id || '',
+            prompt: data.prompt,
+            cwd: data.cwd,
+          })
+          if (out.status !== 200) {
+            void goWrite('/internal/platform/events', {
+              body: {
+                session_id: platformSessionId, run_id: data.run_id,
+                type: 'run.failed', error: out.body?.error ?? 'Run 投递失败',
+              },
+              label: '平台领取投递失败',
+            }).catch(() => {})
+          }
+        } catch (error) {
+          void goWrite('/internal/platform/events', {
+            body: {
+              session_id: platformSessionId, run_id: data.run_id,
+              type: 'run.failed', error: String(error?.message ?? error),
+            },
+            label: '平台领取异常',
+          }).catch(() => {})
+        }
+      }
+    } catch (error) {
+      ctx.logger?.debug?.(`superagent: 平台 Run 轮询暂未成功：${String(error?.message ?? error)}`)
+    } finally {
+      platformPolling = false
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -2030,41 +2119,8 @@ export function apply(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/platform/inbound') {
         const body = await readBody(req)
-        const runId = String(body.run_id ?? '').trim()
-        const platformSessionId = String(body.session_id ?? '').trim()
-        const prompt = String(body.prompt ?? '').trim()
-        if (runId === '' || platformSessionId === '' || prompt === '') {
-          sendJson(res, 400, { accepted: false, error: 'run_id、session_id、prompt 必填' })
-          return
-        }
-        let entry = platformSessions.get(platformSessionId)
-        if (entry === undefined) {
-          entry = { platformSessionId, harnessSessionId: String(body.harness_session_id ?? '').trim(), activeRunId: '', cwd: sessionCwd, textParts: [] }
-        }
-        if (typeof body.harness_session_id === 'string' && body.harness_session_id.trim() !== '') {
-          entry.harnessSessionId = body.harness_session_id.trim()
-        }
-        if (typeof body.cwd === 'string' && body.cwd.trim() !== '') entry.cwd = path.resolve(body.cwd.trim())
-        if (entry.activeRunId !== '') {
-          sendJson(res, 409, { accepted: false, error: '平台会话上一轮尚未结束' })
-          return
-        }
-        try {
-          const { agent, id: harnessSessionId } = await ensurePlatformAgent(entry)
-          entry.harnessSessionId = harnessSessionId
-          platformSessions.set(platformSessionId, entry)
-          platformByHarnessId.set(harnessSessionId, platformSessionId)
-          entry.activeRunId = runId
-          entry.textParts = []
-          agent.followup(createUserMessage({
-            content: [{ type: 'text', text: prompt }],
-            source: { kind: 'user' },
-          }))
-          sendJson(res, 200, { accepted: true, harness_session_id: harnessSessionId })
-        } catch (error) {
-          entry.activeRunId = ''
-          throw error
-        }
+        const out = await handlePlatformInboundBody(body)
+        sendJson(res, out.status, out.body)
         return
       }
       if (req.method === 'POST' && url.pathname === '/platform/cancel') {
@@ -2229,11 +2285,19 @@ export function apply(ctx) {
       ctx.logger?.info?.(`superagent: 插件入口已监听 http://127.0.0.1:${port}（Go=${goBaseUrl()}，outbox=${outboxPath}）`)
     })
     startBackgroundLoop()
+    if (envString('GOOD_REVIEW_PLATFORM_POLL', '') === '1') {
+      platformPollTimer = setInterval(() => { void pollOnePlatformRun() }, 1500)
+      void pollOnePlatformRun()
+    }
     return () => {
       closing = true
       if (loopTimer !== null) {
         clearInterval(loopTimer)
         loopTimer = null
+      }
+      if (platformPollTimer !== null) {
+        clearInterval(platformPollTimer)
+        platformPollTimer = null
       }
       server.close()
       for (const record of activations.values()) {

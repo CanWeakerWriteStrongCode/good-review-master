@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"good-review-master/knowledge"
@@ -157,20 +158,62 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		return s.platformSessionSvc
 	}
 	cfg := s.cfg()
+	var svc *platformsession.Service
+	var provider platformsandbox.SandboxProvider
+	bridge := platformsession.Bridge(platformsession.NewHTTPBridge(cfg.Harness.PluginURL, cfg.HarnessToken, nil))
 	root := filepath.Join(cfg.Harness.WorkspaceRoot, "platform")
-	provider := platformsandbox.NewLocalProcessProvider(root)
-	bridge := platformsession.NewHTTPBridge(cfg.Harness.PluginURL, cfg.HarnessToken, nil)
-	svc := platformsession.NewService(platformsession.Options{
+
+	passphrase := cfg.CredentialKey
+	if passphrase == "" {
+		passphrase = cfg.JWTSecret
+	}
+	broker, _ := platformsecret.New(passphrase)
+
+	if cfg.Platform.Runtime == "opensandbox" {
+		provider = platformsandbox.NewOpenSandboxProvider(platformsandbox.OpenSandboxConfig{
+			Domain:       cfg.Platform.OpenSandboxDomain,
+			APIKey:       cfg.Platform.OpenSandboxAPIKey,
+			DefaultImage: cfg.Platform.SandboxImage,
+			DefaultTTL:   time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
+		})
+		bridge = platformsession.PullQueueBridge{}
+	}
+	var envForSession func(string) map[string]string
+	if cfg.Platform.Runtime == "opensandbox" {
+		publicURL := cfg.Platform.PublicBaseURL
+		envForSession = func(sessionID string) map[string]string {
+			out := map[string]string{
+				"GOOD_REVIEW_PLATFORM_POLL":       "1",
+				"GOOD_REVIEW_PLATFORM_SESSION_ID": sessionID,
+				"GOOD_REVIEW_PLATFORM_TOKEN":      svc.IssueInternalToken(sessionID, 24*time.Hour),
+			}
+			if publicURL != "" {
+				out["GOOD_REVIEW_URL"] = publicURL
+			}
+			return out
+		}
+	}
+
+	svc = platformsession.NewService(platformsession.Options{
 		Store:         st,
 		Provider:      provider,
 		Bridge:        bridge,
+		Templates:     templatesvc.NewService(st),
+		DefaultImage:  cfg.Platform.SandboxImage,
+		DefaultTTL:    time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
+		EnvForSession: envForSession,
+		Broker:        broker,
 		DefaultTenant: cfg.Platform.DefaultTenant,
 		DefaultApp:    cfg.Platform.DefaultApp,
 		WorkspaceRoot: root,
 	})
 	s.platformSessionSvc = svc
-	// 首次构建同步清理上次进程遗留的非终态 Run（同一进程只构建一次）。
-	svc.RecoverStaleRuns(context.Background())
+	if cfg.Platform.Runtime == "opensandbox" {
+		svc.RecoverOrphanSandboxes(context.Background())
+	} else {
+		// 本地模式：首次构建同步清理上次进程遗留的非终态 Run。
+		svc.RecoverStaleRuns(context.Background())
+	}
 	return svc
 }
 
@@ -186,6 +229,10 @@ func (s *Server) handleInternalPlatformEvent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体不是合法 JSON"})
 		return
 	}
+	if !s.platformCallbackAuthorized(c, ev.SessionID) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
 	svc := s.getPlatformService(st)
 	if err := svc.HandleBridgeEvent(c.Request.Context(), ev); err != nil {
 		status := http.StatusInternalServerError
@@ -198,4 +245,55 @@ func (s *Server) handleInternalPlatformEvent(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// platformCallbackAuthorized 校验平台内部回调：允许全局 harness_token 或绑定该 sessionID 的短期 pst_ 令牌。
+func (s *Server) platformCallbackAuthorized(c *gin.Context, sessionID string) bool {
+	raw := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if expected := strings.TrimSpace(s.cfg().HarnessToken); expected != "" && raw == expected {
+		return true
+	}
+	st := s.platformStoreRef()
+	if st == nil {
+		return false
+	}
+	return s.getPlatformService(st).VerifyInternalToken(raw, sessionID)
+}
+
+// handleInternalPlatformClaimRun 沙箱内插件轮询领取下一个 queued Run（POST /internal/platform/runs/claim）。
+func (s *Server) handleInternalPlatformClaimRun(c *gin.Context) {
+	st := s.platformStoreRef()
+	if st == nil || !s.cfg().Platform.Enabled {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "平台未启用或存储未初始化"})
+		return
+	}
+	var req struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.SessionID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "session_id 必填"})
+		return
+	}
+	if !s.platformCallbackAuthorized(c, req.SessionID) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	svc := s.getPlatformService(st)
+	claim, ok, err := svc.ClaimNextRun(c.Request.Context(), req.SessionID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if !ok {
+		c.JSON(http.StatusOK, gin.H{"claimed": false})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"claimed": true, "run_id": claim.RunID, "session_id": claim.SessionID,
+		"prompt": claim.Prompt, "cwd": claim.Cwd, "harness_session_id": claim.HarnessSessionID,
+	})
 }

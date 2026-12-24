@@ -26,6 +26,21 @@ type BridgeRunResponse struct {
 	HarnessSessionID string `json:"harness_session_id"`
 }
 
+// PullQueueBridge 拉取模式的桥接占位：pump 不会主动推送 Run，Run 保持 queued，
+// 由沙箱内插件通过 /internal/platform/runs/claim 原子领取执行。
+type PullQueueBridge struct{}
+
+// PullMode 标记拉取模式。
+func (PullQueueBridge) PullMode() bool { return true }
+
+// SubmitRun 实现 Bridge（拉取模式下不被 pump 调用，留作兜底）。
+func (PullQueueBridge) SubmitRun(_ context.Context, _ BridgeRunRequest) (BridgeRunResponse, error) {
+	return BridgeRunResponse{}, nil
+}
+
+// CancelRun 实现 Bridge（拉取模式取消状态已落库，插件下次领取/回传时自然收敛）。
+func (PullQueueBridge) CancelRun(_ context.Context, _, _ string) error { return nil }
+
 // Bridge 平台 Run 投递通道：本地模式走插件 HTTP 入口，远程沙箱模式可由 Provider 内桥接实现。
 type Bridge interface {
 	SubmitRun(ctx context.Context, req BridgeRunRequest) (BridgeRunResponse, error)

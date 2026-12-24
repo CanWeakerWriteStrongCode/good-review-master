@@ -25,6 +25,7 @@ func TestPlatformSectionValidate(t *testing.T) {
 		{Enabled: true, BasePath: "/v1", DefaultTenant: "-bad", DefaultApp: "good-review"},
 		{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "a b"},
 		{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", PublicBaseURL: "ftp://x"},
+		{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "unknown"},
 	}
 	for i, c := range cases {
 		s := c

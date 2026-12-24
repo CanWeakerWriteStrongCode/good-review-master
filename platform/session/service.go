@@ -12,6 +12,8 @@ import (
 
 	"good-review-master/logutil"
 	platformsandbox "good-review-master/platform/sandbox"
+	platformsecret "good-review-master/platform/secret"
+	templatesvc "good-review-master/platform/template"
 	"good-review-master/state"
 )
 
@@ -24,8 +26,13 @@ var (
 // Options Service 依赖。
 type Options struct {
 	Store         *state.Store
-	Provider      platformsandbox.SandboxProvider // 默认 LocalProcessProvider
-	Bridge        Bridge                          // Run 投递桥接器
+	Provider      platformsandbox.SandboxProvider          // 默认 LocalProcessProvider
+	Bridge        Bridge                                   // Run 投递桥接器（PullQueueBridge 时走沙箱主动领取）
+	Templates     *templatesvc.Service                     // 可选：CreateSession 传 template_id 时按模板渲染 SandboxSpec
+	DefaultImage  string                                   // 默认沙箱镜像（未指定模板时）
+	DefaultTTL    time.Duration                            // 默认沙箱 TTL
+	EnvForSession func(sessionID string) map[string]string // 启动沙箱时为会话注入的环境变量（如轮询参数/短期令牌）
+	Broker        *platformsecret.Broker                   // 内部短期令牌 HMAC 签名密钥
 	DefaultTenant string
 	DefaultApp    string
 	WorkspaceRoot string
@@ -51,6 +58,11 @@ type Service struct {
 	store         *state.Store
 	provider      platformsandbox.SandboxProvider
 	bridge        Bridge
+	templates     *templatesvc.Service
+	defaultImage  string
+	defaultTTL    time.Duration
+	envForSession func(string) map[string]string
+	broker        *platformsecret.Broker
 	defaultTenant string
 	defaultApp    string
 	workspaceRoot string
@@ -80,6 +92,11 @@ func NewService(opts Options) *Service {
 		store:         opts.Store,
 		provider:      opts.Provider,
 		bridge:        opts.Bridge,
+		templates:     opts.Templates,
+		defaultImage:  opts.DefaultImage,
+		defaultTTL:    opts.DefaultTTL,
+		envForSession: opts.EnvForSession,
+		broker:        opts.Broker,
 		defaultTenant: opts.DefaultTenant,
 		defaultApp:    opts.DefaultApp,
 		workspaceRoot: opts.WorkspaceRoot,
@@ -129,17 +146,47 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		return createdRow, false, nil
 	}
 
-	handle, err := s.provider.Start(ctx, platformsandbox.SandboxSpec{
+	spec := platformsandbox.SandboxSpec{
 		SessionKey: sessionKey,
+		Image:      s.defaultImage,
+		TTL:        s.defaultTTL,
 		Metadata:   map[string]string{"tenant_id": tenantID, "app_id": appID},
-	})
+	}
+	if opts.TemplateID != "" && s.templates != nil {
+		tv, tErr := s.templates.Get(ctx, tenantID, opts.TemplateID)
+		if tErr != nil {
+			_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
+			return state.PlatformSession{}, true, tErr
+		}
+		tspec, rErr := tv.RenderSandboxSpec(sessionKey)
+		if rErr != nil {
+			_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
+			return state.PlatformSession{}, true, rErr
+		}
+		tspec.Metadata = map[string]string{"tenant_id": tenantID, "app_id": appID}
+		spec = tspec
+	}
+	if s.envForSession != nil {
+		if spec.Env == nil {
+			spec.Env = map[string]string{}
+		}
+		for k, v := range s.envForSession(createdRow.ID) {
+			spec.Env[k] = v
+		}
+	}
+
+	handle, err := s.provider.Start(ctx, spec)
 	if err != nil {
 		_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
 		_ = s.emit(ctx, createdRow.ID, "", "session.failed", map[string]any{"error": err.Error()})
 		return state.PlatformSession{}, true, err
 	}
+	_ = s.store.CreatePlatformSandboxInstance(ctx, state.PlatformSandboxInstance{
+		ID: handle.ID, SessionID: createdRow.ID, Provider: s.provider.Name(), ProviderRef: handle.ID,
+		Status: "running", Endpoint: handle.Endpoint, Image: spec.Image,
+	})
 
-	dir := ""
+	dir := spec.WorkspaceDir
 	if h, ok := s.provider.(interface{ WorkspaceDir(string) string }); ok {
 		dir = h.WorkspaceDir(handle.ID)
 	}
@@ -191,6 +238,7 @@ func (s *Service) StopSession(ctx context.Context, tenantID, id string) (state.P
 		if err := s.provider.Stop(ctx, row.SandboxID); err != nil {
 			logutil.Warn("平台停止沙箱失败", "session_id", row.ID, "sandbox_id", row.SandboxID, "err", err)
 		}
+		_ = s.store.MarkPlatformSandboxStopped(ctx, row.SandboxID, "session_stop")
 	}
 	row, err = s.store.UpdatePlatformSessionFields(ctx, row.ID, map[string]any{"status": state.PlatformSessionStopped})
 	if err != nil {
@@ -468,6 +516,10 @@ func (s *Service) recordRunUsage(run state.PlatformRun) {
 }
 
 func (s *Service) pump(ctx context.Context, sessionID string) {
+	// 拉取模式（远程沙箱内插件主动轮询领取）：Run 保持 queued 直到被领取。
+	if pb, ok := s.bridge.(interface{ PullMode() bool }); ok && pb.PullMode() {
+		return
+	}
 	m := s.sessionLock(sessionID)
 	m.Lock()
 	defer m.Unlock()
@@ -533,6 +585,65 @@ func (s *Service) pump(ctx context.Context, sessionID string) {
 			continue
 		}
 		return
+	}
+}
+
+// ClaimResult 沙箱内插件领取到的待执行 Run。
+type ClaimResult struct {
+	RunID            string `json:"run_id"`
+	SessionID        string `json:"session_id"`
+	Prompt           string `json:"prompt"`
+	Cwd              string `json:"cwd,omitempty"`
+	HarnessSessionID string `json:"harness_session_id,omitempty"`
+}
+
+// ClaimNextRun 原子领取会话的下一个 queued Run 并置为 running（拉取模式桥接核心）。
+func (s *Service) ClaimNextRun(ctx context.Context, sessionID string) (ClaimResult, bool, error) {
+	if s.store == nil {
+		return ClaimResult{}, false, errors.New("platform store not configured")
+	}
+	sess, ok, err := s.store.GetPlatformSession(ctx, sessionID)
+	if err != nil || !ok {
+		return ClaimResult{}, false, ErrNotFound
+	}
+	if sess.Status == state.PlatformSessionStopped || sess.Status == state.PlatformSessionFailed {
+		return ClaimResult{}, false, nil
+	}
+	run, ok, err := s.store.ClaimNextQueuedPlatformRun(ctx, sessionID)
+	if err != nil || !ok {
+		return ClaimResult{}, false, err
+	}
+	_, _ = s.store.UpdatePlatformSessionFields(ctx, sessionID, map[string]any{"status": state.PlatformSessionRunning})
+	_ = s.emit(ctx, sessionID, run.ID, "run.started", map[string]any{"run_id": run.ID})
+	var input map[string]any
+	_ = json.Unmarshal([]byte(run.InputJSON), &input)
+	return ClaimResult{
+		RunID: run.ID, SessionID: sessionID, Prompt: extractPrompt(input),
+		Cwd: sess.WorkspaceDir, HarnessSessionID: sess.HarnessSessionID,
+	}, true, nil
+}
+
+// RecoverOrphanSandboxes 启动时巡检 DB 中标记 running 的沙箱：后端已消失则修正台账；会话已终止但沙箱仍活着则销毁回收。
+func (s *Service) RecoverOrphanSandboxes(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	rows, err := s.store.ListRunningPlatformSandboxInstances(ctx)
+	if err != nil {
+		return
+	}
+	for _, inst := range rows {
+		st, sErr := s.provider.Status(ctx, inst.ProviderRef)
+		if sErr != nil || st.State != "running" {
+			_ = s.store.MarkPlatformSandboxStopped(ctx, inst.ID, "provider_not_running")
+			continue
+		}
+		sess, ok, err := s.store.GetPlatformSession(ctx, inst.SessionID)
+		if err != nil || !ok || sess.Status == state.PlatformSessionStopped || sess.Status == state.PlatformSessionFailed {
+			if err := s.provider.Stop(ctx, inst.ProviderRef); err == nil {
+				_ = s.store.MarkPlatformSandboxStopped(ctx, inst.ID, "orphan_session_inactive")
+			}
+		}
 	}
 }
 

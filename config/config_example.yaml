@@ -372,6 +372,14 @@ platform:
   default_app: "good-review"
   # 沙箱/外部接入方访问控制面的公开基地址（可选，如 https://harness.example.com）
   public_base_url: ""
+  # 计算面运行时：local（本地单 DSH 进程 + 目录，默认）| opensandbox（OpenSandbox 远程沙箱）
+  runtime: "local"
+  # OpenSandbox server 地址（Docker 单机 runtime 即可，无需 K8s）与 API Key（推荐用环境变量 OPEN_SANDBOX_API_KEY）
+  opensandbox_domain: "localhost:8080"
+  opensandbox_api_key: ""
+  # 未指定模板时的默认沙箱镜像；生产应换成内置 DSH + 插件的 harness 镜像（alpine 仅适合 Provider 冒烟）
+  sandbox_image: "alpine:latest"
+  sandbox_ttl_seconds: 1800
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。
