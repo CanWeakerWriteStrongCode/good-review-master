@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 
 	"good-review-master/bot"
@@ -130,7 +132,7 @@ func provideIMServer(cfg config.Snapshot, consumer im.EventConsumer) *im.Server 
 // 地址会被 derive 写进快照，不经过图就只能靠全局变量传递。
 // 启动失败不致命（与改造前一致）：只记日志、返回 nil，本会话没有 view_image 工具。
 func provideBuiltinImageMCP(loaded loadedConfig) *mcpserver.Server {
-	if loaded.LLMConfig.ImageMax <= 0 && !loaded.Harness.Enabled {
+	if loaded.LLMConfig.ImageMax <= 0 && !loaded.Harness.Enabled && !loaded.Platform.QQTaskEnabled {
 		return nil
 	}
 
@@ -140,7 +142,11 @@ func provideBuiltinImageMCP(loaded loadedConfig) *mcpserver.Server {
 	)
 	var addr string
 	var err error
-	if loaded.Harness.Enabled {
+	if loaded.Platform.QQTaskEnabled {
+		// QQ 任务跑在远程沙箱时，沙箱里的插件也要访问本内嵌 MCP（查群消息、云文档、看图）：
+		// 监听通配地址供沙箱访问（鉴权为 McpBuiltinToken 或平台会话短期 pst_ 令牌）。
+		addr, err = builtinServer.StartAt(wildcardListenAddr(loaded.Harness.MCPListenAddr))
+	} else if loaded.Harness.Enabled {
 		// harness 需要稳定地址配置 mcp-client；项目知识工具与 view_image 同端点。
 		addr, err = builtinServer.StartAt(loaded.Harness.MCPListenAddr)
 	} else {
@@ -166,7 +172,24 @@ func provideBuiltinImageAddr(builtinServer *mcpserver.Server) builtinImageAddr {
 	if builtinServer == nil {
 		return ""
 	}
+	// 若监听在 0.0.0.0（为远程沙箱开放），本机客户端仍走 127.0.0.1 回环访问。
+	u, err := url.Parse(builtinServer.Addr())
+	if err == nil {
+		switch u.Hostname() {
+		case "0.0.0.0", "::", "":
+			u.Host = net.JoinHostPort("127.0.0.1", u.Port())
+			return builtinImageAddr(u.String())
+		}
+	}
 	return builtinImageAddr(builtinServer.Addr())
+}
+
+func wildcardListenAddr(listenAddr string) string {
+	_, port, err := net.SplitHostPort(strings.TrimSpace(listenAddr))
+	if err != nil || port == "" {
+		port = "19100"
+	}
+	return net.JoinHostPort("0.0.0.0", port)
 }
 
 // provideDerivedConfig 把"只有本进程知道"的运行期值贴到配置上，得到可以发布的快照内容。

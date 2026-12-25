@@ -24,15 +24,17 @@ const toolSchema = `{"type":"object","properties":{"scope":{"type":"string","des
 
 const toolDescriptionText = "查看图片内容。一次只能看一张。查看项目资料图片优先读取当前群窗口 knowledge/images/ 下的本地文件；若当前客户端不能读本地图片，则传 scope（会话身份短号）与 image_id（图片短号 i<id>）调用本工具，服务端校验图片属于当前 scope 对应群窗口后返回本地副本。兼容旧调用可传 url。"
 
-// Server 进程内嵌 MCP 服务端：只监听 127.0.0.1，供本机 agent（mcpclient）连回调用 view_image。
-// token 非空时所有请求要求 Authorization: Bearer <token>（可选鉴权，防止误暴露被白嫖）。
-// 【未来外开放口】对外暴露需参数化监听地址/固定端口 + view_image 下载域名白名单（防 SSRF） + 建议反代 TLS；
-// 当前定位为 loopback 自用，start 固定绑 127.0.0.1:0。
+// Server 进程内嵌 MCP 服务端：默认监听 127.0.0.1；QQ 平台沙箱模式下监听 0.0.0.0，
+// 供远程沙箱内的 agent 通过反向隧道连回调用项目知识/看图工具。
+// token 非空时所有请求要求 Authorization: Bearer <token>（主 token 或 QQ 绑定的平台 pst_ 令牌）。
+// 对外暴露依赖 Bearer 鉴权、额外令牌的群 scope 隔离与禁裸 URL（防 SSRF）；公网部署建议再加 TLS/网关。
 type Server struct {
-	fetcher   Fetcher
-	token     string
-	knowledge Knowledge
-	handler   http.Handler
+	fetcher                 Fetcher
+	token                   string
+	knowledge               Knowledge
+	handler                 http.Handler
+	extraTokenValidate      func(token string) bool
+	extraTokenScopeValidate func(token, scope string) bool
 
 	mu       sync.Mutex
 	httpSrv  *http.Server
@@ -59,7 +61,9 @@ func NewWithKnowledge(fetcher Fetcher, token string, knowledge Knowledge) *Serve
 	}, s.handleViewImage)
 	s.registerKnowledgeTools(server)
 
-	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	// 外层 bearerWrap 已强制 Bearer 鉴权；沙箱经 SSH 反向隧道访问时，本机 localAddr 是回环 127.0.0.1
+	// 而请求 Host 是 172.17.0.1，go-sdk 默认的 localhost DNS rebinding 保护会对此误返 403。
+	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{DisableLocalhostProtection: true})
 	s.handler = streamable
 	return s
 }
@@ -152,6 +156,9 @@ func (s *Server) handleViewImage(ctx context.Context, req *mcp.CallToolRequest) 
 		if scope == "" || imageID == "" {
 			return textResult("看图失败：查看项目图片需要同时传 scope 与 image_id", true), nil
 		}
+		if msg := s.scopeGuardMessage(ctx, scope); msg != "" {
+			return textResult(msg, true), nil
+		}
 		data, mime, err := s.getKnowledge().ReadImage(ctx, KnowledgeScope{Scope: scope}, imageID)
 		if err != nil {
 			return textResult("看图失败："+err.Error(), true), nil
@@ -161,6 +168,9 @@ func (s *Server) handleViewImage(ctx context.Context, req *mcp.CallToolRequest) 
 		}, nil
 	}
 	url := strings.TrimSpace(args.URL)
+	if isExtraTokenRequest(ctx) {
+		return textResult("看图失败：平台会话令牌仅支持传 scope + image_id 查看本群图片", true), nil
+	}
 	if url == "" {
 		return textResult("看图失败：缺少图片参数，请传 scope + image_id（项目图片）或 url（兼容旧调用）", true), nil
 	}
@@ -174,20 +184,75 @@ func (s *Server) handleViewImage(ctx context.Context, req *mcp.CallToolRequest) 
 	}, nil
 }
 
-// bearerWrap 可选鉴权：token 为空则不校验；否则要求 Authorization: Bearer <token>。
+// ctxKeyExtraToken 记录本次请求是通过额外令牌校验器（而非主 token）认证的令牌原文。
+// MCP session 的 context 由 initialize 请求的 req.Context() detach 而来（保留 value），
+// 因此工具 handler 能从 ctx 取回该令牌并校验 scope 是否越出令牌绑定的群窗口。
+type ctxKeyExtraToken struct{}
+
+// SetExtraTokenValidator 设置额外允许的 Bearer token 校验器（如平台沙箱的会话级短期 pst_ 令牌），
+// 与主 token 并存：主 token 匹配或额外校验器通过其一即可访问。
+func (s *Server) SetExtraTokenValidator(fn func(token string) bool) {
+	s.mu.Lock()
+	s.extraTokenValidate = fn
+	s.mu.Unlock()
+}
+
+// SetExtraTokenScopeValidator 设置额外令牌访问项目知识/看图工具时的 scope 范围校验器。
+// 未设置时额外令牌不限制 scope（兼容旧行为）；设置后工具调用传入的 scope 必须经它放行。
+func (s *Server) SetExtraTokenScopeValidator(fn func(token, scope string) bool) {
+	s.mu.Lock()
+	s.extraTokenScopeValidate = fn
+	s.mu.Unlock()
+}
+
+// scopeGuardMessage 校验通过额外令牌建立的会话调用工具时 scope 是否越权；返回空串表示放行。
+func (s *Server) scopeGuardMessage(ctx context.Context, scope string) string {
+	raw, _ := ctx.Value(ctxKeyExtraToken{}).(string)
+	if raw == "" {
+		return ""
+	}
+	s.mu.Lock()
+	fn := s.extraTokenScopeValidate
+	s.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	if !fn(raw, strings.TrimSpace(scope)) {
+		return "权限不足：当前会话令牌仅允许访问所属群窗口的 scope"
+	}
+	return ""
+}
+
+// isExtraTokenRequest 判断当前工具调用上下文是否来自额外令牌（而非主 token）。
+func isExtraTokenRequest(ctx context.Context) bool {
+	raw, _ := ctx.Value(ctxKeyExtraToken{}).(string)
+	return raw != ""
+}
+
+// bearerWrap 可选鉴权：token 与额外校验器都未配置则不校验；否则要求任一鉴权通过。
 func (s *Server) bearerWrap(next http.Handler) http.Handler {
 	token := strings.TrimSpace(s.token)
-	if token == "" {
-		return next
-	}
+	// extraTokenValidate 动态在请求时读取，支持 StartAt 启动之后再注入额外校验器。
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.EqualFold(r.Header.Get("Authorization"), "Bearer "+token) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32001,"message":"unauthorized"},"id":null}`))
+		raw := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		s.mu.Lock()
+		extraNow := s.extraTokenValidate
+		s.mu.Unlock()
+		if token == "" && extraNow == nil {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if token != "" && raw == token {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if extraNow != nil && raw != "" && extraNow(raw) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKeyExtraToken{}, raw)))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":-32001,"message":"unauthorized"},"id":null}`))
 	})
 }
 

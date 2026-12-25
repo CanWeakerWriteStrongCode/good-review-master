@@ -383,6 +383,14 @@ platform:
   # 历史凭据加密口令列表（仅当轮换 secret.yaml 的 credential_encryption_key 后需要解密/重加密旧密文时填写，轮换完成后清空）：
   # 通过 POST /api/platform/secrets/rotate 可将存量密文重加密为新主口令。
   previous_secret_keys: []
+  # QQ 群任务桥接到平台远程沙箱：开启后 QQ 群 #新建任务 / #项目查询 等指令不再投递本机 DSH，
+  # 而是按「每群窗口一个平台 Session」在 OpenSandbox 沙箱内跑完整 Super Agent（含子代理/任务状态机/群回复/按需拉资料）；
+  # 同时主程序不再自动拉起本地 DSH。要求 enabled=true、runtime=opensandbox，且 public_base_url 沙箱可达。
+  qq_task_enabled: false
+  # 可选：QQ 平台任务使用的模板 ID（指定后用模板的镜像/entrypoint/env）；留空则用下面的 qq_task_image + 内置入口脚本。
+  qq_task_template_id: ""
+  # 未指定模板时的 QQ 沙箱镜像（必须内置 DSH 与 superagent 插件）
+  qq_task_image: "good-review/harness-sandbox:latest"
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。

@@ -169,6 +169,9 @@ func (s *Server) handleListProjectFiles(ctx context.Context, req *mcp.CallToolRe
 	if problem != "" {
 		return textResult(problem, true), nil
 	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
+	}
 	files, err := s.getKnowledge().ListFiles(ctx, scope, strings.TrimSpace(args.Group), args.Limit)
 	if err != nil {
 		return textResult("列出项目群文件失败："+err.Error(), true), nil
@@ -191,6 +194,9 @@ func (s *Server) handleSearchProjectFiles(ctx context.Context, req *mcp.CallTool
 	scope, problem := normalizeKnowledgeScope(args.KnowledgeScope)
 	if problem != "" {
 		return textResult(problem, true), nil
+	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
 	}
 	if strings.TrimSpace(args.Query) == "" {
 		return textResult("query 不能为空", true), nil
@@ -218,6 +224,9 @@ func (s *Server) handleReadProjectFile(ctx context.Context, req *mcp.CallToolReq
 	scope, problem := normalizeKnowledgeScope(args.KnowledgeScope)
 	if problem != "" {
 		return textResult(problem, true), nil
+	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
 	}
 	if strings.TrimSpace(args.FileID) == "" {
 		return textResult("file_id 不能为空", true), nil
@@ -249,6 +258,9 @@ func (s *Server) handleSearchProjectMessages(ctx context.Context, req *mcp.CallT
 	if problem != "" {
 		return textResult(problem, true), nil
 	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
+	}
 	result, err := s.getKnowledge().SearchMessages(ctx, scope, MessageSearchFilter{
 		Query:  strings.TrimSpace(args.Query),
 		Group:  strings.TrimSpace(args.Group),
@@ -279,6 +291,9 @@ func (s *Server) handleGetMessageContext(ctx context.Context, req *mcp.CallToolR
 	scope, problem := normalizeKnowledgeScope(args.KnowledgeScope)
 	if problem != "" {
 		return textResult(problem, true), nil
+	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
 	}
 	if strings.TrimSpace(args.MessageID) == "" {
 		return textResult("message_id 不能为空（应传短号 m<id>）", true), nil

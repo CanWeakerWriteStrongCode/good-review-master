@@ -42,6 +42,10 @@ func (s *Server) handleInternalDocDownload(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体必须是 JSON {scope, path}"})
 		return
 	}
+	if !s.scopeMatchesPlatformBinding(c, s.harnessStore(), req.Scope) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "scope 不属于当前平台会话绑定的群窗口"})
+		return
+	}
 	data, sha, err := svc.DownloadDocForScope(c.Request.Context(), mcpserver.KnowledgeScope{Scope: req.Scope}, req.Path)
 	if err != nil {
 		status := http.StatusBadGateway
@@ -78,6 +82,10 @@ func (s *Server) handleInternalRepoProxyURL(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16*1024)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体必须是 JSON {scope}"})
+		return
+	}
+	if !s.scopeMatchesPlatformBinding(c, s.harnessStore(), req.Scope) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "scope 不属于当前平台会话绑定的群窗口"})
 		return
 	}
 	base := requestProxyBase(c.Request)
@@ -123,6 +131,10 @@ func (s *Server) handleInternalRepoBranches(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16*1024)
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求体必须是 JSON {scope}"})
+		return
+	}
+	if !s.scopeMatchesPlatformBinding(c, s.harnessStore(), req.Scope) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "scope 不属于当前平台会话绑定的群窗口"})
 		return
 	}
 	list, err := svc.ListProjectBranches(c.Request.Context(), mcpserver.KnowledgeScope{Scope: req.Scope})

@@ -6,6 +6,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"good-review-master/mcpclient"
 	"good-review-master/mcpserver"
 	"good-review-master/onebot"
+	platformsession "good-review-master/platform/session"
 	"good-review-master/projectworkspace"
 	"good-review-master/speech"
 	"good-review-master/telemetry"
@@ -80,9 +82,25 @@ func (a *App) Ctx() context.Context { return a.ctx }
 // Start 启动消息消费、IM 事件入口、Web 管理面板与配置监听，不阻塞。
 // MCP 建连已在 New 中完成（内嵌看图的地址必须参与装配），故这里不再启动它。
 func (a *App) Start() {
-	// 任务指令桥接：workspace.Router 的 #新建任务/#项目查询/... 投给 harness 插件。
+	// 任务指令桥接：workspace.Router 的 #新建任务/#项目查询/... 默认投给本地 harness 插件；
+	// 当 platform.qq_task_enabled=true 时改投平台 Session（OpenSandbox 沙箱内的完整 Super Agent），不依赖本地 DSH。
 	if a.Workspaces != nil && a.Config != nil {
-		a.Workspaces.SetTaskBridge(newHarnessTaskBridge(a.Config, a.Workspaces))
+		if a.Config().Platform.QQTaskEnabled {
+			a.Workspaces.SetTaskBridge(newPlatformQQTaskBridge(a.Config, a.Workspaces, func() (*platformsession.Service, error) {
+				if a.Web == nil {
+					return nil, errors.New("Web 面板未启用，平台会话服务不可用")
+				}
+				return a.Web.PlatformSessionServiceForApp()
+			}))
+			logutil.Info("QQ 群任务已接入平台远程沙箱（本地 DSH 不再拉起）")
+		} else {
+			a.Workspaces.SetTaskBridge(newHarnessTaskBridge(a.Config, a.Workspaces))
+		}
+		// 内嵌 MCP 允许平台沙箱用会话级 pst_ 短期令牌访问（与 McpBuiltinToken 并存）。
+		if a.BuiltinMCP != nil && a.Web != nil {
+			a.BuiltinMCP.SetExtraTokenValidator(a.Web.VerifyPlatformMCPToken)
+			a.BuiltinMCP.SetExtraTokenScopeValidator(a.Web.VerifyPlatformMCPScope)
+		}
 	}
 
 	// 消费循环先起：启动时各工作空间会从共享 state.db 按 workspace_id 恢复最近消息，

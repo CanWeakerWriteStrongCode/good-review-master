@@ -1,0 +1,5 @@
+# 沙箱镜像 Dockerfile 只需要插件源码与 entrypoint 脚本；
+# 白名单忽略其余目录（web/node_modules、.tmp、data 等），避免在 /mnt 下打包近 GB 上下文。
+*
+!plugins/superagent
+!deploy/opensandbox-harness

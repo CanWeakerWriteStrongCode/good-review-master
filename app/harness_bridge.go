@@ -137,69 +137,9 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 		if !cfg().Harness.Enabled {
 			return fmt.Errorf("harness 对接未启用（config.yaml harness.enabled）")
 		}
-		st := workspaces.StateStore()
-		if st == nil {
-			return fmt.Errorf("state.db 不可用")
-		}
-		settings, err := st.EnsureGroupSettings(workspaceID, groupID)
+		payload, err := buildQQTaskPayload(workspaces, workspaceID, event, groupID, command, text)
 		if err != nil {
 			return err
-		}
-		if settings.TaskEnabled != 1 {
-			return fmt.Errorf("本群未开启任务功能")
-		}
-		pg, ok, err := st.ProjectOfGroup(workspaceID, groupID)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("本群还没有关联项目，无法处理任务")
-		}
-		dispatchAllowed := policy.CanDispatch(pg.DispatchAdminsList(), event.UserID)
-		if command != speech.KeywordTaskQuery && !dispatchAllowed {
-			return fmt.Errorf("你没有本群的派活权限")
-		}
-		requesterName := event.UserID
-		if event.Sender != nil && strings.TrimSpace(event.Sender.Nickname) != "" {
-			requesterName = strings.TrimSpace(event.Sender.Nickname)
-		}
-		// 模型侧短引用（计划 5.8）：插件拼根会话提示词用短号，长 ID 只走内部契约。
-		workspaceRef := st.WorkspaceRef(workspaceID)
-		if workspaceRef == "" {
-			workspaceRef = workspaceID
-		}
-		groupRef := st.GroupRef(workspaceID, groupID)
-		if groupRef == "" {
-			groupRef = groupID
-		}
-		projectRef := st.ProjectRef(pg.ProjectID)
-		if projectRef == "" {
-			projectRef = pg.ProjectID
-		}
-		msgRef := st.MessageRef(workspaceID, groupID, event.MessageID)
-		// 把本条任务指令之前的最近 20 条群聊一并带给 super agent，供它理解语境后再派子 Agent。
-		recentMessages := recentGroupChat(st, pg.ProjectID, workspaceID, groupID, msgRef)
-		payload := map[string]any{
-			"workspace_id":      workspaceID,
-			"group_id":          groupID,
-			"project_id":        pg.ProjectID,
-			"command":           command,
-			"text":              text,
-			"requester_id":      event.UserID,
-			"requester_name":    requesterName,
-			"dispatch_allowed":  dispatchAllowed,
-			"source_message_id": event.MessageID,
-			"source_ts":         int64(event.Time),
-			// 短引用
-			"root_id":       state.RootRef(settings.ID),
-			"workspace_ref": workspaceRef,
-			"group_ref":     groupRef,
-			"project_ref":   projectRef,
-			"requester_ref": st.EnsureMemberRef(workspaceID, groupID, event.UserID, requesterName),
-			"msg_ref":       msgRef,
-		}
-		if len(recentMessages) > 0 {
-			payload["recent_messages"] = recentMessages
 		}
 		body, _ := json.Marshal(payload)
 		url := strings.TrimRight(cfg().Harness.PluginURL, "/") + "/qq/inbound"
@@ -228,4 +168,74 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 		}
 		return nil
 	}
+}
+
+// buildQQTaskPayload 构造 QQ 任务指令的插件入参（/qq/inbound 与平台 qq_task Run 共用），
+// 集中做群 task_enabled、项目映射与派活管理员权限校验，并附上模型短引用与最近群聊上下文。
+func buildQQTaskPayload(workspaces *workspace.Manager, workspaceID string, event onebot.Event, groupID, command, text string) (map[string]any, error) {
+	st := workspaces.StateStore()
+	if st == nil {
+		return nil, fmt.Errorf("state.db 不可用")
+	}
+	settings, err := st.EnsureGroupSettings(workspaceID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if settings.TaskEnabled != 1 {
+		return nil, fmt.Errorf("本群未开启任务功能")
+	}
+	pg, ok, err := st.ProjectOfGroup(workspaceID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("本群还没有关联项目，无法处理任务")
+	}
+	dispatchAllowed := policy.CanDispatch(pg.DispatchAdminsList(), event.UserID)
+	if command != speech.KeywordTaskQuery && !dispatchAllowed {
+		return nil, fmt.Errorf("你没有本群的派活权限")
+	}
+	requesterName := event.UserID
+	if event.Sender != nil && strings.TrimSpace(event.Sender.Nickname) != "" {
+		requesterName = strings.TrimSpace(event.Sender.Nickname)
+	}
+	// 模型侧短引用（计划 5.8）：插件拼根会话提示词用短号，长 ID 只走内部契约。
+	workspaceRef := st.WorkspaceRef(workspaceID)
+	if workspaceRef == "" {
+		workspaceRef = workspaceID
+	}
+	groupRef := st.GroupRef(workspaceID, groupID)
+	if groupRef == "" {
+		groupRef = groupID
+	}
+	projectRef := st.ProjectRef(pg.ProjectID)
+	if projectRef == "" {
+		projectRef = pg.ProjectID
+	}
+	msgRef := st.MessageRef(workspaceID, groupID, event.MessageID)
+	// 把本条任务指令之前的最近 20 条群聊一并带给 super agent，供它理解语境后再派子 Agent。
+	recentMessages := recentGroupChat(st, pg.ProjectID, workspaceID, groupID, msgRef)
+	payload := map[string]any{
+		"workspace_id":      workspaceID,
+		"group_id":          groupID,
+		"project_id":        pg.ProjectID,
+		"command":           command,
+		"text":              text,
+		"requester_id":      event.UserID,
+		"requester_name":    requesterName,
+		"dispatch_allowed":  dispatchAllowed,
+		"source_message_id": event.MessageID,
+		"source_ts":         int64(event.Time),
+		// 短引用
+		"root_id":       state.RootRef(settings.ID),
+		"workspace_ref": workspaceRef,
+		"group_ref":     groupRef,
+		"project_ref":   projectRef,
+		"requester_ref": st.EnsureMemberRef(workspaceID, groupID, event.UserID, requesterName),
+		"msg_ref":       msgRef,
+	}
+	if len(recentMessages) > 0 {
+		payload["recent_messages"] = recentMessages
+	}
+	return payload, nil
 }

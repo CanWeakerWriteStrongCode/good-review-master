@@ -90,6 +90,9 @@ func (s *Server) handleListProjectDocs(ctx context.Context, req *mcp.CallToolReq
 	if problem != "" {
 		return textResult(problem, true), nil
 	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
+	}
 	docs, err := dk.ListDocs(ctx, scope, strings.TrimSpace(args.Prefix), args.Limit)
 	if err != nil {
 		return textResult("列出项目云文档失败："+err.Error(), true), nil
@@ -116,6 +119,9 @@ func (s *Server) handleSearchProjectDocs(ctx context.Context, req *mcp.CallToolR
 	scope, problem := normalizeKnowledgeScope(args.KnowledgeScope)
 	if problem != "" {
 		return textResult(problem, true), nil
+	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
 	}
 	if strings.TrimSpace(args.Query) == "" {
 		return textResult("query 不能为空", true), nil
@@ -146,6 +152,9 @@ func (s *Server) handleReadProjectDoc(ctx context.Context, req *mcp.CallToolRequ
 	scope, problem := normalizeKnowledgeScope(args.KnowledgeScope)
 	if problem != "" {
 		return textResult(problem, true), nil
+	}
+	if msg := s.scopeGuardMessage(ctx, scope.Scope); msg != "" {
+		return textResult(msg, true), nil
 	}
 	if strings.TrimSpace(args.Path) == "" {
 		return textResult("path 不能为空", true), nil

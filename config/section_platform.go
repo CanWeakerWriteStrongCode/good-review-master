@@ -23,6 +23,9 @@ type platformSection struct {
 	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
 	// PreviousSecretKeys 历史凭据加密口令（轮换 credential_encryption_key 后保留旧口令用于解密旧密文，轮换完成后清空）。
 	PreviousSecretKeys []string `yaml:"previous_secret_keys"`
+	QQTaskEnabled      bool     `yaml:"qq_task_enabled"`
+	QQTaskTemplateID   string   `yaml:"qq_task_template_id"`
+	QQTaskImage        string   `yaml:"qq_task_image"`
 }
 
 const (
@@ -31,6 +34,7 @@ const (
 	defaultPlatformApp          = "good-review"
 	defaultPlatformSandboxImage = "alpine:latest"
 	defaultPlatformTTLSeconds   = 1800
+	defaultPlatformQQTaskImage  = "good-review/harness-sandbox:latest"
 )
 
 // platformReservedPrefixes 平台 API base_path 不能占用的顶层前缀。
@@ -73,6 +77,11 @@ func (s *platformSection) SetDefaults() {
 	if s.SandboxTTLSeconds <= 0 {
 		s.SandboxTTLSeconds = defaultPlatformTTLSeconds
 	}
+	s.QQTaskTemplateID = strings.TrimSpace(s.QQTaskTemplateID)
+	s.QQTaskImage = strings.TrimSpace(s.QQTaskImage)
+	if s.QQTaskImage == "" {
+		s.QQTaskImage = defaultPlatformQQTaskImage
+	}
 }
 
 func (s *platformSection) Validate() error {
@@ -99,6 +108,17 @@ func (s *platformSection) Validate() error {
 	if s.PublicBaseURL != "" {
 		if err := validateEndpoint("platform.public_base_url", s.PublicBaseURL); err != nil {
 			return err
+		}
+	}
+	if s.QQTaskEnabled {
+		if !s.Enabled {
+			return fmt.Errorf("platform.qq_task_enabled=true 需要同时开启 platform.enabled=true")
+		}
+		if s.Runtime != "opensandbox" {
+			return fmt.Errorf("platform.qq_task_enabled 当前要求 platform.runtime=opensandbox（远程沙箱）")
+		}
+		if strings.TrimSpace(s.PublicBaseURL) == "" {
+			return fmt.Errorf("platform.qq_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
 		}
 	}
 	return nil
@@ -130,6 +150,9 @@ func (s *platformSection) convert() PlatformConf {
 		SandboxImage:       s.SandboxImage,
 		SandboxTTLSeconds:  s.SandboxTTLSeconds,
 		PreviousSecretKeys: cleanPlatformStringList(s.PreviousSecretKeys),
+		QQTaskEnabled:      s.QQTaskEnabled,
+		QQTaskTemplateID:   s.QQTaskTemplateID,
+		QQTaskImage:        s.QQTaskImage,
 	}
 }
 

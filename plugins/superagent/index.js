@@ -43,7 +43,7 @@ const ROOT_RULES = [
   '4) #新建任务/普通派活：用 dispatch_task 启动子代理出计划，完成后用 update_task 记录 plan/doc_name 并置 plan_review，再在群里汇报；收到子代理完成通知后先 update_task 再汇报。',
   '5) #修改任务：在每轮用户消息的【本群进行中任务】里按 doc_name 逐字符全匹配找到对应任务号（如 t12；必要时再调 list_tasks），然后调用 revise_task(task_id, doc_name, feedback) 把意见发给同一个子代理窗口；匹配不到就直接在群里说明没有该文档名的评审中任务，禁止猜测或改动其它任务。',
   '6) #开始任务：同样按 doc_name 全匹配找到任务号后调用 approve_task(task_id, doc_name)；取消用 cancel_task。',
-  '7) 需要核对项目资料或代码时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、群图片读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件和图片，只读不要改）里的相对 path 本地文件；项目云文档（OSS/MinIO）先用 mcp__good-review__list_project_docs / search_project_docs 查清单，要看具体文件用本地工具 download_project_doc（传 path）按需下载到本地 knowledge/docs/，拿到返回的本地 path 后用本地文件工具读取；代码仓库用本地工具 pull_project_code 首次克隆到本地 code/（会自动配置 git 代理 remote，真实凭据由服务端注入，不要试图读取或索取凭据）；之后可直接在 code/ 里用原生 git 命令（git fetch/pull/checkout/merge/add/commit/push 等，远端地址就是代理）；远端分支用 list_project_branches 或 git ls-remote origin；push 也可用原生 git push 或 push_project_code(branch=分支名)，代理只允许推送分支、禁止删除分支、受保护分支会被拒绝，非快进会被远端拒绝；若 git 报认证失败/401 说明代理令牌过期，重新调用 pull_project_code 刷新 remote 令牌；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用云文档 MCP 时只传 scope（取【会话身份】里的 scope 值）；本地工具（download_project_doc / pull_project_code / push_project_code / list_project_branches）都不用传 scope（自动识别当前会话身份）；资料里没有的内容就如实说没有，禁止编造。',
+  '7) 需要核对项目资料或代码时：群聊历史用 mcp__good-review__search_project_messages / get_message_context；群文件、群图片先读当前工作区 cwd 下 knowledge/manifest.json（只索引群文件和图片，只读不要改）获取清单，若对应相对 path 的本地文件已存在直接读，不存在（如远程沙箱按需模式）则用本地工具 download_group_file(path) 下载到本地后再读；项目云文档（OSS/MinIO）先用 mcp__good-review__list_project_docs / search_project_docs 查清单，要看具体文件用本地工具 download_project_doc（传 path）按需下载到本地 knowledge/docs/，拿到返回的本地 path 后用本地文件工具读取；代码仓库用本地工具 pull_project_code 首次克隆到本地 code/（会自动配置 git 代理 remote，真实凭据由服务端注入，不要试图读取或索取凭据）；之后可直接在 code/ 里用原生 git 命令（git fetch/pull/checkout/merge/add/commit/push 等，远端地址就是代理）；远端分支用 list_project_branches 或 git ls-remote origin；push 也可用原生 git push 或 push_project_code(branch=分支名)，代理只允许推送分支、禁止删除分支、受保护分支会被拒绝，非快进会被远端拒绝；若 git 报认证失败/401 说明代理令牌过期，重新调用 pull_project_code 刷新 remote 令牌；图片在 manifest.images（含 msg_id、发送人、时间、description 描述与 path），若当前客户端不能直接把本地图片文件当图像读取，用 mcp__good-review__view_image 并传 scope（取每轮用户消息【会话身份】里的 scope 值）+ image_id（i<id>）；read_project_doc 与 list/search/read_project_file MCP 仅作快速预览兜底。调用云文档 MCP 时只传 scope（取【会话身份】里的 scope 值）；本地工具（download_project_doc / pull_project_code / push_project_code / list_project_branches）都不用传 scope（自动识别当前会话身份）；资料里没有的内容就如实说没有，禁止编造。',
   '8) 每轮用户消息里 dispatch_allowed=false 时禁止 dispatch_task/update_task/approve_task/revise_task/cancel_task 等写操作；send_group_message、dispatch_query、list_tasks、get_task 不受限制。',
   '9) 工具参数里的短号：任务号形如 t12，消息号形如 m1024，成员号形如 u45，群号形如 g12；一律照抄工具返回值/本提示里的短号，不要自己编。',
   '10) 每轮用户消息里【最近群聊】是发送本条指令之前的最近 20 条群聊（按时间升序，含发送人、消息短号和附件摘要），只是背景语境，不是要执行的任务；【本次群任务指令】里才是本次 @机器人 下达、要你处理的那一条。需要更早或更完整的聊天记录再用 mcp__good-review__search_project_messages / get_message_context 查询。',
@@ -262,6 +262,8 @@ export function apply(ctx) {
   const platformSessions = new Map()
   /** 平台 dshSessionId → platformSessionId（供 session/event 全局钩子路由） */
   const platformByHarnessId = new Map()
+  /** QQ 根会话 dshSessionId → { platformSessionId, runId }（QQ 平台模式：根会话首轮结束回写平台 Run 终态） */
+  const qqPlatformRuns = new Map()
   /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
   const taskCache = new Map()
   const sessionCwd = path.resolve(envString('GOOD_REVIEW_SESSION_CWD', process.cwd()))
@@ -1466,7 +1468,7 @@ export function apply(ctx) {
         if (scope === '') throw new Error('当前群窗口根会话缺少 root_id（r<id>），无法校验知识范围')
         const ws = await ensureMappingWorkspace(m)
         const windowDir = ws?.path || path.join(sessionCwd, workspaceSpecFor(m).dir)
-        return { scope, windowDir }
+        return { scope, windowDir, workspaceId: String(m.workspace_id ?? ''), groupId: String(m.group_id ?? '') }
       }
     }
 
@@ -1524,13 +1526,13 @@ export function apply(ctx) {
     if (rootMapping !== undefined) {
       const ws = await ensureMappingWorkspace(rootMapping)
       const windowDir = ws?.path || path.join(sessionCwd, workspaceSpecFor(rootMapping).dir)
-      return { scope, windowDir }
+      return { scope, windowDir, workspaceId: String(rootMapping.workspace_id || workspaceId), groupId: String(rootMapping.group_id || groupId) }
     }
     if (workspaceId === '' || groupId === '') throw new Error('子代理所属群窗口信息不完整，无法定位工作目录')
     const dirSpec = workspaceSpecFor({ workspace_id: workspaceId, project_id: projectId, group_id: groupId })
     const dir = path.join(sessionCwd, dirSpec.dir)
     fs.mkdirSync(dir, { recursive: true })
-    return { scope, windowDir: dir }
+    return { scope, windowDir: dir, workspaceId, groupId }
   }
 
   ctx.tools.register(defineTool({
@@ -1591,6 +1593,74 @@ export function apply(ctx) {
           changed,
           message: changed ? '已下载到当前工作目录，请用本地文件工具按 path 读取' : '本地已有相同内容副本，可直接用本地文件工具按 path 读取',
         })
+      })
+    },
+  }), {})
+
+  ctx.tools.register(defineTool({
+    name: 'download_group_file',
+    description: '按需下载群文件或群图片（来自 knowledge/manifest.json 的 files / images 条目）到当前群窗口目录。用于远程沙箱等本地没有预同步群文件副本的环境：先读 knowledge/manifest.json 取 path（knowledge/files/... 或 knowledge/images/...），传给本工具下载，再用本地文件工具读取。身份由系统自动校验，不需要也不接受 scope。',
+    parameters: {
+      path: { type: 'string', required: true, description: 'manifest.json 条目里的相对 path，形如 knowledge/files/f1_xxx.md 或 knowledge/images/i1_xxx.png' },
+      refresh: { type: 'boolean', description: '可选：true 强制重新下载覆盖本地文件；默认 false（本地已有文件直接复用）' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const info = await resolveCallerPullContext(exec)
+      const relPath = String(args.path ?? '').trim()
+      if (relPath === '' || relPath.includes('\\') || relPath.startsWith('/') || relPath.includes('..')) {
+        throw new Error('path 必须是 knowledge/manifest.json 中的相对 path（knowledge/files/... 或 knowledge/images/...）')
+      }
+      if (!relPath.startsWith('knowledge/files/') && !relPath.startsWith('knowledge/images/')) {
+        throw new Error('仅支持下载 knowledge/files/ 或 knowledge/images/ 下的资料，请使用 manifest.json 中的 path')
+      }
+      const dest = assertInsideDir(info.windowDir, path.resolve(info.windowDir, relPath))
+      if (info.workspaceId === '' || info.groupId === '') {
+        throw new Error('无法确定当前群窗口的 workspace_id / group_id')
+      }
+      if (args.refresh !== true) {
+        try {
+          const st = fs.statSync(dest)
+          if (st.isFile()) {
+            return JSON.stringify({
+              ok: true,
+              path: toPosixPath(path.relative(info.windowDir, dest)),
+              abs_path: dest,
+              size: st.size,
+              changed: false,
+              message: '本地已有副本，可直接用本地文件工具按 path 读取（如需更新传 refresh=true）',
+            })
+          }
+        } catch { /* 本地不存在则拉取 */ }
+      }
+      const qs = new URLSearchParams({ workspace_id: info.workspaceId, group_id: info.groupId, path: relPath })
+      let response
+      try {
+        response = await fetch(`${goBaseUrl()}/internal/knowledge/group-file?${qs.toString()}`, {
+          method: 'GET',
+          headers: { ...(harnessToken() === '' ? {} : { authorization: `Bearer ${harnessToken()}` }) },
+          signal: exec?.signal,
+        })
+      } catch (err) {
+        throw new Error(`连接 good-review 群资料下载接口失败：${err?.message ?? String(err)}`)
+      }
+      if (!response.ok) {
+        let msg = `HTTP ${response.status}`
+        try {
+          const data = await response.json()
+          if (data?.error) msg = String(data.error)
+        } catch { /* ignore non-json */ }
+        throw new Error(`下载群文件/图片失败：${msg}`)
+      }
+      const buf = Buffer.from(await response.arrayBuffer())
+      writeFileAtomicLocal(dest, buf)
+      return JSON.stringify({
+        ok: true,
+        path: toPosixPath(path.relative(info.windowDir, dest)),
+        abs_path: dest,
+        size: buf.length,
+        changed: true,
+        message: '已下载到当前群窗口目录，请用本地文件工具按 path 读取',
       })
     },
   }), {})
@@ -1897,6 +1967,120 @@ export function apply(ctx) {
   // ---------- HTTP 入口 ----------
   const port = Number.parseInt(envString('GOOD_REVIEW_PLUGIN_PORT', '19300'), 10) || 19300
   const pluginBuild = envString('GOOD_REVIEW_PLUGIN_BUILD', '')
+  /** 沙箱按需模式下，把当前群的最新资料索引（群文件/群图片清单）拉到窗口目录 knowledge/manifest.json。 */
+  async function syncGroupManifestForSandbox(mapping) {
+    const wsId = String(mapping.workspace_id ?? '').trim()
+    const groupId = String(mapping.group_id ?? '').trim()
+    if (wsId === '' || groupId === '') return
+    const qs = new URLSearchParams({ workspace_id: wsId, group_id: groupId })
+    const data = await goRequest(`/internal/knowledge/group-manifest?${qs.toString()}`)
+    const ws = await ensureMappingWorkspace(mapping)
+    const windowDir = ws?.path || path.join(sessionCwd, workspaceSpecFor(mapping).dir)
+    writeFileAtomicLocal(path.join(windowDir, 'knowledge', 'manifest.json'), JSON.stringify(data, null, 2) + '\n')
+  }
+
+  /** QQ 群任务投递共用处理：HTTP /qq/inbound 与平台轮询（kind=qq_task）共用，保留完整 Super Agent 逻辑。 */
+  async function handleQQInboundBody(body, platformRun = null) {
+    const workspaceId = String(body.workspace_id ?? '').trim()
+    const groupId = String(body.group_id ?? '').trim()
+    const text = String(body.text ?? '').trim()
+    if (workspaceId === '' || groupId === '' || text === '') {
+      return { status: 400, body: { accepted: false, error: 'workspace_id、group_id、text 必填' } }
+    }
+    // 拉一次群配置/项目映射；映射信息同时用于工具与子代理上下文。
+    let settings = {}
+    try {
+      settings = await goSettings(workspaceId, groupId)
+    } catch (error) {
+      ctx.logger?.warn?.(`superagent: 读取群配置失败：${String(error?.message ?? error)}`)
+    }
+    const fallbackProjectId = String(body.project_id ?? '').trim()
+    const mapping = await ensureRootSession(workspaceId, groupId, fallbackProjectId, settings)
+    applySettingsToMapping(mapping, settings, fallbackProjectId)
+    if (mapping.session_id) await bindSessionToWorkspace(mapping, mapping.session_id)
+    if (body.dispatch_allowed !== undefined) mapping.dispatch_allowed = Boolean(body.dispatch_allowed)
+    mapping.requester_id = String(body.requester_id ?? mapping.requester_id ?? '')
+    mapping.requester_name = String(body.requester_name ?? mapping.requester_name ?? '')
+    mapping.requester_ref = String(body.requester_ref ?? '')
+    mapping.msg_ref = String(body.msg_ref ?? '')
+    mapping.source_message_id = String(body.source_message_id ?? '')
+    for (const key of ['root_id', 'workspace_ref', 'group_ref', 'project_ref']) {
+      if (typeof body[key] === 'string' && body[key] !== '') mapping[key] = body[key]
+    }
+    const agent = ctx.agents.get(mapping.session_id)
+    if (agent === undefined) {
+      return { status: 500, body: { accepted: false, error: '根会话不可用' } }
+    }
+    if (platformRun !== null) {
+      const existing = qqPlatformRuns.get(mapping.session_id)
+      if (existing !== undefined && existing.runId !== platformRun.runId) {
+        return { status: 409, body: { accepted: false, error: '群根会话上一轮平台任务尚未结束' } }
+      }
+      try {
+        await syncGroupManifestForSandbox(mapping)
+      } catch (error) {
+        ctx.logger?.warn?.(`superagent: 同步群资料索引到沙箱失败（不阻断任务）：${String(error?.message ?? error)}`)
+      }
+      // 先登记映射再 followup：避免极快结束的 turn 在映射建立前触发 turn/end 漏报平台 Run 终态。
+      qqPlatformRuns.set(mapping.session_id, {
+        platformSessionId: platformRun.platformSessionId,
+        runId: platformRun.runId,
+      })
+    }
+    setTitle(agent, mapping)
+    const taskSummary = await activeTasksSummary(mapping)
+    // 模型侧提示词只用短号（计划 5.8）：本地表自增 id，长 ID 不进上下文；scope 就是根会话号 r<id>。
+    const identityLine = [
+      `scope=${mapping.root_id || ''}`,
+      `root_id=${mapping.root_id || ''}`,
+      `workspace_id=${mapping.workspace_ref || workspaceId}`,
+      `group_id=${mapping.group_ref || groupId}`,
+      `project_id=${mapping.project_ref || mapping.project_id || ''}`,
+    ].join('; ')
+    const requesterRef = mapping.requester_ref ? `（${mapping.requester_ref}）` : ''
+    const recentChat = formatRecentMessages(body.recent_messages)
+    const recentCount = recentChat === '' ? 0 : recentChat.split('\n').length
+    const command = String(body.command ?? '').trim()
+    const currentRef = String(mapping.msg_ref ?? '').trim()
+    const currentSender = String(mapping.requester_name ?? '').trim() || '未知成员'
+    const currentSenderRef = String(mapping.requester_ref ?? '').trim()
+    const currentHead = [
+      currentRef === '' ? '' : `[${currentRef}]`,
+      formatClock(body.source_ts),
+      currentSenderRef === '' ? currentSender : `${currentSender}(${currentSenderRef})`,
+    ].filter(part => part !== '').join(' ')
+    const currentInstruction = `${currentHead}：${[command, text].filter(Boolean).join(' ')}`
+    // 静态角色与规则已由系统提示词注入（superagent:root-rules），每轮只发动态上下文和群友正文。
+    const promptText = [
+      taskSummary,
+      '',
+      `【会话身份】${identityLine}`,
+      '',
+      `【群任务指令】command=${command}; task_enabled=${settings.task_enabled ?? true}`,
+      `发起人：${body.requester_name ?? ''}${requesterRef} dispatch_allowed=${mapping.dispatch_allowed}`,
+      `原消息 msg_id=${mapping.msg_ref || ''}`,
+      ...(recentCount === 0 ? [] : [
+        '',
+        `【最近群聊（本条指令之前的最近 ${recentCount} 条，按时间升序）】`,
+        recentChat,
+      ]),
+      '',
+      '【本次群任务指令（@机器人 下达，本次要处理的就是这一条；上方【最近群聊】只是背景上下文）】',
+      currentInstruction,
+      '【本次群任务指令结束】',
+    ].join('\n')
+    try {
+      agent.followup(createUserMessage({
+        content: [{ type: 'text', text: promptText }],
+        source: { kind: 'user' },
+      }))
+    } catch (error) {
+      if (platformRun !== null) qqPlatformRuns.delete(mapping.session_id)
+      throw error
+    }
+    return { status: 200, body: { accepted: true, session_id: mapping.session_id } }
+  }
+
   // 平台 Run 投递共用处理：HTTP /platform/inbound 推送与 GOOD_REVIEW_PLATFORM_POLL 轮询领取共用。
   async function handlePlatformInboundBody(body) {
     const runId = String(body.run_id ?? '').trim()
@@ -1950,6 +2134,21 @@ export function apply(ctx) {
       })
       if (data?.claimed && data?.run_id) {
         try {
+          if (data.kind === 'qq_task') {
+            const inputObj = data.input && typeof data.input === 'object' ? data.input : {}
+            const qqBody = inputObj.qq && typeof inputObj.qq === 'object' ? inputObj.qq : {}
+            const out = await handleQQInboundBody(qqBody, { platformSessionId, runId: data.run_id })
+            if (out.status !== 200) {
+              await goWrite('/internal/platform/events', {
+                body: {
+                  session_id: platformSessionId, run_id: data.run_id,
+                  type: 'run.failed', error: out.body?.error ?? 'QQ 任务投递失败',
+                },
+                label: 'QQ 平台任务领取投递失败',
+              }).catch(() => {})
+            }
+            return
+          }
           const out = await handlePlatformInboundBody({
             run_id: data.run_id,
             session_id: data.session_id || platformSessionId,
@@ -2014,85 +2213,8 @@ export function apply(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/qq/inbound') {
         const body = await readBody(req)
-        const workspaceId = String(body.workspace_id ?? '').trim()
-        const groupId = String(body.group_id ?? '').trim()
-        const text = String(body.text ?? '').trim()
-        if (workspaceId === '' || groupId === '' || text === '') {
-          sendJson(res, 400, { accepted: false, error: 'workspace_id、group_id、text 必填' })
-          return
-        }
-        // 拉一次群配置/项目映射；映射信息同时用于工具与子代理上下文。
-        let settings = {}
-        try {
-          settings = await goSettings(workspaceId, groupId)
-        } catch (error) {
-          ctx.logger?.warn?.(`superagent: 读取群配置失败：${String(error?.message ?? error)}`)
-        }
-        const fallbackProjectId = String(body.project_id ?? '').trim()
-        const mapping = await ensureRootSession(workspaceId, groupId, fallbackProjectId, settings)
-        applySettingsToMapping(mapping, settings, fallbackProjectId)
-        if (mapping.session_id) await bindSessionToWorkspace(mapping, mapping.session_id)
-        if (body.dispatch_allowed !== undefined) mapping.dispatch_allowed = Boolean(body.dispatch_allowed)
-        mapping.requester_id = String(body.requester_id ?? mapping.requester_id ?? '')
-        mapping.requester_name = String(body.requester_name ?? mapping.requester_name ?? '')
-        mapping.requester_ref = String(body.requester_ref ?? '')
-        mapping.msg_ref = String(body.msg_ref ?? '')
-        mapping.source_message_id = String(body.source_message_id ?? '')
-        for (const key of ['root_id', 'workspace_ref', 'group_ref', 'project_ref']) {
-          if (typeof body[key] === 'string' && body[key] !== '') mapping[key] = body[key]
-        }
-        const agent = ctx.agents.get(mapping.session_id)
-        if (agent === undefined) {
-          sendJson(res, 500, { accepted: false, error: '根会话不可用' })
-          return
-        }
-        setTitle(agent, mapping)
-        const taskSummary = await activeTasksSummary(mapping)
-        // 模型侧提示词只用短号（计划 5.8）：本地表自增 id，长 ID 不进上下文；scope 就是根会话号 r<id>。
-        const identityLine = [
-          `scope=${mapping.root_id || ''}`,
-          `root_id=${mapping.root_id || ''}`,
-          `workspace_id=${mapping.workspace_ref || workspaceId}`,
-          `group_id=${mapping.group_ref || groupId}`,
-          `project_id=${mapping.project_ref || mapping.project_id || ''}`,
-        ].join('; ')
-        const requesterRef = mapping.requester_ref ? `（${mapping.requester_ref}）` : ''
-        const recentChat = formatRecentMessages(body.recent_messages)
-        const recentCount = recentChat === '' ? 0 : recentChat.split('\n').length
-        const command = String(body.command ?? '').trim()
-        const currentRef = String(mapping.msg_ref ?? '').trim()
-        const currentSender = String(mapping.requester_name ?? '').trim() || '未知成员'
-        const currentSenderRef = String(mapping.requester_ref ?? '').trim()
-        const currentHead = [
-          currentRef === '' ? '' : `[${currentRef}]`,
-          formatClock(body.source_ts),
-          currentSenderRef === '' ? currentSender : `${currentSender}(${currentSenderRef})`,
-        ].filter(part => part !== '').join(' ')
-        const currentInstruction = `${currentHead}：${[command, text].filter(Boolean).join(' ')}`
-        // 静态角色与规则已由系统提示词注入（superagent:root-rules），每轮只发动态上下文和群友正文。
-        const promptText = [
-          taskSummary,
-          '',
-          `【会话身份】${identityLine}`,
-          '',
-          `【群任务指令】command=${command}; task_enabled=${settings.task_enabled ?? true}`,
-          `发起人：${body.requester_name ?? ''}${requesterRef} dispatch_allowed=${mapping.dispatch_allowed}`,
-          `原消息 msg_id=${mapping.msg_ref || ''}`,
-          ...(recentCount === 0 ? [] : [
-            '',
-            `【最近群聊（本条指令之前的最近 ${recentCount} 条，按时间升序）】`,
-            recentChat,
-          ]),
-          '',
-          '【本次群任务指令（@机器人 下达，本次要处理的就是这一条；上方【最近群聊】只是背景上下文）】',
-          currentInstruction,
-          '【本次群任务指令结束】',
-        ].join('\n')
-        agent.followup(createUserMessage({
-          content: [{ type: 'text', text: promptText }],
-          source: { kind: 'user' },
-        }))
-        sendJson(res, 200, { accepted: true, session_id: mapping.session_id })
+        const out = await handleQQInboundBody(body)
+        sendJson(res, out.status, out.body)
         return
       }
       if (req.method === 'POST' && url.pathname === '/qq/cancel') {
@@ -2180,20 +2302,34 @@ export function apply(ctx) {
       const state = turnReplies.get(sessionId)
       turnReplies.delete(sessionId)
       const mapping = bySession.get(sessionId)
-      if (state === undefined || state.calledSend || state.text === '' || mapping === undefined) return
-      ctx.logger?.info?.(`superagent: 根会话 ${sessionId} 本轮没有调用 send_group_message，自动把结论发回群`)
-      void goWrite('/internal/qq/send', {
-        method: 'POST',
-        body: {
-          workspace_id: mapping.workspace_id,
-          group_id: mapping.group_id,
-          text: state.text,
-          ...(mapping.source_message_id ? { reply_to: mapping.source_message_id } : {}),
-        },
-        label: '群消息兜底',
-      }).catch(error => {
-        ctx.logger?.warn?.(`superagent: 群回复兜底失败：${String(error?.message ?? error)}`)
-      })
+      if (state !== undefined && !state.calledSend && state.text !== '' && mapping !== undefined) {
+        ctx.logger?.info?.(`superagent: 根会话 ${sessionId} 本轮没有调用 send_group_message，自动把结论发回群`)
+        void goWrite('/internal/qq/send', {
+          method: 'POST',
+          body: {
+            workspace_id: mapping.workspace_id,
+            group_id: mapping.group_id,
+            text: state.text,
+            ...(mapping.source_message_id ? { reply_to: mapping.source_message_id } : {}),
+          },
+          label: '群消息兜底',
+        }).catch(error => {
+          ctx.logger?.warn?.(`superagent: 群回复兜底失败：${String(error?.message ?? error)}`)
+        })
+      }
+      // QQ 平台模式：根会话首轮 turn 结束即把对应平台 Run 置为终态（后续由子代理回调触发的轮次继续走 QQ 工具/群消息汇报）。
+      const qqRun = qqPlatformRuns.get(sessionId)
+      if (qqRun !== undefined) {
+        qqPlatformRuns.delete(sessionId)
+        const turnError = event.data?.error ? String(event.data?.error?.message ?? event.data?.error) : ''
+        void goWrite('/internal/platform/events', {
+          body: turnError !== ''
+            ? { session_id: qqRun.platformSessionId, run_id: qqRun.runId, type: 'run.failed', error: turnError, harness_session_id: sessionId }
+            : { session_id: qqRun.platformSessionId, run_id: qqRun.runId, type: 'run.completed', text: state?.text ?? '', harness_session_id: sessionId },
+          dedupeKey: `qq-platform-end:${qqRun.runId}`,
+          label: turnError !== '' ? 'QQ 平台任务失败事件' : 'QQ 平台任务完成事件',
+        }).catch(error => ctx.logger?.warn?.(`superagent: QQ 平台任务终态回传失败：${String(error?.message ?? error)}`))
+      }
     }
   }
   ctx.on?.('session/event', observeTurnEvent, { global: true })

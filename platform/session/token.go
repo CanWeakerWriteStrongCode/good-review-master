@@ -49,6 +49,27 @@ func (s *Service) VerifyInternalToken(token, expectedSessionID string) bool {
 	return hmac.Equal([]byte(strings.ToLower(sig)), []byte(want))
 }
 
+// SessionIDFromInternalToken 从未验证的 pst_ 令牌里提取绑定的 session_id（仅用于先找到会话，随后必须再调 VerifyInternalToken 验签）。
+func (s *Service) SessionIDFromInternalToken(token string) (string, bool) {
+	token = strings.TrimSpace(token)
+	if !strings.HasPrefix(token, "pst_") {
+		return "", false
+	}
+	enc, _, ok := strings.Cut(strings.TrimPrefix(token, "pst_"), ".")
+	if !ok || enc == "" {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		return "", false
+	}
+	gotSession, _, ok := strings.Cut(string(raw), ".")
+	if !ok || strings.TrimSpace(gotSession) == "" {
+		return "", false
+	}
+	return gotSession, true
+}
+
 func (s *Service) signInternalPayload(payload string) string {
 	var key []byte
 	if s.broker != nil {

@@ -240,6 +240,7 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		DefaultApp:    cfg.Platform.DefaultApp,
 		WorkspaceRoot: root,
 		Quota:         quotaSvc,
+		SerializePull: cfg.Platform.Runtime == "opensandbox",
 	})
 	s.platformSessionSvc = svc
 	if cfg.Platform.Runtime == "opensandbox" {
@@ -329,5 +330,31 @@ func (s *Server) handleInternalPlatformClaimRun(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"claimed": true, "run_id": claim.RunID, "session_id": claim.SessionID,
 		"prompt": claim.Prompt, "cwd": claim.Cwd, "harness_session_id": claim.HarnessSessionID,
+		"kind": claim.Kind, "input": claim.Input,
 	})
+}
+
+// PlatformSessionServiceForApp 供 app 层（如 QQ 任务平台桥接）获取共享的平台会话服务。
+func (s *Server) PlatformSessionServiceForApp() (*platformsession.Service, error) {
+	st := s.platformStoreRef()
+	if st == nil || !s.cfg().Platform.Enabled {
+		return nil, errors.New("平台未启用或存储未初始化")
+	}
+	return s.getPlatformService(st), nil
+}
+
+// VerifyPlatformMCPToken 校验平台会话短期 pst_ 令牌（用于内嵌 MCP 允许 QQ 群沙箱访问）。
+// 仅开放绑定了 QQ 群窗口元数据且未停止的平台会话令牌；普通平台会话没有群窗口知识权限。
+func (s *Server) VerifyPlatformMCPToken(rawToken string) bool {
+	_, ok := s.platformQQBindingForToken(context.Background(), strings.TrimSpace(rawToken))
+	return ok
+}
+
+// VerifyPlatformMCPScope 供内嵌 MCP 校验 pst_ 令牌调用工具时传入的 scope（r<id>/t<id>）属于其绑定群窗口。
+func (s *Server) VerifyPlatformMCPScope(rawToken, scope string) bool {
+	b, ok := s.platformQQBindingForToken(context.Background(), strings.TrimSpace(rawToken))
+	if !ok {
+		return false
+	}
+	return scopeAllowedForBinding(context.Background(), s.platformStoreRef(), b, scope)
 }

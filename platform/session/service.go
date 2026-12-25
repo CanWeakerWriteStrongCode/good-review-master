@@ -39,6 +39,8 @@ type Options struct {
 	DefaultApp    string
 	WorkspaceRoot string
 	Quota         *platformquota.Service // 可选：P5 多租户配额与停用状态校验
+	// SerializePull 拉取模式下严格串行领取：仅当当前没有 running/waiting_input 的 Run 时才领取下一个 queued Run。
+	SerializePull bool
 }
 
 // BridgeEvent 桥接器（插件）回传给控制面的事件。
@@ -70,6 +72,7 @@ type Service struct {
 	defaultApp    string
 	workspaceRoot string
 	quota         *platformquota.Service
+	serializePull bool
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -105,6 +108,7 @@ func NewService(opts Options) *Service {
 		defaultApp:    opts.DefaultApp,
 		workspaceRoot: opts.WorkspaceRoot,
 		quota:         opts.Quota,
+		serializePull: opts.SerializePull,
 		locks:         make(map[string]*sync.Mutex),
 		subs:          make(map[string]map[chan state.PlatformSessionEvent]struct{}),
 	}
@@ -119,6 +123,12 @@ type CreateSessionOptions struct {
 	ExternalRef string
 	TemplateID  string
 	Metadata    map[string]any
+	// Image / Entrypoint：未指定 TemplateID 时覆盖默认沙箱镜像与入口命令（传了 TemplateID 则以模板为准，除非显式非空覆盖）。
+	Image      string
+	Entrypoint []string
+	// ExtraEnvFunc 按会话 ID 生成额外环境变量，在模板 env 与 envForSession 之后合并（优先级最高）。
+	// 适合注入仅本次会话有效的短期令牌、模型/知识 MCP 连接参数等，不必把密钥写进模板库。
+	ExtraEnvFunc func(sessionID string) map[string]string
 }
 
 // CreateSession 按 (tenant, app, session_key) 幂等创建/复用会话并准备本地沙箱工作区。
@@ -158,11 +168,25 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		tspec.Metadata = map[string]string{"tenant_id": tenantID, "app_id": appID}
 		spec = tspec
 	}
+	if opts.Image != "" {
+		spec.Image = opts.Image
+	}
+	if len(opts.Entrypoint) > 0 {
+		spec.Entrypoint = opts.Entrypoint
+	}
 	if s.envForSession != nil {
 		if spec.Env == nil {
 			spec.Env = map[string]string{}
 		}
 		for k, v := range s.envForSession(sessionID) {
+			spec.Env[k] = v
+		}
+	}
+	if opts.ExtraEnvFunc != nil {
+		if spec.Env == nil {
+			spec.Env = map[string]string{}
+		}
+		for k, v := range opts.ExtraEnvFunc(sessionID) {
 			spec.Env[k] = v
 		}
 	}
@@ -638,6 +662,9 @@ type ClaimResult struct {
 	Prompt           string `json:"prompt"`
 	Cwd              string `json:"cwd,omitempty"`
 	HarnessSessionID string `json:"harness_session_id,omitempty"`
+	// Kind / Input 透传 Run input（如 kind="qq_task" 时携带 input.qq 原始群任务载荷）。
+	Kind  string         `json:"kind,omitempty"`
+	Input map[string]any `json:"input,omitempty"`
 }
 
 // ClaimNextRun 原子领取会话的下一个 queued Run 并置为 running（拉取模式桥接核心）。
@@ -652,7 +679,12 @@ func (s *Service) ClaimNextRun(ctx context.Context, sessionID string) (ClaimResu
 	if sess.Status == state.PlatformSessionStopped || sess.Status == state.PlatformSessionFailed {
 		return ClaimResult{}, false, nil
 	}
-	run, ok, err := s.store.ClaimNextQueuedPlatformRun(ctx, sessionID)
+	var run state.PlatformRun
+	if s.serializePull {
+		run, ok, err = s.store.ClaimNextQueuedPlatformRunIfIdle(ctx, sessionID)
+	} else {
+		run, ok, err = s.store.ClaimNextQueuedPlatformRun(ctx, sessionID)
+	}
 	if err != nil || !ok {
 		return ClaimResult{}, false, err
 	}
@@ -660,9 +692,11 @@ func (s *Service) ClaimNextRun(ctx context.Context, sessionID string) (ClaimResu
 	_ = s.emit(ctx, sessionID, run.ID, "run.started", map[string]any{"run_id": run.ID})
 	var input map[string]any
 	_ = json.Unmarshal([]byte(run.InputJSON), &input)
+	kind, _ := input["kind"].(string)
 	return ClaimResult{
 		RunID: run.ID, SessionID: sessionID, Prompt: extractPrompt(input),
 		Cwd: sess.WorkspaceDir, HarnessSessionID: sess.HarnessSessionID,
+		Kind: strings.TrimSpace(kind), Input: input,
 	}, true, nil
 }
 

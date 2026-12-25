@@ -24,11 +24,11 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 			return
 		}
 		token := strings.TrimSpace(s.cfg().HarnessToken)
-		if token == "" {
+		if token == "" && !s.cfg().Platform.Enabled {
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "harness_token 未配置"})
 			return
 		}
-		if strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ") != token {
+		if !s.authorizeHarnessInternal(c) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
@@ -46,6 +46,8 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 	g.POST("/knowledge/doc/download", s.handleInternalDocDownload)
 	g.POST("/knowledge/repo/proxy-url", s.handleInternalRepoProxyURL)
 	g.POST("/knowledge/repo/branches", s.handleInternalRepoBranches)
+	g.GET("/knowledge/group-manifest", s.handleInternalGroupManifest)
+	g.GET("/knowledge/group-file", s.handleInternalGroupFile)
 	g.POST("/platform/events", s.handleInternalPlatformEvent)
 	g.POST("/platform/runs/claim", s.handleInternalPlatformClaimRun)
 }
@@ -106,6 +108,9 @@ func (s *Server) handleInternalQQSessions(c *gin.Context) {
 				item.ProjectName = p.Name
 			}
 		}
+		if b, isPlatform := s.platformBindingFromCtx(c); isPlatform && (row.WorkspaceID != b.WorkspaceID || row.GroupID != b.GroupID) {
+			continue
+		}
 		out = append(out, item)
 	}
 	c.JSON(http.StatusOK, gin.H{"sessions": out})
@@ -126,6 +131,9 @@ func (s *Server) handleInternalQQSessionSave(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "workspace_id、group_id、session_id 必填"})
 		return
 	}
+	if s.denyIfGroupOutsideBinding(c, req.WorkspaceID, req.GroupID) {
+		return
+	}
 	if err := st.SetHarnessSession(req.WorkspaceID, req.GroupID, req.SessionID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -143,6 +151,9 @@ func (s *Server) handleInternalQQSettings(c *gin.Context) {
 	groupID := strings.TrimSpace(c.Query("group_id"))
 	if wsID == "" || groupID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "workspace_id 与 group_id 必填"})
+		return
+	}
+	if s.denyIfGroupOutsideBinding(c, wsID, groupID) {
 		return
 	}
 	settings, err := st.EnsureGroupSettings(wsID, groupID)
@@ -202,6 +213,9 @@ func (s *Server) handleInternalQQSend(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.GroupID) == "" || strings.TrimSpace(req.Text) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "group_id 与 text 必填"})
+		return
+	}
+	if s.denyIfGroupOutsideBinding(c, req.WorkspaceID, req.GroupID) {
 		return
 	}
 	if s.obClient == nil {
@@ -289,6 +303,20 @@ func (s *Server) handleInternalTaskSync(c *gin.Context) {
 			in.TaskID = existing.TaskID
 		}
 	}
+	if _, isPlatform := s.platformBindingFromCtx(c); isPlatform {
+		if in.TaskID != "" {
+			existing, found, err := st.GetTask(in.TaskID)
+			if err != nil || !found {
+				c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
+				return
+			}
+			if s.denyIfTaskOutsideBinding(c, existing) {
+				return
+			}
+		} else if s.denyIfGroupOutsideBinding(c, in.WorkspaceID, in.GroupID) {
+			return
+		}
+	}
 	task, err := st.UpsertTaskFromHarness(in)
 	if err != nil {
 		if errors.Is(err, state.ErrTaskSourceConflict) {
@@ -335,6 +363,16 @@ func (s *Server) handleInternalTaskEvent(c *gin.Context) {
 		}
 		taskID = task.TaskID
 	}
+	if _, isPlatform := s.platformBindingFromCtx(c); isPlatform {
+		t, found, err := st.GetTask(taskID)
+		if err != nil || !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
+			return
+		}
+		if s.denyIfTaskOutsideBinding(c, t) {
+			return
+		}
+	}
 	if err := st.AppendTaskEvent(taskID, req.Kind, req.Detail); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -361,6 +399,9 @@ func (s *Server) handleInternalTaskGet(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
 		return
 	}
+	if s.denyIfTaskOutsideBinding(c, task) {
+		return
+	}
 	artifacts, _ := st.ListTaskArtifacts(task.TaskID)
 	c.JSON(http.StatusOK, gin.H{"task": task, "artifacts": artifacts})
 }
@@ -377,6 +418,17 @@ func (s *Server) handleInternalTaskList(c *gin.Context) {
 	}
 	if status := strings.TrimSpace(c.Query("status")); status != "" {
 		filter.Statuses = []string{status}
+	}
+	if b, isPlatform := s.platformBindingFromCtx(c); isPlatform {
+		if filter.WorkspaceID == "" {
+			filter.WorkspaceID = b.WorkspaceID
+		}
+		if filter.GroupID == "" {
+			filter.GroupID = b.GroupID
+		}
+		if s.denyIfGroupOutsideBinding(c, filter.WorkspaceID, filter.GroupID) {
+			return
+		}
 	}
 	rows, err := st.ListTasks(filter)
 	if err != nil {

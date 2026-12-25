@@ -97,7 +97,7 @@ func New(opts Options) (*App, error) {
 
 	// DeepSeek harness 自动启动：启动主程序时自动装插件、注入 API key/MCP/token 并拉起 dsh。
 	// 测试模式不拉起真实 harness，避免单元测试/Playwright 被外部进程拖累。
-	if loaded.Harness.Enabled && loaded.Harness.AutoStart && !opts.TestMode {
+	if loaded.Harness.Enabled && loaded.Harness.AutoStart && !loaded.Platform.QQTaskEnabled && !opts.TestMode {
 		application.harness = harnessmgr.New(harnessmgr.Options{
 			Enabled:         true,
 			AutoStart:       true,

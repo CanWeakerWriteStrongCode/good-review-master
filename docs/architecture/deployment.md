@@ -203,6 +203,29 @@ bash deploy/opensandbox-harness/build.sh
   ```
   若控制面本身直接跑在 WSL2 内（Linux 二进制），沙箱直接访问 `http://172.17.0.1:<web_port>` 即可，无需反向隧道。
 
+**QQ 群任务接入平台远程沙箱（`platform.qq_task_enabled`）**：
+
+- **作用与前置**：`platform.qq_task_enabled: true` 时，QQ 群任务指令（`#新建任务` / `#项目查询` / `#修改任务` / `#开始任务` / `#取消任务`）不再投递给本机 DSH 的 `/qq/inbound`，而是由 `app/qq_platform_bridge.go` 创建平台 Run 交给 OpenSandbox 远程沙箱内的完整 Super Agent（保留群根会话、`dispatch_task` 子代理、任务计划/审批状态机、`send_group_message` 回群、云文档/代码按需拉取）。前置条件由配置校验强制：`platform.enabled=true`、`platform.runtime=opensandbox`、`platform.public_base_url` 非空；不开启 `harness.enabled` 也会桥接。
+- **关闭本地 DSH**：开启 `qq_task_enabled` 后 `app/build.go` 不再自动拉起本地 DSH（即使 `harness.enabled/auto_start=true`），任务分发也不再检查 `harness.enabled`；内嵌 MCP 改为监听通配地址 `0.0.0.0:<harness.mcp_listen_addr 端口>` 供沙箱访问（本机客户端地址仍归一化为 `127.0.0.1`），本机已有的旧 DSH 进程需手动停掉一次。`harness.mcp_listen_addr` 配成 `127.0.0.1:19100` 也会被通配监听——生产请确保机器防火墙/内网边界可信，因为 19100 端口会对非本机网卡开放（仍有 Bearer 鉴权兜底）。
+- **群窗口 ↔ 平台会话**：`external_ref = "qq:<workspace_id>:<group_id>"`。投递时查找最近活跃会话并检查台账 running、未超 `sandbox_ttl_seconds` 且 `Provider.Status` 为 running：存活则直接复用（沙箱内复用同一 QQ 根会话上下文），否则先 `StopSession` 再新建。未指定 `qq_task_template_id` 时使用 `qq_task_image`（默认 `good-review/harness-sandbox:latest`）并显式传 `entrypoint: ["/usr/local/bin/harness-entrypoint.sh"]`。
+- **串行领取与终态**：`runtime=opensandbox` 下平台 Run 开启 `SerializePull`（SQL 层 `NOT EXISTS` 保证同一 Session 有 running/waiting_input Run 时不领取下一个 queued Run）。QQ Run 的 `input` 为 `{"kind":"qq_task","prompt":...,"qq":<原 /qq/inbound 载荷>}`；沙箱插件领取到 `kind=qq_task` 后走与原 HTTP `/qq/inbound` 完全共用的 `handleQQInboundBody`，首轮 `turn/end` 通过 `qqPlatformRuns` 映射回传 `run.completed` / `run.failed`（原群消息兜底发送逻辑保留）。Go 侧 `watchQQPlatformRun` 20 分钟未收到终态会兜底置失败，防止串行队列永久卡死。
+- **沙箱环境注入**：除平台原有的 `GOOD_REVIEW_PLATFORM_TOKEN`（`pst_`）、`GOOD_REVIEW_PLATFORM_POLL=1`、`GOOD_REVIEW_URL` 外，QQ 桥接额外注入 `GOOD_REVIEW_MCP_URL`（`http://<public_base_url host>:<mcp_port>/mcp`）、`GOOD_REVIEW_MCP_TOKEN`（会话级 `pst_` 24h）、`GOOD_REVIEW_SESSION_CWD=/workspace`、`GOOD_REVIEW_AGENT_PRESET`、`HARNESS_LLM_API_BASE`（若原配置是 `127.0.0.1/localhost` 回环，自动把主机改写为 `public_base_url` 的 host 并保留端口）、`HARNESS_LLM_MODEL`、`GOOD_REVIEW_API_KEY`、`HARNESS_LLM_CONTEXT_WINDOW`、`HARNESS_LLM_REASONING_EFFORT`。插件自带的 `cordis.patch.yml` 会读取 `GOOD_REVIEW_MCP_URL` / `GOOD_REVIEW_MCP_TOKEN` 自动挂载 `mcp-good-review` MCP 客户端。
+- **权限隔离（最小权限）**：`pst_` 令牌只有会话 `metadata` 带有 `qq_workspace_id`/`qq_group_id`（即 QQ 平台会话）且状态非 `stopped` 才能访问 `/internal/qq|tasks|knowledge` 与内嵌 MCP，且仅限绑定群窗口：群 settings/session/send 强制核对 `workspace_id+group_id`；任务读写按已存任务的群归属校验（含 `t<id>` 短号）；`/internal/knowledge/*` 的 `scope`（`r<id>`/`t<id>`）必须属于该群；`pst_` 调 MCP 工具同样逐次校验 `scope` 属于绑定群（`SetExtraTokenScopeValidator`），且禁止用裸 `url` 调 `view_image`（收敛 SSRF）。非 QQ 的普通平台会话令牌调 MCP 会被拒绝；全局 `harness_token` 保持全权限兼容本地模式。`/internal/platform/claim|events` 仍按 `session_id` 精确绑定校验 `pst_`。
+- **群文件/图片按需拉取**：本地 `projectworkspace` worker 照旧在本机维护窗口 `knowledge/files|images/` 与 `manifest.json`；新增 `GET /internal/knowledge/group-manifest?workspace_id&group_id` 与 `GET /internal/knowledge/group-file?workspace_id&group_id&path`（只读流式返回，限定 `knowledge/files/`、`knowledge/images/` 前缀并防目录穿越）。沙箱插件每次接到 QQ 任务先拉最新 manifest 写到窗口 `knowledge/manifest.json`；模型通过本地工具 `download_group_file(path, refresh?)` 把需要的文件/图片下载进沙箱本地窗口目录后再读取（本地已有副本默认直接复用）。
+- **改插件后必须重建镜像**：镜像在构建期通过 `dsh plugin add link:/opt/superagent` 把 `plugins/superagent` 装入 `/opt/superagent`，修改插件后必须重跑 `bash deploy/opensandbox-harness/build.sh` 并重启主程序。仓库根已加白名单 `.dockerignore`（只放行 `plugins/superagent` 与 `deploy/opensandbox-harness`），构建上下文从 ~933MB 降到 ~140KB，避免在 `/mnt` 下卡数分钟打包上下文。
+- **MCP 隧道 403 排查**：`mcpserver` 的 `StreamableHTTPOptions` 显式设置了 `DisableLocalhostProtection: true`。原因：沙箱经 SSH 反向隧道访问本机 MCP 时，服务端 `localAddr` 是回环 `127.0.0.1`，而请求 `Host` 头是 `172.17.0.1:<port>`，go-sdk 默认的 localhost DNS rebinding 保护会对 `server/discover`/`initialize` 直接返回 `403 Forbidden: invalid Host header`（表现为沙箱 tools 列表里只有本地工具、没有任何 `mcp__good-review__*` 工具，但 `bearerWrap` 的 token 校验已通过）。外层已有强制 Bearer 鉴权（主 token 或 QQ 绑定 `pst_`），放行非回环 Host 不降低鉴权强度。若沙箱内提示找不到 MCP 工具，按 `docker logs <容器>` 看 `dsh-mcp-client` 报错并检查隧道是否存活。
+- **WSL2 联调隧道**：除 `web_port`（`public_base_url`）外，沙箱内 MCP 与本地回环 LLM 也需要对应的 SSH 反向隧道（Windows → WSL sshd `GatewayPorts clientspecified`）：
+  ```bash
+  # 以默认端口为例（web_port=17090、MCP=19100、本地 llama-server=9070）
+  ssh -N -T -i C:/Users/xcxia/.ssh/wsl_workbuddy_ed25519 -p 2222 -o ExitOnForwardFailure=yes \
+    -R 172.17.0.1:17090:127.0.0.1:17090 \
+    -R 172.17.0.1:19100:127.0.0.1:19100 \
+    -R 172.17.0.1:9070:127.0.0.1:9070 \
+    xcxia@localhost
+  ```
+- **验证**：单测覆盖 `pst_` 群范围隔离、串行领取与 MCP scope 拦截；真实沙箱全链路测试（独立测试 schema + Mock LLM/Mock OneBot + SSH 隧道，跑通容器内 `download_group_file` 落盘校验 → `search_project_messages` MCP 调用 → 终稿回传 → TTL 内复用同一会话）：
+  `OPENSANDBOX_E2E=1 OPENSANDBOX_API_KEY=<key> go test ./app -run TestQQ平台真实OpenSandbox群任务全链路 -v -count=1`
+
 **一键联调验证脚本**：`scripts/verify_opensandbox_harness.py`（纯 Python 标准库）自动完成模板创建 → 会话创建 → LLM Run（写 `/workspace/hello.txt`）→ SSE 实时事件断言（`run.queued/run.started/tool.called/message.delta/run.completed`）→ 会话销毁：
 
 ```bash
