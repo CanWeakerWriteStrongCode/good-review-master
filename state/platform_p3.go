@@ -82,11 +82,12 @@ type PlatformWebhook struct {
 	SecretEncrypted string `json:"-"`
 	EventsJSON      string `json:"events_json"`
 	Status          string `json:"status"`
+	MaxAttempts     int    `json:"max_attempts"` // 单次投递最大总尝试次数（0 = 用默认 1+重试次数）
 	CreatedAt       int64  `json:"created_at"`
 	UpdatedAt       int64  `json:"updated_at"`
 }
 
-const platformWebhookCols = `id, tenant_id, app_id, url, secret_encrypted, events_json, status, created_at, updated_at`
+const platformWebhookCols = `id, tenant_id, app_id, url, secret_encrypted, events_json, status, max_attempts, created_at, updated_at`
 
 // CreatePlatformWebhook 创建 Webhook。
 func (s *Store) CreatePlatformWebhook(ctx context.Context, row PlatformWebhook) (PlatformWebhook, error) {
@@ -96,8 +97,8 @@ func (s *Store) CreatePlatformWebhook(ctx context.Context, row PlatformWebhook) 
 		row.Status = "active"
 	}
 	err := s.db.WithContext(ctx).Exec(`INSERT INTO platform_webhooks (`+platformWebhookCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		row.ID, row.TenantID, row.AppID, row.URL, row.SecretEncrypted, defaultStr(row.EventsJSON, "[]"), row.Status, row.CreatedAt, row.UpdatedAt).Error
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		row.ID, row.TenantID, row.AppID, row.URL, row.SecretEncrypted, defaultStr(row.EventsJSON, "[]"), row.Status, row.MaxAttempts, row.CreatedAt, row.UpdatedAt).Error
 	return row, err
 }
 

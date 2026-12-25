@@ -69,6 +69,8 @@ type PlatformConf struct {
 	OpenSandboxAPIKey string // OpenSandbox server API Key（空则读环境变量 OPEN_SANDBOX_API_KEY）
 	SandboxImage      string // 默认沙箱镜像（未指定模板时使用）
 	SandboxTTLSeconds int    // 沙箱默认存活秒数
+	// PreviousSecretKeys 历史加密口令列表（仅用于解密与轮换，新加密仍用主口令 credential_encryption_key/jwt_secret）。
+	PreviousSecretKeys []string
 }
 
 // DatabaseConf PostgreSQL 连接信息（密码来自 secret.yaml / 环境变量）。

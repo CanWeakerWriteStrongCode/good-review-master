@@ -23,6 +23,7 @@ import (
 	"good-review-master/mcpserver"
 	"good-review-master/secretbox"
 	"good-review-master/state"
+	"good-review-master/telemetry"
 )
 
 // Git Smart HTTP 凭证代理（路径 2：Scoped Credentials Proxy）。
@@ -297,6 +298,7 @@ type gitAuditMeta struct {
 }
 
 func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []string, status int, dur time.Duration, errMsg string, metas ...gitAuditMeta) {
+	errMsg = ScrubProxyLogError(errMsg)
 	fields := []interface{}{
 		"scope", scope,
 		"project_id", projectID,
@@ -317,6 +319,7 @@ func (s *Service) auditGitProxy(scope, projectID, service, op string, refs []str
 	if service == "git-receive-pack" {
 		action = "push"
 	}
+	telemetry.PlatformGitProxyRequestsTotal.WithLabelValues(action, telemetry.PlatformGitResultLabel(status)).Inc()
 	entry := GitProxyAudit{
 		Time:       time.Now().UnixMilli(),
 		Scope:      scope,

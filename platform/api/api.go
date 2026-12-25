@@ -12,6 +12,7 @@ import (
 	"time"
 
 	platformapikey "good-review-master/platform/apikey"
+	platformquota "good-review-master/platform/quota"
 	"good-review-master/platform/secret"
 	sessionpkg "good-review-master/platform/session"
 	webhookservice "good-review-master/platform/webhook"
@@ -44,6 +45,8 @@ type Options struct {
 	WebhookManager   *webhookservice.Manager // 可空：非空时挂载 /webhooks 接口
 	SecretBroker     *secret.Broker          // 与 WebhookManager 配套的加密器
 	APIKeyRatePerSec float64                 // API Key 限流 QPS（默认 100，burst=2×QPS）
+	// P5：多租户配额（非空时启用租户停用校验与租户级 QPS 限流）。
+	QuotaService *platformquota.Service
 }
 
 // SessionServiceAPI 平台会话服务在路由层用到的接口（便于解耦与测试替身）。
@@ -107,7 +110,7 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 		})
 	}
 
-	auth := g.Group("", platformAuthMiddleware(opts))
+	auth := g.Group("", platformAuthMiddleware(opts), tenantQuotaMiddleware(opts))
 	{
 		auth.GET("/info", func(c *gin.Context) {
 			subject, _ := c.Get("platform_subject")
@@ -325,4 +328,34 @@ func isAPIKeyReq(c *gin.Context) bool {
 	v, _ := c.Get("platform_is_apikey")
 	b, _ := v.(bool)
 	return b
+}
+
+// tenantQuotaMiddleware 租户级治理检查（P5）：停用租户拒绝一切 /v1 请求；配置了 api_qps 时按租户限流。
+// QuotaService 为 nil（如未启用配额的测试或旧调用）时直接放行。
+func tenantQuotaMiddleware(opts Options) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if opts.QuotaService == nil {
+			c.Next()
+			return
+		}
+		tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
+		if tenantID == "" {
+			c.Next()
+			return
+		}
+		ctx := c.Request.Context()
+		if opts.Store != nil {
+			if tenant, ok, err := opts.Store.GetPlatformTenant(tenantID); err == nil && ok && tenant.Status != "active" {
+				writeError(c, http.StatusForbidden, "SCOPE_INACTIVE", "forbidden", "租户已停用，平台接口拒绝访问")
+				return
+			}
+		}
+		q, err := opts.QuotaService.Effective(ctx, tenantID, "")
+		if err == nil && q.APIQPS > 0 && !opts.QuotaService.AllowQPS(tenantID, q.APIQPS) {
+			c.Header("X-RateLimit-Limit", strconv.Itoa(int(q.APIQPS)))
+			writeError(c, http.StatusTooManyRequests, "RATE_LIMITED", "rate_limit_error", "超过租户级 API QPS 限额")
+			return
+		}
+		c.Next()
+	}
 }

@@ -178,6 +178,9 @@ func (d *Dispatcher) worker() {
 
 func (d *Dispatcher) deliver(j job) {
 	attempts := 1 + len(d.retryDelays)
+	if j.wh.MaxAttempts > 0 && j.wh.MaxAttempts < attempts {
+		attempts = j.wh.MaxAttempts
+	}
 	for i := 0; i < attempts; i++ {
 		if i > 0 {
 			if !d.sleepRetry(d.retryDelays[i-1]) {

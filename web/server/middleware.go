@@ -162,9 +162,13 @@ func CORSMiddleware(allowedOrigins []string) gin.HandlerFunc {
 func AuthMiddleware(secret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
-		if _, err := ParseJWT(token, secret); err != nil {
+		claims, err := ParseJWT(token, secret)
+		if err != nil {
 			fail(c, CodeUnauthorized, nil)
 			return
+		}
+		if sub, ok := claims["sub"].(string); ok && sub != "" {
+			c.Set("username", sub)
 		}
 		c.Next()
 	}

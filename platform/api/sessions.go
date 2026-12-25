@@ -241,6 +241,16 @@ func writeSessionError(c *gin.Context, err error) {
 	case errors.Is(err, sessionpkg.ErrSessionClosed):
 		writeError(c, http.StatusConflict, "SESSION_CLOSED", "invalid_request", "会话已停止，无法继续创建 Run")
 	default:
+		var qe *state.PlatformQuotaExceededError
+		if errors.As(err, &qe) {
+			writeError(c, http.StatusTooManyRequests, "QUOTA_EXCEEDED", "rate_limit_error", qe.Error())
+			return
+		}
+		var se *state.PlatformScopeInactiveError
+		if errors.As(err, &se) {
+			writeError(c, http.StatusForbidden, "SCOPE_INACTIVE", "forbidden", se.Error())
+			return
+		}
 		writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "server_error", "平台内部错误")
 	}
 }

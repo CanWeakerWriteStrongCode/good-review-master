@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"good-review-master/logutil"
+	platformquota "good-review-master/platform/quota"
 	platformsandbox "good-review-master/platform/sandbox"
 	platformsecret "good-review-master/platform/secret"
 	templatesvc "good-review-master/platform/template"
 	"good-review-master/state"
+	"good-review-master/telemetry"
 )
 
 var (
@@ -36,6 +38,7 @@ type Options struct {
 	DefaultTenant string
 	DefaultApp    string
 	WorkspaceRoot string
+	Quota         *platformquota.Service // 可选：P5 多租户配额与停用状态校验
 }
 
 // BridgeEvent 桥接器（插件）回传给控制面的事件。
@@ -66,6 +69,7 @@ type Service struct {
 	defaultTenant string
 	defaultApp    string
 	workspaceRoot string
+	quota         *platformquota.Service
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -100,6 +104,7 @@ func NewService(opts Options) *Service {
 		defaultTenant: opts.DefaultTenant,
 		defaultApp:    opts.DefaultApp,
 		workspaceRoot: opts.WorkspaceRoot,
+		quota:         opts.Quota,
 		locks:         make(map[string]*sync.Mutex),
 		subs:          make(map[string]map[chan state.PlatformSessionEvent]struct{}),
 	}
@@ -127,25 +132,14 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		return state.PlatformSession{}, false, fmt.Errorf("%w: session_key 必填", ErrInvalidInput)
 	}
 
-	metaJSON := marshalMap(opts.Metadata)
-	row := state.PlatformSession{
-		ID:           newID("sess"),
-		TenantID:     tenantID,
-		AppID:        appID,
-		SessionKey:   sessionKey,
-		ExternalRef:  strings.TrimSpace(opts.ExternalRef),
-		TemplateID:   strings.TrimSpace(opts.TemplateID),
-		Status:       state.PlatformSessionCreating,
-		MetadataJSON: metaJSON,
-	}
-	createdRow, created, err := s.store.CreatePlatformSession(ctx, row)
-	if err != nil {
+	// 幂等快速路径：同 key 会话已存在直接返回，不重复检查配额也不重复占用额度。
+	if existing, ok, err := s.store.GetPlatformSessionByKey(ctx, tenantID, appID, sessionKey); err != nil {
 		return state.PlatformSession{}, false, err
-	}
-	if !created {
-		return createdRow, false, nil
+	} else if ok {
+		return existing, false, nil
 	}
 
+	sessionID := newID("sess")
 	spec := platformsandbox.SandboxSpec{
 		SessionKey: sessionKey,
 		Image:      s.defaultImage,
@@ -155,13 +149,11 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 	if opts.TemplateID != "" && s.templates != nil {
 		tv, tErr := s.templates.Get(ctx, tenantID, opts.TemplateID)
 		if tErr != nil {
-			_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
-			return state.PlatformSession{}, true, tErr
+			return state.PlatformSession{}, false, tErr
 		}
 		tspec, rErr := tv.RenderSandboxSpec(sessionKey)
 		if rErr != nil {
-			_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
-			return state.PlatformSession{}, true, rErr
+			return state.PlatformSession{}, false, rErr
 		}
 		tspec.Metadata = map[string]string{"tenant_id": tenantID, "app_id": appID}
 		spec = tspec
@@ -170,21 +162,60 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		if spec.Env == nil {
 			spec.Env = map[string]string{}
 		}
-		for k, v := range s.envForSession(createdRow.ID) {
+		for k, v := range s.envForSession(sessionID) {
 			spec.Env[k] = v
 		}
 	}
 
+	var q state.PlatformQuota
+	if s.quota != nil {
+		var qErr error
+		q, qErr = s.quota.Effective(ctx, tenantID, appID)
+		if qErr != nil {
+			return state.PlatformSession{}, false, qErr
+		}
+	}
+	// 规格类限额（TTL/CPU/内存）在落库与启动沙箱前拦截，避免配额拒绝留下垃圾行或空跑容器。
+	if err := platformquota.CheckSpec(q, spec); err != nil {
+		recordQuotaRejectedMetric(err)
+		return state.PlatformSession{}, false, err
+	}
+
+	row := state.PlatformSession{
+		ID:           sessionID,
+		TenantID:     tenantID,
+		AppID:        appID,
+		SessionKey:   sessionKey,
+		ExternalRef:  strings.TrimSpace(opts.ExternalRef),
+		TemplateID:   strings.TrimSpace(opts.TemplateID),
+		Status:       state.PlatformSessionCreating,
+		MetadataJSON: marshalMap(opts.Metadata),
+	}
+	createdRow, created, err := s.store.CreatePlatformSessionWithinQuota(ctx, row, q)
+	if err != nil {
+		recordQuotaRejectedMetric(err)
+		return state.PlatformSession{}, false, err
+	}
+	if !created {
+		return createdRow, false, nil
+	}
+
+	startBegin := time.Now()
 	handle, err := s.provider.Start(ctx, spec)
 	if err != nil {
+		telemetry.PlatformSandboxStartTotal.WithLabelValues(s.provider.Name(), telemetry.ResultError).Inc()
+		telemetry.PlatformSessionStartDuration.WithLabelValues(s.provider.Name(), telemetry.ResultError).Observe(time.Since(startBegin).Seconds())
 		_, _ = s.store.UpdatePlatformSessionFields(ctx, createdRow.ID, map[string]any{"status": state.PlatformSessionFailed})
 		_ = s.emit(ctx, createdRow.ID, "", "session.failed", map[string]any{"error": err.Error()})
 		return state.PlatformSession{}, true, err
 	}
+	telemetry.PlatformSandboxStartTotal.WithLabelValues(s.provider.Name(), telemetry.ResultOK).Inc()
+	telemetry.PlatformSessionStartDuration.WithLabelValues(s.provider.Name(), telemetry.ResultOK).Observe(time.Since(startBegin).Seconds())
 	_ = s.store.CreatePlatformSandboxInstance(ctx, state.PlatformSandboxInstance{
 		ID: handle.ID, SessionID: createdRow.ID, Provider: s.provider.Name(), ProviderRef: handle.ID,
 		Status: "running", Endpoint: handle.Endpoint, Image: spec.Image,
 	})
+	s.refreshSandboxGauge(ctx)
 
 	dir := spec.WorkspaceDir
 	if h, ok := s.provider.(interface{ WorkspaceDir(string) string }); ok {
@@ -239,6 +270,7 @@ func (s *Service) StopSession(ctx context.Context, tenantID, id string) (state.P
 			logutil.Warn("平台停止沙箱失败", "session_id", row.ID, "sandbox_id", row.SandboxID, "err", err)
 		}
 		_ = s.store.MarkPlatformSandboxStopped(ctx, row.SandboxID, "session_stop")
+		s.refreshSandboxGauge(ctx)
 	}
 	row, err = s.store.UpdatePlatformSessionFields(ctx, row.ID, map[string]any{"status": state.PlatformSessionStopped})
 	if err != nil {
@@ -260,6 +292,13 @@ func (s *Service) CreateRun(ctx context.Context, tenantID, sessionID string, inp
 	}
 	if sess.Status == state.PlatformSessionStopped || sess.Status == state.PlatformSessionStopping || sess.Status == state.PlatformSessionFailed {
 		return state.PlatformRun{}, false, ErrSessionClosed
+	}
+	// P5：被停用的租户/App 即使存在未关闭会话也不再接受新 Run。
+	if tenant, ok, err := s.store.GetPlatformTenant(sess.TenantID); err == nil && ok && tenant.Status != "active" {
+		return state.PlatformRun{}, false, &state.PlatformScopeInactiveError{Scope: "tenant", ID: sess.TenantID}
+	}
+	if app, ok, err := s.store.GetPlatformApp(sess.TenantID, sess.AppID); err == nil && ok && app.Status != "active" {
+		return state.PlatformRun{}, false, &state.PlatformScopeInactiveError{Scope: "app", ID: sess.AppID}
 	}
 	if strings.TrimSpace(extractPrompt(input)) == "" {
 		return state.PlatformRun{}, false, fmt.Errorf("%w: input.message 或 input.prompt 必填", ErrInvalidInput)
@@ -320,6 +359,7 @@ func (s *Service) CancelRun(ctx context.Context, tenantID, runID string) (state.
 	if err != nil {
 		return state.PlatformRun{}, err
 	}
+	telemetry.PlatformRunsFinishedTotal.WithLabelValues("cancelled").Inc()
 	_, _ = s.store.UpdatePlatformSessionFields(ctx, row.SessionID, map[string]any{"status": state.PlatformSessionIdle})
 	_ = s.emit(ctx, row.SessionID, row.ID, "run.cancelled", map[string]any{"reason": "cancelled by caller"})
 	if s.bridge != nil {
@@ -400,6 +440,7 @@ func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
 		if err := s.emit(ctx, ev.SessionID, ev.RunID, "run.completed", result); err != nil {
 			return err
 		}
+		telemetry.PlatformRunsFinishedTotal.WithLabelValues("completed").Inc()
 		s.recordRunUsage(updatedRun)
 		go s.pump(context.Background(), ev.SessionID)
 		return nil
@@ -420,6 +461,7 @@ func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
 		if err := s.emit(ctx, ev.SessionID, ev.RunID, "run.failed", payload); err != nil {
 			return err
 		}
+		telemetry.PlatformRunsFinishedTotal.WithLabelValues("failed").Inc()
 		s.recordRunUsage(updatedRun)
 		go s.pump(context.Background(), ev.SessionID)
 		return nil
@@ -468,6 +510,7 @@ func (s *Service) emit(ctx context.Context, sessionID, runID, typ string, payloa
 		logutil.Warn("平台事件落库失败", "session_id", sessionID, "type", typ, "err", err)
 		return err
 	}
+	telemetry.PlatformEventsTotal.WithLabelValues(telemetry.PlatformEventTypeLabel(typ)).Inc()
 	s.subsMu.Lock()
 	for ch := range s.subs[sessionID] {
 		select {
@@ -750,4 +793,21 @@ func mapStringAny(m map[string]any, key string) map[string]any {
 		return v
 	}
 	return nil
+}
+
+func recordQuotaRejectedMetric(err error) {
+	var qe *state.PlatformQuotaExceededError
+	if errors.As(err, &qe) {
+		telemetry.PlatformQuotaRejectedTotal.WithLabelValues(telemetry.PlatformQuotaResourceLabel(qe.Resource)).Inc()
+	}
+}
+
+func (s *Service) refreshSandboxGauge(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	rows, err := s.store.ListRunningPlatformSandboxInstances(ctx)
+	if err == nil {
+		telemetry.PlatformSandboxRunning.Set(float64(len(rows)))
+	}
 }

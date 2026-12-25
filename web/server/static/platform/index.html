@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>云 Harness 平台管理台</title>
+<style>
+:root {
+  --bg: #f5f7fa; --panel: #ffffff; --border: #e3e8ef; --text: #1f2937; --muted: #6b7280;
+  --primary: #2563eb; --primary-soft: #eff6ff; --green: #16a34a; --green-soft: #dcfce7;
+  --red: #dc2626; --red-soft: #fee2e2; --amber: #d97706; --amber-soft: #fef3c7;
+  --gray-soft: #f1f5f9; --radius: 8px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); font-size: 13px; }
+header { background: var(--panel); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; display: flex; align-items: center; gap: 10px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--gray-soft); color: var(--muted); white-space: nowrap; }
+.badge.blue { background: var(--primary-soft); color: var(--primary); }
+.badge.green { background: var(--green-soft); color: var(--green); }
+.badge.red { background: var(--red-soft); color: var(--red); }
+.badge.amber { background: var(--amber-soft); color: var(--amber); }
+.auth-box { display: flex; align-items: center; gap: 6px; }
+.auth-box input { width: 220px; }
+input, select, textarea { padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; font-family: inherit; background: #fff; color: var(--text); }
+input:focus, select:focus, textarea:focus { outline: 2px solid #bfdbfe; border-color: var(--primary); }
+button { padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text); cursor: pointer; font-size: 13px; white-space: nowrap; }
+button:hover { background: var(--gray-soft); }
+button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+button.primary:hover { background: #1d4ed8; }
+button.danger { color: var(--red); border-color: #fecaca; }
+button.danger:hover { background: var(--red-soft); }
+button.sm { padding: 3px 8px; font-size: 12px; }
+.layout { display: flex; min-height: calc(100vh - 58px); }
+nav.side { width: 172px; background: var(--panel); border-right: 1px solid var(--border); padding: 14px 10px; flex-shrink: 0; }
+nav.side button { display: block; width: 100%; text-align: left; border: none; background: transparent; padding: 9px 12px; margin-bottom: 3px; border-radius: 6px; font-size: 13px; }
+nav.side button.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+main { flex: 1; padding: 20px 24px; min-width: 0; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
+.panel h3 { margin: 0 0 12px; font-size: 14px; display: flex; align-items: center; justify-content: space-between; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+.card .num { font-size: 26px; font-weight: 700; margin-top: 4px; }
+.card .lbl { color: var(--muted); font-size: 12px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.form-row label { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 4px; }
+textarea { width: 100%; min-height: 68px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; word-break: break-all; }
+th { background: #f8fafc; color: var(--muted); font-weight: 600; white-space: nowrap; }
+tr:hover td { background: #fafbfc; }
+code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: var(--gray-soft); border-radius: 4px; }
+code { padding: 1px 5px; }
+pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+#toast { position: fixed; right: 20px; bottom: 20px; max-width: 460px; z-index: 100; display: none; padding: 12px 16px; border-radius: 8px; color: #fff; background: #111827; box-shadow: 0 6px 20px rgba(0,0,0,.18); white-space: pre-wrap; }
+#secretBanner { display: none; background: var(--amber-soft); border: 1px solid #fcd34d; border-radius: 8px; padding: 12px; margin-bottom: 14px; }
+.bar-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.bar-track { flex: 1; background: var(--gray-soft); height: 10px; border-radius: 4px; overflow: hidden; }
+.bar-fill { height: 100%; background: var(--primary); }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>云 Harness 平台管理台 <span id="runtimeBadge" class="badge blue">加载中</span></h1>
+  <div class="auth-box">
+    <button id="btnLoginToggle" class="sm">账号密码登录</button>
+    <input id="tokenInput" type="password" placeholder="粘贴面板 JWT 或在此填入 Token" />
+    <button id="btnSaveToken" class="primary">保存 Token</button>
+  </div>
+</header>
+<div id="loginPanel" class="panel hidden" style="margin:12px 24px 0;">
+  <div class="form-row">
+    <label>用户名 <input id="loginUser" value="admin" /></label>
+    <label>密码 <input id="loginPass" type="password" placeholder="面板登录密码" /></label>
+    <button id="btnDoLogin" class="primary">登录并获取 JWT</button>
+    <span class="muted">调用 POST /api/login 获取令牌，保存在本浏览器 localStorage</span>
+  </div>
+</div>
+<div class="layout">
+  <nav class="side">
+    <button data-tab="overview" class="active">概览</button>
+    <button data-tab="tenants">租户与 App</button>
+    <button data-tab="keys">API Key</button>
+    <button data-tab="templates">模板</button>
+    <button data-tab="quotas">配额</button>
+    <button data-tab="sessions">会话</button>
+    <button data-tab="webhooks">Webhook</button>
+    <button data-tab="audit">审计</button>
+    <button data-tab="usage">用量</button>
+  </nav>
+  <main id="content"></main>
+</div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  const TOKEN_KEY = 'harness_admin_token';
+  let currentTab = 'overview';
+  let auditCursor = 0;
+  let selectedTenant = '';
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const esc = (v) => String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const fmtTime = (sec) => sec ? new Date(sec * 1000).toLocaleString() : '-';
+
+  function getToken() {
+    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || '';
+  }
+  function setToken(t) {
+    localStorage.setItem(TOKEN_KEY, t);
+  }
+
+  function toast(msg, isErr) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.style.background = isErr ? '#b91c1c' : '#111827';
+    el.style.display = 'block';
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => { el.style.display = 'none'; }, isErr ? 6000 : 3500);
+  }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    const headers = { 'Authorization': 'Bearer ' + getToken() };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    const resp = await fetch('/api/platform' + path, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await resp.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { /* non-JSON */ }
+    if (!resp.ok) {
+      const msg = (data && (data.error || data.message)) || (text.slice(0, 200)) || ('HTTP ' + resp.status);
+      throw new Error(resp.status + ' ' + msg);
+    }
+    return data;
+  }
+
+  function statusBadge(s) {
+    const map = { active: 'green', ready: 'green', idle: 'green', completed: 'green', success: 'green',
+      running: 'blue', creating: 'blue', queued: 'amber', stopping: 'amber',
+      failed: 'red', denied: 'red', suspended: 'red', revoked: 'red', stopped: '', cancelled: 'amber' };
+    return '<span class="badge ' + (map[s] || '') + '">' + esc(s || '-') + '</span>';
+  }
+
+  function tableHTML(headers, rowsHTML) {
+    if (!rowsHTML.length) return '<p class="muted">暂无数据</p>';
+    return '<div style="overflow-x:auto"><table><thead><tr>' + headers.map(h => '<th>' + esc(h) + '</th>').join('') +
+      '</tr></thead><tbody>' + rowsHTML.join('') + '</tbody></table></div>';
+  }
+
+  // 脱敏模板 env 展示（不显示 KEY/TOKEN/SECRET/PASSWORD 的值）
+  function safeEnv(env) {
+    if (!env || typeof env !== 'object') return '';
+    return Object.keys(env).map(k => /(KEY|TOKEN|SECRET|PASSWORD|PASS)/i.test(k) ? k + '=***' : k + '=' + env[k]).join('\n');
+  }
+
+  function parseEnvLines(text) {
+    const out = {};
+    (text || '').split('\n').forEach(line => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const idx = s.indexOf('=');
+      if (idx > 0) out[s.slice(0, idx).trim()] = s.slice(idx + 1);
+    });
+    return out;
+  }
+
+  const views = {
+    async overview() {
+      const d = await api('/overview');
+      $('#runtimeBadge').textContent = 'runtime: ' + (d.runtime_mode || 'local');
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="cards">' +
+        card('租户数', d.tenants) + card('App 数', d.apps) +
+        card('活跃会话', d.sessions_active) + card('运行中沙箱', d.sandboxes_running) +
+        card('累计会话', d.sessions_total) + '</div>' +
+        '<div class="panel"><h3>Secret Broker 与密钥轮换 <span class="badge blue">kid: ' + esc(d.active_key_id || '-') + '</span></h3>' +
+        '<p class="muted">轮换 credential_encryption_key 后，将旧口令写入 platform.previous_secret_keys 并重启，再点击下方按钮把知识源与 Webhook 存量密文重加密为新主密钥。</p>' +
+        '<button id="btnRotate" class="primary">立即重加密存量密文</button> <span id="rotateResult" class="mono"></span></div>' +
+        '<div class="panel"><h3>近 7 天用量（按天与指标）</h3>' + usageDailyTable(d.usage_daily_7d || []) + '</div>';
+      $('#btnRotate').onclick = async () => {
+        try {
+          const r = await api('/secrets/rotate', { method: 'POST' });
+          $('#rotateResult').textContent = '扫描 ' + r.scanned + ' 条，重加密 ' + r.rotated + ' 条，已是当前密钥 ' + r.already_current + ' 条，失败 ' + (r.failures ? r.failures.length : 0) + ' 条';
+          toast('密钥轮换执行完成');
+        } catch (e) { toast('轮换失败：' + e.message, true); }
+      };
+    },
+
+    async tenants() {
+      const [tRes, aRes] = await Promise.all([api('/tenants'), api('/apps')]);
+      const tenants = tRes.items || [], apps = aRes.items || [];
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="panel"><h3>租户列表</h3>' +
+        '<div class="form-row"><input id="tId" placeholder="租户 ID（如 team-a）"/><input id="tName" placeholder="名称（可选）"/><button id="btnCreateT" class="primary">新建租户</button></div>' +
+        tableHTML(['ID', '名称', '状态', '创建时间', '操作'], tenants.map(t =>
+          '<tr><td class="mono">' + esc(t.id) + '</td><td>' + esc(t.name) + '</td><td>' + statusBadge(t.status) + '</td><td>' + fmtTime(t.created_at) + '</td><td>' +
+          (t.status === 'active' ? '<button class="sm danger" data-t-suspend="' + esc(t.id) + '">停用</button>' : '<button class="sm" data-t-active="' + esc(t.id) + '">启用</button>') +
+          '</td></tr>')) + '</div>' +
+        '<div class="panel"><h3>App 列表</h3>' +
+        '<div class="form-row"><input id="aTenant" placeholder="所属 tenant_id" value="' + esc(selectedTenant || 'default') + '"/><input id="aId" placeholder="App ID"/><input id="aName" placeholder="名称"/><input id="aDesc" placeholder="描述"/><button id="btnCreateA" class="primary">新建 App</button></div>' +
+        tableHTML(['tenant_id', 'App ID', '名称', '状态', '操作'], apps.map(a =>
+          '<tr><td class="mono">' + esc(a.tenant_id) + '</td><td class="mono">' + esc(a.id) + '</td><td>' + esc(a.name) + '</td><td>' + statusBadge(a.status) + '</td><td>' +
+          (a.status === 'active' ? '<button class="sm danger" data-a-suspend="' + esc(a.tenant_id) + '|' + esc(a.id) + '">停用</button>' : '<button class="sm" data-a-active="' + esc(a.tenant_id) + '|' + esc(a.id) + '">启用</button>') +
+          '</td></tr>')) + '</div>';
+
+      $('#btnCreateT').onclick = wrap(async () => {
+        const id = $('#tId').value.trim(); if (!id) return toast('租户 ID 必填', true);
+        await api('/tenants', { method: 'POST', body: { id, name: $('#tName').value.trim() } });
+        toast('租户已创建'); views.tenants();
+      });
+      $('#btnCreateA').onclick = wrap(async () => {
+        const tenantID = $('#aTenant').value.trim(), id = $('#aId').value.trim();
+        if (!tenantID || !id) return toast('tenant_id 与 App ID 必填', true);
+        selectedTenant = tenantID;
+        await api('/apps', { method: 'POST', body: { tenant_id: tenantID, id, name: $('#aName').value.trim(), description: $('#aDesc').value.trim() } });
+        toast('App 已创建'); views.tenants();
+      });
+      bindClickAttrs('t-suspend', id => api('/tenants/' + encodeURIComponent(id), { method: 'PUT', body: { status: 'suspended' } }).then(() => views.tenants()));
+      bindClickAttrs('t-active', id => api('/tenants/' + encodeURIComponent(id), { method: 'PUT', body: { status: 'active' } }).then(() => views.tenants()));
+      bindClickAttrs('a-suspend', pair => { const [t, a] = pair.split('|'); return api('/apps/' + encodeURIComponent(t) + '/' + encodeURIComponent(a), { method: 'PUT', body: { status: 'suspended' } }).then(() => views.tenants()); });
+      bindClickAttrs('a-active', pair => { const [t, a] = pair.split('|'); return api('/apps/' + encodeURIComponent(t) + '/' + encodeURIComponent(a), { method: 'PUT', body: { status: 'active' } }).then(() => views.tenants()); });
+    },
+
+    async keys() {
+      const res = await api('/api-keys');
+      const items = res.items || [];
+      const scopeOpts = ['sessions:read', 'sessions:write', 'runs:write', 'templates:read', 'templates:write', 'usage:read', 'audit:read', 'webhooks:write', '*'];
+      const root = $('#content');
+      root.innerHTML =
+        '<div id="secretBanner"><b>新 API Key（仅显示这一次，请立即复制保存）：</b><div style="margin:8px 0"><code id="plainKeyBox" style="font-size:14px"></code></div><button id="btnCopyKey" class="sm primary">复制 Key</button></div>' +
+        '<div class="panel"><h3>签发 API Key</h3>' +
+        '<div class="form-row"><label>租户 <input id="kTenant" value="default" style="width:100px"/></label><label>App <input id="kApp" value="good-review" placeholder="默认 app" style="width:120px"/></label>' +
+        '<label>名称 <input id="kName" value="console-key" style="width:140px"/></label><label>有效天数 <input id="kDays" value="90" style="width:64px"/></label></div>' +
+        '<div class="form-row"><label>Scopes：</label>' + scopeOpts.map(s => '<label><input type="checkbox" name="kScope" value="' + s + '"' + (s.indexOf('sessions') >= 0 || s.indexOf('runs') >= 0 || s === 'usage:read' ? ' checked' : '') + ' />' + s + '</label>').join('') + '</div>' +
+        '<button id="btnCreateK" class="primary">生成 API Key</button></div>' +
+        '<div class="panel"><h3>已有 Key（只存哈希，不明文展示）</h3>' +
+        tableHTML(['ID', '前缀', '租户/App', '名称', 'Scopes', '状态', '创建时间', '操作'], items.map(k =>
+          '<tr><td class="mono">' + esc(k.id) + '</td><td class="mono">' + esc(k.prefix) + '...</td><td>' + esc(k.tenant_id) + ' / ' + esc(k.app_id || '*') + '</td><td>' + esc(k.name) + '</td><td>' + esc((k.scopes || []).join(', ')) + '</td><td>' + statusBadge(k.status) + '</td><td>' + fmtTime(k.created_at) + '</td><td>' +
+          (k.status === 'active' ? '<button class="sm danger" data-k-revoke="' + esc(k.tenant_id) + '|' + esc(k.id) + '">吊销</button>' : '-') + '</td></tr>')) + '</div>';
+
+      $('#btnCreateK').onclick = wrap(async () => {
+        const scopes = Array.from(document.querySelectorAll('input[name="kScope"]:checked')).map(el => el.value);
+        const r = await api('/api-keys', { method: 'POST', body: {
+          tenant_id: $('#kTenant').value.trim(), app_id: $('#kApp').value.trim(), name: $('#kName').value.trim(),
+          scopes, expires_in_days: Number($('#kDays').value) || 0,
+        } });
+        $('#secretBanner').style.display = 'block';
+        $('#plainKeyBox').textContent = r.key;
+        toast('API Key 已生成，请复制保存');
+      });
+      $('#btnCopyKey').onclick = () => { navigator.clipboard && navigator.clipboard.writeText($('#plainKeyBox').textContent); toast('已复制'); };
+      bindClickAttrs('k-revoke', pair => {
+        const [t, id] = pair.split('|');
+        if (!confirm('确定吊销该 API Key？吊销后立即失效。')) return;
+        return api('/api-keys/' + encodeURIComponent(id) + '?tenant_id=' + encodeURIComponent(t), { method: 'DELETE' }).then(() => { toast('已吊销'); views.keys(); });
+      });
+    },
+
+    async templates() {
+      const res = await api('/templates');
+      const items = res.items || [];
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="panel"><h3>新建模板版本（同名自动递增 version，历史版本不可变）</h3>' +
+        '<div class="form-row"><label>租户（空=全局）<input id="tpTenant" placeholder="" style="width:100px"/></label><label>名称 <input id="tpName" value="dsh-llm-sandbox"/></label>' +
+        '<label>镜像 <input id="tpImage" value="good-review/harness-sandbox:latest" style="width:250px"/></label></div>' +
+        '<div class="form-row"><label>entrypoint(JSON数组) <input id="tpEntry" value=\'["/usr/local/bin/harness-entrypoint.sh"]\' style="width:280px"/></label>' +
+        '<label>工作目录 <input id="tpWd" value="/workspace" style="width:110px"/></label><label>TTL秒 <input id="tpTtl" value="1800" style="width:80px"/></label>' +
+        '<label>CPU <input id="tpCpu" value="2" style="width:60px"/></label><label>内存 <input id="tpMem" value="4Gi" style="width:70px"/></label></div>' +
+        '<label class="muted">环境变量（每行 KEY=VALUE；模型地址 HARNESS_LLM_API_BASE / 模型名 HARNESS_LLM_MODEL / Key GOOD_REVIEW_API_KEY）</label><textarea id="tpEnv"></textarea>' +
+        '<button id="btnCreateTmpl" class="primary" style="margin-top:8px">创建版本</button></div>' +
+        '<div class="panel"><h3>模板最新版本</h3>' +
+        tableHTML(['名称', '版本', '镜像', 'entrypoint', '资源', '环境变量（脱敏）', '创建时间', '操作'], items.map(t =>
+          '<tr><td>' + esc(t.name) + '</td><td>v' + t.version + '</td><td class="mono">' + esc(t.image) + '</td><td class="mono">' + esc(JSON.stringify(t.entrypoint || [])) + '</td><td>' + esc(JSON.stringify(t.resources || {})) + '</td><td><pre>' + esc(safeEnv(t.env)) + '</pre></td><td>' + fmtTime(t.created_at) + '</td><td><button class="sm" data-tp-rb="' + esc(t.id) + '">回滚为新版本</button></td></tr>')) + '</div>';
+      $('#btnCreateTmpl').onclick = wrap(async () => {
+        let entry = [];
+        try { entry = JSON.parse($('#tpEntry').value || '[]'); } catch (e) { return toast('entrypoint JSON 解析失败', true); }
+        await api('/templates', { method: 'POST', body: {
+          tenant_id: $('#tpTenant').value.trim(), name: $('#tpName').value.trim(), image: $('#tpImage').value.trim(),
+          entrypoint: entry, workspace_dir: $('#tpWd').value.trim(), ttl_seconds: Number($('#tpTtl').value) || 0,
+          resources: { cpu: $('#tpCpu').value.trim(), memory: $('#tpMem').value.trim() },
+          env: parseEnvLines($('#tpEnv').value),
+        } });
+        toast('模板新版本已创建'); views.templates();
+      });
+      bindClickAttrs('tp-rb', id => api('/templates/' + encodeURIComponent(id) + '/rollback', { method: 'POST' }).then(() => { toast('已生成回滚版本'); views.templates(); }));
+    },
+
+    async quotas() {
+      const res = await api('/quotas');
+      const items = res.items || [];
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="panel"><h3>配置配额（app_id 留空 = 租户默认；数值 0 表示不限/继承租户）</h3>' +
+        '<div class="form-row"><label>tenant_id <input id="qTenant" value="default"/></label><label>app_id <input id="qApp" placeholder="留空=租户级" style="width:120px"/></label>' +
+        '<label>并发会话 <input id="qSess" type="number" value="0" style="width:70px"/></label><label>并发沙箱 <input id="qSb" type="number" value="0" style="width:70px"/></label>' +
+        '<label>单会话TTL秒 <input id="qTtl" type="number" value="0" style="width:80px"/></label></div>' +
+        '<div class="form-row"><label>CPU毫核(1000=1核) <input id="qCpu" type="number" value="0" style="width:90px"/></label>' +
+        '<label>内存MB <input id="qMem" type="number" value="0" style="width:80px"/></label><label>API QPS <input id="qQps" type="number" step="0.5" value="0" style="width:80px"/></label>' +
+        '<label>Webhook最大尝试 <input id="qWh" type="number" value="0" style="width:70px"/></label>' +
+        '<button id="btnSaveQ" class="primary">保存配额</button></div></div>' +
+        '<div class="panel"><h3>配额列表</h3>' +
+        tableHTML(['tenant_id', 'app_id', '并发会话', '并发沙箱', 'TTL秒', 'CPU毫核', '内存MB', 'API QPS', 'Webhook次数', '操作'], items.map(q =>
+          '<tr><td class="mono">' + esc(q.tenant_id) + '</td><td class="mono">' + esc(q.app_id || '(默认)') + '</td><td>' + q.max_concurrent_sessions + '</td><td>' + q.max_concurrent_sandboxes + '</td><td>' + q.max_session_ttl_seconds + '</td><td>' + q.max_cpu_millicores + '</td><td>' + q.max_memory_mb + '</td><td>' + q.api_qps + '</td><td>' + q.max_webhook_attempts + '</td><td><button class="sm danger" data-q-del="' + esc(q.tenant_id) + '|' + esc(q.app_id) + '">删除</button></td></tr>')) + '</div>';
+      $('#btnSaveQ').onclick = wrap(async () => {
+        await api('/quotas', { method: 'PUT', body: {
+          tenant_id: $('#qTenant').value.trim(), app_id: $('#qApp').value.trim(),
+          max_concurrent_sessions: Number($('#qSess').value) || 0, max_concurrent_sandboxes: Number($('#qSb').value) || 0,
+          max_session_ttl_seconds: Number($('#qTtl').value) || 0, max_cpu_millicores: Number($('#qCpu').value) || 0,
+          max_memory_mb: Number($('#qMem').value) || 0, api_qps: Number($('#qQps').value) || 0, max_webhook_attempts: Number($('#qWh').value) || 0,
+        } });
+        toast('配额已保存'); views.quotas();
+      });
+      bindClickAttrs('q-del', pair => {
+        const [t, a] = pair.split('|');
+        return api('/quotas?tenant_id=' + encodeURIComponent(t) + '&app_id=' + encodeURIComponent(a), { method: 'DELETE' }).then(() => { toast('配额已删除'); views.quotas(); });
+      });
+    },
+
+    async sessions() {
+      const qs = new URLSearchParams({ limit: '50', offset: '0' });
+      if ($('#sTenantFilter') && $('#sTenantFilter').value) qs.set('tenant_id', $('#sTenantFilter').value.trim());
+      if ($('#sStatusFilter') && $('#sStatusFilter').value) qs.set('status', $('#sStatusFilter').value);
+      const keepTenant = $('#sTenantFilter') ? $('#sTenantFilter').value : '';
+      const keepStatus = $('#sStatusFilter') ? $('#sStatusFilter').value : '';
+      const res = await api('/sessions?' + qs.toString());
+      const items = res.items || [];
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="panel"><h3>会话列表（共 ' + (res.total || 0) + ' 条，显示最近 50 条）</h3>' +
+        '<div class="form-row"><label>tenant_id <input id="sTenantFilter" value="' + esc(keepTenant) + '" placeholder="全部"/></label>' +
+        '<label>状态 <select id="sStatusFilter"><option value="">全部</option><option value="ready">ready</option><option value="idle">idle</option><option value="running">running</option><option value="stopped">stopped</option><option value="failed">failed</option></select></label>' +
+        '<button id="btnSQuery" class="primary">查询</button></div>' +
+        tableHTML(['会话 ID', '租户/App', 'session_key', '状态', 'sandbox_id', '更新时间', '操作'], items.map(s =>
+          '<tr><td class="mono">' + esc(s.id) + '</td><td>' + esc(s.tenant_id) + '/' + esc(s.app_id) + '</td><td class="mono">' + esc(s.session_key) + '</td><td>' + statusBadge(s.status) + '</td><td class="mono">' + esc(s.sandbox_id || '-') + '</td><td>' + fmtTime(s.updated_at) + '</td><td><button class="sm" data-s-view="' + esc(s.id) + '">详情</button> ' +
+          (['stopped', 'failed'].indexOf(s.status) < 0 ? '<button class="sm danger" data-s-stop="' + esc(s.id) + '">停止</button>' : '') + '</td></tr>')) +
+        '<div id="sDetail"></div></div>';
+      $('#sStatusFilter').value = keepStatus;
+      $('#btnSQuery').onclick = () => views.sessions();
+      bindClickAttrs('s-stop', id => api('/sessions/' + encodeURIComponent(id), { method: 'DELETE' }).then(() => { toast('会话已停止'); views.sessions(); }));
+      bindClickAttrs('s-view', async id => {
+        const d = await api('/sessions/' + encodeURIComponent(id));
+        const box = $('#sDetail');
+        const s = d.session;
+        box.innerHTML = '<div class="panel" style="margin-top:14px;background:#f8fafc"><h3>会话详情 ' + esc(s.id) + '</h3>' +
+          '<p>沙箱 ID：<code>' + esc(s.sandbox_id || '-') + '</code> ｜ harness_session_id：<code>' + esc(s.harness_session_id || '-') + '</code> ｜ 工作目录：<code>' + esc(s.workspace_dir || '-') + '</code></p>' +
+          '<h4>沙箱实例台账</h4>' + tableHTML(['实例 ID', 'provider', '状态', '镜像', '停止原因'], (d.sandboxes || []).map(sb => '<tr><td class="mono">' + esc(sb.id) + '</td><td>' + esc(sb.provider) + '</td><td>' + statusBadge(sb.status) + '</td><td>' + esc(sb.image) + '</td><td>' + esc(sb.reason || '-') + '</td></tr>')) +
+          '<h4>最近 Run</h4>' + tableHTML(['Run ID', '状态', '结果/错误', '创建时间', '操作'], (d.runs || []).map(r => '<tr><td class="mono">' + esc(r.id) + '</td><td>' + statusBadge(r.status) + '</td><td class="mono">' + esc(r.error || r.result_json || r.input_json || '').slice(0, 220) + '</td><td>' + fmtTime(r.created_at) + '</td><td>' + (['queued', 'running'].indexOf(r.status) >= 0 ? '<button class="sm danger" data-run-cancel="' + esc(r.id) + '">取消</button>' : '') + '</td></tr>')) +
+          '<h4>最近事件</h4>' + tableHTML(['seq', '类型', '负载'], (d.events || []).slice(-15).map(ev => '<tr><td>' + ev.seq + '</td><td>' + esc(ev.type) + '</td><td class="mono">' + esc(String(ev.payload_json || '').slice(0, 180)) + '</td></tr>')) + '</div>';
+        bindClickAttrs('run-cancel', rid => api('/runs/' + encodeURIComponent(rid) + '/cancel', { method: 'POST' }).then(() => { toast('Run 已取消'); views.sessions(); }));
+      });
+    },
+
+    async webhooks() {
+      const res = await api('/webhooks');
+      const items = res.items || [];
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="panel"><h3>新建 Webhook 订阅</h3>' +
+        '<div class="form-row"><label>tenant_id <input id="wTenant" value="default" style="width:100px"/></label><label>app_id <input id="wApp" placeholder="空=全部App" style="width:110px"/></label>' +
+        '<label>URL <input id="wUrl" placeholder="https://example.com/hook" style="width:260px"/></label>' +
+        '<label>事件(逗号分隔，空=*) <input id="wEvents" style="width:170px"/></label><label>最大尝试次数 <input id="wMax" type="number" value="3" style="width:64px"/></label></div>' +
+        '<button id="btnCreateW" class="primary">创建订阅</button> <span id="wSecretOut" class="mono muted"></span></div>' +
+        '<div class="panel"><h3>订阅列表</h3>' +
+        tableHTML(['ID', '租户/App', 'URL', '事件', '最大尝试', '状态', '操作'], items.map(w =>
+          '<tr><td class="mono">' + esc(w.id) + '</td><td>' + esc(w.tenant_id) + '/' + esc(w.app_id || '*') + '</td><td class="mono">' + esc(w.url) + '</td><td>' + esc((w.events || []).join(', ')) + '</td><td>' + (w.max_attempts || '默认') + '</td><td>' + statusBadge(w.status) + '</td><td><button class="sm danger" data-w-del="' + esc(w.tenant_id) + '|' + esc(w.id) + '">删除</button></td></tr>')) + '</div>';
+      $('#btnCreateW').onclick = wrap(async () => {
+        const evStr = $('#wEvents').value.trim();
+        const r = await api('/webhooks', { method: 'POST', body: {
+          tenant_id: $('#wTenant').value.trim(), app_id: $('#wApp').value.trim(), url: $('#wUrl').value.trim(),
+          events: evStr ? evStr.split(',').map(s => s.trim()).filter(Boolean) : [], max_attempts: Number($('#wMax').value) || 0,
+        } });
+        toast('Webhook 创建成功，Secret：' + r.secret);
+      });
+      bindClickAttrs('w-del', pair => {
+        const [t, id] = pair.split('|');
+        return api('/webhooks/' + encodeURIComponent(id) + '?tenant_id=' + encodeURIComponent(t), { method: 'DELETE' }).then(() => { toast('已删除'); views.webhooks(); });
+      });
+    },
+
+    async audit(more) {
+      const items = more ? (this._auditItems || []) : [];
+      const cursor = more ? auditCursor : 0;
+      const qs = new URLSearchParams({ limit: '50' });
+      const tf = $('#aTenantAudit') ? $('#aTenantAudit').value.trim() : '';
+      const af = $('#aActionAudit') ? $('#aActionAudit').value.trim() : '';
+      if (tf) qs.set('tenant_id', tf);
+      if (af) qs.set('action', af);
+      if (cursor > 0) qs.set('cursor_id', String(cursor));
+      const res = await api('/audit?' + qs.toString());
+      const merged = items.concat(res.items || []);
+      views._auditItems = merged;
+      auditCursor = res.next_cursor_id || 0;
+      const root = $('#content');
+      root.innerHTML =
+        '<div class="panel"><h3>平台审计日志（合并 Git 代理拉取/推送、策略拒绝与管理端操作）</h3>' +
+        '<div class="form-row"><label>tenant_id <input id="aTenantAudit" value="' + esc(tf) + '" placeholder="全部"/></label>' +
+        '<label>action <input id="aActionAudit" value="' + esc(af) + '" placeholder="如 git.fetch / quota.upsert"/></label><button id="btnAuditQ" class="primary">查询</button></div>' +
+        tableHTML(['时间', '租户/App', 'actor', 'action', 'target', '状态', '详情'], merged.map(a =>
+          '<tr><td>' + fmtTime(a.created_at) + '</td><td>' + esc(a.tenant_id) + '/' + esc(a.app_id || '-') + '</td><td class="mono">' + esc(a.actor) + '</td><td>' + esc(a.action) + '</td><td class="mono">' + esc(a.target) + '</td><td>' + statusBadge(a.status) + '</td><td class="mono">' + esc(String(a.detail_json || '').slice(0, 200)) + '</td></tr>')) +
+        '<div style="margin-top:10px"><button id="btnAuditMore" class="sm">加载更早记录</button></div></div>';
+      $('#btnAuditQ').onclick = () => { views._auditItems = []; views.audit(false); };
+      $('#btnAuditMore').onclick = () => views.audit(true);
+    },
+
+    async usage() {
+      const d = await api('/usage?days=7');
+      const root = $('#content');
+      const maxRun = Math.max(1, ...(d.daily || []).map(r => r.metric === 'run' ? Number(r.total_value) : 0));
+      const runDays = {};
+      (d.daily || []).forEach(r => { if (r.metric === 'run') runDays[r.day] = Number(r.total_value); });
+      root.innerHTML =
+        '<div class="panel"><h3>用量汇总（全租户）</h3>' +
+        tableHTML(['指标', '单位', '累计值', '记录条数'], (d.summary || []).map(s => '<tr><td>' + esc(s.metric) + '</td><td>' + esc(s.unit) + '</td><td>' + esc(s.total_value) + '</td><td>' + esc(s.count) + '</td></tr>')) + '</div>' +
+        '<div class="panel"><h3>近 7 天 Run 次数趋势</h3>' +
+        (Object.keys(runDays).length ? Object.keys(runDays).sort().map(day => '<div class="bar-row"><span class="mono" style="width:90px">' + esc(day) + '</span><div class="bar-track"><div class="bar-fill" style="width:' + Math.round(runDays[day] * 100 / maxRun) + '%"></div></div><span style="width:40px;text-align:right">' + runDays[day] + '</span></div>').join('') : '<p class="muted">近 7 天暂无 Run 用量记录</p>') + '</div>' +
+        '<div class="panel"><h3>按天明细</h3>' + usageDailyTable(d.daily || []) + '</div>';
+    },
+  };
+
+  function card(label, val) {
+    return '<div class="card"><div class="lbl">' + esc(label) + '</div><div class="num">' + esc(val) + '</div></div>';
+  }
+  function usageDailyTable(rows) {
+    return tableHTML(['日期(UTC)', '指标', '值', '次数', '单位'], rows.map(r =>
+      '<tr><td class="mono">' + esc(r.day) + '</td><td>' + esc(r.metric) + '</td><td>' + esc(Number(r.total_value).toFixed(2)) + '</td><td>' + esc(r.count) + '</td><td>' + esc(r.unit) + '</td></tr>'));
+  }
+  function wrap(fn) {
+    return async function () {
+      try { await fn(); } catch (e) { toast(e.message, true); }
+    };
+  }
+  function bindClickAttrs(attrName, handler) {
+    document.querySelectorAll('[data-' + attrName + ']').forEach(el => {
+      el.onclick = wrap(() => handler(el.getAttribute('data-' + attrName)));
+    });
+  }
+  async function renderTab() {
+    try { await views[currentTab](); } catch (e) {
+      $('#content').innerHTML = '<div class="panel"><h3>加载失败</h3><p>' + esc(e.message) + '</p><p class="muted">请先在右上角输入有效的面板 JWT（或点击「账号密码登录」获取）。</p></div>';
+    }
+  }
+
+  document.querySelectorAll('nav.side button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('nav.side button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentTab = btn.getAttribute('data-tab');
+      renderTab();
+    };
+  });
+  $('#tokenInput').value = getToken();
+  $('#btnSaveToken').onclick = () => { setToken($('#tokenInput').value.trim()); toast('Token 已保存到 localStorage'); renderTab(); };
+  $('#btnLoginToggle').onclick = () => $('#loginPanel').classList.toggle('hidden');
+  $('#btnDoLogin').onclick = wrap(async () => {
+    const resp = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: $('#loginUser').value.trim(), password: $('#loginPass').value }) });
+    const body = await resp.json();
+    if (body.code !== 200 || !body.data || !body.data.token) throw new Error(body.message || ('登录失败 code=' + body.code));
+    setToken(body.data.token);
+    $('#tokenInput').value = body.data.token;
+    $('#loginPanel').classList.add('hidden');
+    toast('登录成功，已获取 JWT');
+    renderTab();
+  });
+
+  renderTab();
+})();
+</script>
+</body>
+</html>

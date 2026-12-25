@@ -369,6 +369,14 @@ func allCollectors() []prometheus.Collector {
 		ConfigReloadTotal,
 		ConfigReloadErrorsTotal,
 		ConfigLastReloadTimestamp,
+
+		PlatformSessionStartDuration,
+		PlatformSandboxStartTotal,
+		PlatformSandboxRunning,
+		PlatformRunsFinishedTotal,
+		PlatformEventsTotal,
+		PlatformQuotaRejectedTotal,
+		PlatformGitProxyRequestsTotal,
 	}
 }
 

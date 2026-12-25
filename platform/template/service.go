@@ -29,6 +29,7 @@ type Input struct {
 	Env          map[string]string `json:"env"`
 	WorkspaceDir string            `json:"workspace_dir"`
 	TTLSeconds   int               `json:"ttl_seconds"`
+	EgressAllow  []string          `json:"egress_allow,omitempty"` // 沙箱出站白名单（域名/FQDN通配/IP/CIDR）；空表示默认网络策略
 }
 
 // View 模板对外视图（结构化 JSON 字段而非字符串列）。
@@ -45,6 +46,7 @@ type View struct {
 	Env          map[string]string `json:"env,omitempty"`
 	WorkspaceDir string            `json:"workspace_dir,omitempty"`
 	TTLSeconds   int               `json:"ttl_seconds,omitempty"`
+	EgressAllow  []string          `json:"egress_allow,omitempty"`
 	Status       string            `json:"status"`
 	CreatedAt    int64             `json:"created_at"`
 }
@@ -53,6 +55,7 @@ type sandboxSpecJSON struct {
 	Env          map[string]string `json:"env,omitempty"`
 	WorkspaceDir string            `json:"workspace_dir,omitempty"`
 	TTLSeconds   int               `json:"ttl_seconds,omitempty"`
+	EgressAllow  []string          `json:"egress_allow,omitempty"`
 }
 
 // Service 模板服务。
@@ -73,7 +76,7 @@ func (s *Service) CreateVersion(ctx context.Context, tenantID string, in Input) 
 	if strings.TrimSpace(in.TenantID) != "" {
 		tenantID = strings.TrimSpace(in.TenantID)
 	}
-	sb := sandboxSpecJSON{Env: in.Env, WorkspaceDir: in.WorkspaceDir, TTLSeconds: in.TTLSeconds}
+	sb := sandboxSpecJSON{Env: in.Env, WorkspaceDir: in.WorkspaceDir, TTLSeconds: in.TTLSeconds, EgressAllow: cleanStringSlice(in.EgressAllow)}
 	row, err := s.store.CreatePlatformTemplateVersion(ctx, state.PlatformTemplate{
 		ID:             newTemplateID(),
 		TenantID:       tenantID,
@@ -134,6 +137,7 @@ func (s *Service) Rollback(ctx context.Context, tenantID, templateID string) (Vi
 		Env:          view.Env,
 		WorkspaceDir: view.WorkspaceDir,
 		TTLSeconds:   view.TTLSeconds,
+		EgressAllow:  view.EgressAllow,
 	})
 }
 
@@ -154,6 +158,9 @@ func (v View) RenderSandboxSpec(sessionKey string) (sandbox.SandboxSpec, error) 
 			Memory: v.Resources["memory"],
 		},
 		TTL: ttl,
+		Network: sandbox.SandboxNetwork{
+			EgressAllow: append([]string(nil), v.EgressAllow...),
+		},
 		Metadata: map[string]string{
 			"template_id": v.ID,
 			"template":    fmt.Sprintf("%s@%d", v.Name, v.Version),
@@ -172,7 +179,21 @@ func toView(r state.PlatformTemplate) View {
 	var sb sandboxSpecJSON
 	_ = json.Unmarshal([]byte(r.SandboxJSON), &sb)
 	v.Env, v.WorkspaceDir, v.TTLSeconds = sb.Env, sb.WorkspaceDir, sb.TTLSeconds
+	v.EgressAllow = sb.EgressAllow
 	return v
+}
+
+func cleanStringSlice(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func mustJSON(v any) []byte {

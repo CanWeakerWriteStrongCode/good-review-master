@@ -1,0 +1,62 @@
+# 云 Harness 平台 Prometheus 告警规则（P5）
+# 用法：在 Prometheus 主配置 prometheus.yml 中引入：
+#   rule_files:
+#     - /path/to/prometheus-alerts.yml
+groups:
+  - name: cloud-harness-platform
+    rules:
+      - alert: PlatformSandboxStartFailureRateHigh
+        expr: |
+          (sum(rate(platform_sandbox_start_total{result="error"}[5m]))
+            / clamp_min(sum(rate(platform_sandbox_start_total[5m])), 0.000001)) > 0.3
+          and sum(rate(platform_sandbox_start_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          component: cloud-harness
+        annotations:
+          summary: "平台沙箱启动失败率超过 30%"
+          description: "过去 5 分钟沙箱启动失败占比 {{ $value | humanizePercentage }}，请检查 OpenSandbox server、镜像拉取或磁盘资源。"
+
+      - alert: PlatformSessionStartLatencyP95High
+        expr: histogram_quantile(0.95, sum by (le) (rate(platform_session_start_duration_seconds_bucket{result="ok"}[10m]))) > 30
+        for: 10m
+        labels:
+          severity: warning
+          component: cloud-harness
+        annotations:
+          summary: "平台会话启动延迟 P95 超过 30s"
+          description: "当前会话启动 P95 = {{ $value }} 秒（阈值 30s），可能存在冷启动拉镜像或控制面队列积压。"
+
+      - alert: PlatformRunFailureRateHigh
+        expr: |
+          (sum(rate(platform_runs_finished_total{status="failed"}[10m]))
+            / clamp_min(sum(rate(platform_runs_finished_total[10m])), 0.000001)) > 0.3
+          and sum(rate(platform_runs_finished_total[10m])) > 0.05
+        for: 10m
+        labels:
+          severity: critical
+          component: cloud-harness
+        annotations:
+          summary: "平台 Run 失败率超过 30%"
+          description: "过去 10 分钟 Run 失败占比为 {{ $value | humanizePercentage }}，请查看会话事件流与插件/LLM 网关状态。"
+
+      - alert: PlatformQuotaRejectedBurst
+        expr: sum(increase(platform_quota_rejected_total[10m])) > 30
+        for: 5m
+        labels:
+          severity: info
+          component: cloud-harness
+        annotations:
+          summary: "平台配额拒绝次数短时激增"
+          description: "10 分钟内配额拦截 {{ $value }} 次，可能为接入方容量不足或异常重试风暴。"
+
+      - alert: PlatformSandboxGaugeNonZeroWhileIdle
+        expr: platform_sandbox_running > 50
+        for: 15m
+        labels:
+          severity: info
+          component: cloud-harness
+        annotations:
+          summary: "运行中沙箱数量较多，注意宿主机资源与孤儿回收"
+          description: "当前台账 running 沙箱数为 {{ $value }}，请确认是否有长期未回收的空闲会话。"

@@ -99,7 +99,7 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## 云 Harness 平台 API（/v1，P0 骨架）
 
-- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v28**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`，v27 `platform_api_keys`/`platform_webhooks`/`platform_usage_records`，v28 `platform_sandbox_instances`/`platform_snapshots`（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
+- 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v29**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`，v27 `platform_api_keys`/`platform_webhooks`/`platform_usage_records`，v28 `platform_sandbox_instances`/`platform_snapshots`，v29 `platform_quotas` 与 `platform_webhooks.max_attempts` 列（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
 - 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
 - 接口：
   - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
@@ -130,8 +130,27 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
     - 沙箱短期令牌：启动沙箱注入 `GOOD_REVIEW_PLATFORM_TOKEN`（`pst_...` HMAC 令牌，绑定 `session_id` 和有效期，24h），不注入全局 `harness_token`；`/internal/platform/events` 与 `/internal/platform/runs/claim` 接受全局 token 或匹配 `session_id` 的短期令牌（跨 session 冒领返回 401）。插件在远程模式需把仓库作为 `opensandbox` runtime 启动镜像内的 superagent 插件并设置 `GOOD_REVIEW_PLUGIN_PORT` 等环境。
     - 生命周期回收：停止会话会停止沙箱并把台账置为 `stopped`；服务首次构建 Service 时执行 `RecoverOrphanSandboxes`（后端已消失的实例修正台账，会话已停止但沙箱仍活着的销毁回收）。
     - 本地验证：设置 `platform.enabled: true`、`runtime: opensandbox`、`opensandbox_api_key`（或 env），启动后即可通过 `/v1` 操作远程沙箱。
+  - P5 多租户治理（配额/限流、密钥轮换、管理端 API、内嵌管理台、指标告警、出站白名单）：
+    - **配额与限流**：`platform_quotas` 表按 `tenant_id + app_id` 配置（`app_id` 为空表示租户级默认，App 级非 0 字段覆盖默认）：`max_concurrent_sessions`、`max_concurrent_sandboxes`、`max_session_ttl_seconds`、`max_cpu_millicores`、`max_memory_mb`、`api_qps`、`max_webhook_attempts`。会话创建在事务内用 `pg_advisory_xact_lock(hashtext('plat-sess-quota:'||tenant))` 串行化：先做幂等检查，再校验租户/App 状态、并发会话与并发沙箱计数，超限回滚不残留会话行；规格类限额（TTL / CPU 毫核 / 内存 MB，支持 `500m`/`2` 与 `512Mi`/`4Gi` 解析）在启沙箱前拦截。错误码：`429 QUOTA_EXCEEDED`（响应 `data` 含 `resource/max/current/unit`）、`403 SCOPE_INACTIVE`（租户或 App 被停用）、`400 INVALID_SCOPE`。租户级 QPS 限流中间件按 `api_qps` 做内存令牌桶（burst = `max(2, ceil(2*qps))`），停用租户直接 403；`QuotaService` 未启用时不生效。
+    - **Webhook 重试上限**：创建 Webhook 时可传 `max_attempts`（0-16，0 表示用默认退避策略），投递时按订阅值截断总尝试次数；`platform_webhooks.max_attempts` 落库。
+    - **Secret Broker 多版本密钥轮换**：密文格式升级为 `enc:v1:<kid>.<base64url>`（`kid = hex(sha256("platform-secret-broker-kid/v1|"+passphrase)[:4])`，旧无 kid 密文继续可解）。配置 `platform.previous_secret_keys`（或对应 env 列表）后，`RotateStore` 会把所有旧密钥密文（知识源凭据、Webhook secret）用当前密钥重加密，二次执行幂等。管理端 `GET /api/platform/secrets/status`、`POST /api/platform/secrets/rotate` 查看/触发轮换，返回 `{active_key_id, scanned, rotated, already_current, failures}`（`failures` 仅含 `资源类型:ID`，不含密文/口令）。轮换流程：先在 `previous_secret_keys` 里加入旧口令 → 重启加载 → 调用 `/secrets/rotate` 成功后再从配置移除旧口令。
+    - **日志脱敏**：Git 代理审计/错误日志统一经 `knowledge.ScrubProxyLogError` 处理（去 `://user:pass@`、`token=/access_token=/api_key=/password=`、`Bearer xxx`、PEM 私钥块、`pst_`/`hk_` 令牌，截断 512 字）。
+    - **管理端 API**（`/api/platform/*`，挂载在现有面板 JWT 组内，`AuthMiddleware` 解析出的 `username` 作为操作人写入审计；所有写操作落 `platform_audit_logs`）：
+      - `GET /overview`（租户/App/会话/Run/沙箱/API Key/Webhook 计数与运行状态）；
+      - `GET/POST /tenants`、`PUT /tenants/:id`（默认租户不可停用）、`GET/POST /apps`、`PUT /apps/:tenant/:app`（默认 App 不可停用）；
+      - `GET/POST /api-keys`（`tenant_id`/`app_id` 缺省用默认租户/App）、`DELETE /api-keys/:id?tenant_id=`；
+      - `GET/POST /templates`、`POST /templates/:id/rollback`；
+      - `GET/POST /webhooks`（含 `max_attempts`）、`DELETE /webhooks/:id`；
+      - `GET/PUT/DELETE /quotas`（按 `tenant_id` + `app_id`）；
+      - `GET /sessions?limit=&offset=`（返回 `total`）、`GET /sessions/:id`（聚合 `session/sandboxes/runs/events`）、`DELETE /sessions/:id`、`POST /runs/:id/cancel`；
+      - `GET /audit`（支持 `tenant_id/app_id/session_id/action/cursor_id/limit`，返回 `next_cursor_id`）、`GET /usage?days=`（汇总 + 按天）、`GET /secrets/status`、`POST /secrets/rotate`。
+    - **内嵌管理台**：`GET /platform-console`（及 `/platform-console/`，仅 `platform.enabled=true` 时注册）返回 `web/server/static/platform/index.html`（`//go:embed static/platform`，原生 HTML/CSS/JS 单页、零外部依赖，不走 uni-app 构建）。登录支持用 `POST /api/login` 换 JWT 或直接粘贴 Token（存 localStorage）；9 个标签页：概览 / 租户与 App / API Key / 模板 / 配额 / 会话 / Webhook / 审计 / 用量；模板 env 中 `*KEY*/*TOKEN*/*SECRET*/*PASSWORD*` 变量只显示 `***`。
+    - **Prometheus 指标与告警**：`telemetry/platform_metrics.go` 注册到 `/metrics`（`platform_session_start_duration_seconds{provider,result}` Histogram、`platform_sandbox_start_total{provider,result}`、`platform_sandbox_running` Gauge、`platform_runs_finished_total{status}`、`platform_events_total{type}`、`platform_quota_rejected_total{resource}`、`platform_git_proxy_requests_total{action,result}`；label 均经归一化函数限制基数）。告警规则见 `deploy/prometheus-alerts.yml`（沙箱启动失败率 >30%、会话启动 P95 >30s、Run 失败率 >30%、配额拒绝激增、运行沙箱过多），在 Prometheus 主配置 `rule_files` 中引入即可。
+    - **出站白名单（OpenSandbox NetworkPolicy）**：模板新增 `egress_allow: ["host[:port]", ...]`（也支持带协议的完整 URL，渲染为域名/端口规则），经 `SandboxSpec.Network.EgressAllow` 传给 `OpenSandboxProvider`。仅当 `egress_allow` 非空时才下发 `NetworkPolicy{DefaultAction:"deny", Egress:[...]}`，并自动附带 `GOOD_REVIEW_URL` 的主机（保证沙箱能回调控制面）；未配置时不下发任何网络限制，行为与 P4 一致。
+      - 依赖：OpenSandbox server 侧需要 `opensandbox/egress:release-1.3.0` 镜像（`.sandbox.toml` 的 `[egress] image/mode="dns"`），sidecar 以 DNS 方式拦截非白名单域名。镜像需提前拉到 OpenSandbox 所在 Docker（`docker pull opensandbox/egress:release-1.3.0`）；本机 WSL 直连 Docker Hub/镜像源极慢时，可临时把 dockerd 的 HTTPS 代理指向 Windows 本地代理（SSH `-R 127.0.0.1:7898:127.0.0.1:7897` + `/etc/systemd/system/docker.service.d/proxy.conf`，拉完恢复原 `daemon.json` 与 drop-in）。
+      - 真机验证用例：`OPENSANDBOX_E2E=1 OPENSANDBOX_DOMAIN=localhost:8080 OPENSANDBOX_PROTOCOL=http OPENSANDBOX_API_KEY=<key> go test ./platform/sandbox -run TestP5OpenSandbox出站白名单 -v -count=1`（可用 `OPENSANDBOX_EGRESS_IMAGE` 覆盖沙箱镜像，默认 `good-review/harness-sandbox:latest`）。2026-12-25 本机 WSL2 OpenSandbox 1.3.1 实测通过（8.83s）：白名单内 `https://registry.npmmirror.com/pnpm` 返回 `200`，白名单外 `https://www.baidu.com/` 被 DNS 拦截（`curl: (6) Could not resolve host`，HTTP 码 `000`）；测试后 `docker ps -a` 与 `/v1/sandboxes` 均无残留。
 - 约定：平台 API 使用真实 HTTP 状态码（401/404/500 等），错误信封 `{code,type,message,request_id}`；每个响应带 `X-Request-ID`（客户端传 `X-Request-ID` 会透传）。
-- 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`，`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
+- 相关配置段：`platform.enabled / base_path / default_tenant / default_app / public_base_url`、`previous_secret_keys`（密钥轮换期历史口令列表），`base_path` 不能占用 `/api`、`/internal`、`/gitproxy` 等现有前缀。
 
 ### Harness 远程沙箱镜像与真沙箱 LLM 联调（已实测通过）
 

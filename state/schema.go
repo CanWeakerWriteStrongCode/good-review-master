@@ -20,7 +20,7 @@ const (
 	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
 	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
 	// 需要另外补显式迁移步骤。
-	schemaVersion = 28
+	schemaVersion = 29
 
 	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
 	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
@@ -549,6 +549,21 @@ func migrate(db *gorm.DB, where string) error {
 			expires_at   BIGINT NOT NULL DEFAULT 0,
 			created_at   BIGINT NOT NULL
 		)`,
+			// 云 Harness 平台多租户配额与 Webhook 重试上限（v29 新增，纯加法）。
+			`CREATE TABLE IF NOT EXISTS platform_quotas (
+			tenant_id                TEXT NOT NULL,
+			app_id                   TEXT NOT NULL DEFAULT '',
+			max_concurrent_sessions  INT NOT NULL DEFAULT 0,
+			max_concurrent_sandboxes INT NOT NULL DEFAULT 0,
+			max_session_ttl_seconds  INT NOT NULL DEFAULT 0,
+			max_cpu_millicores       INT NOT NULL DEFAULT 0,
+			max_memory_mb            INT NOT NULL DEFAULT 0,
+			api_qps                  DOUBLE PRECISION NOT NULL DEFAULT 0,
+			max_webhook_attempts     INT NOT NULL DEFAULT 0,
+			updated_at               BIGINT NOT NULL DEFAULT 0,
+			PRIMARY KEY (tenant_id, app_id)
+		)`,
+			`ALTER TABLE platform_webhooks ADD COLUMN IF NOT EXISTS max_attempts INT NOT NULL DEFAULT 0`,
 			// schema_meta 只存一行：结构版本。最后插入，保证前面的表都建成功。
 			`CREATE TABLE IF NOT EXISTS schema_meta (
 			id      INTEGER PRIMARY KEY CHECK (id = 1),

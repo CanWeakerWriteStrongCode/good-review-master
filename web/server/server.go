@@ -17,6 +17,8 @@ import (
 	"good-review-master/knowledge"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
+	platformquota "good-review-master/platform/quota"
+	platformsecret "good-review-master/platform/secret"
 	platformsession "good-review-master/platform/session"
 	webhookservice "good-review-master/platform/webhook"
 	"good-review-master/state"
@@ -49,6 +51,8 @@ type Server struct {
 	platformSessionSvc  *platformsession.Service
 	platformWebhookDisp *webhookservice.Dispatcher
 	platformStore       *state.Store // 测试可注入；空则用 workspaces.StateStore()
+	platformQuotaSvc    *platformquota.Service
+	platformBroker      *platformsecret.Broker
 }
 
 // New 创建 Web 服务器实例。
@@ -142,6 +146,9 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 		apiGroup.GET("/groups", s.handleAPIGroups())
 		apiGroup.GET("/groups/:id", s.handleAPIMessages())
 		apiGroup.POST("/logout", handleLogout())
+		// 云 Harness 平台管理端接口（/api/platform/*，platform.enabled=true 时挂载，复用上方 AuthMiddleware）
+		s.registerPlatformAdminRoutes(apiGroup)
+
 		// 运行时诊断：恒定可用，不受 enable_pprof 影响。
 		// goroutine 概览走 runtime.Stack 自取，没有采样式开销，没必要跟着 pprof 一起关。
 		apiGroup.GET("/diagnostics", handleDiagnostics(startup, s.startedAt))

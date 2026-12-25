@@ -380,6 +380,9 @@ platform:
   # 未指定模板时的默认沙箱镜像；生产应换成内置 DSH + 插件的 harness 镜像（alpine 仅适合 Provider 冒烟）
   sandbox_image: "alpine:latest"
   sandbox_ttl_seconds: 1800
+  # 历史凭据加密口令列表（仅当轮换 secret.yaml 的 credential_encryption_key 后需要解密/重加密旧密文时填写，轮换完成后清空）：
+  # 通过 POST /api/platform/secrets/rotate 可将存量密文重加密为新主口令。
+  previous_secret_keys: []
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。

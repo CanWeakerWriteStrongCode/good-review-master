@@ -13,6 +13,7 @@ import (
 	"good-review-master/logutil"
 	platformapi "good-review-master/platform/api"
 	platknowledge "good-review-master/platform/knowledge"
+	platformquota "good-review-master/platform/quota"
 	platformsandbox "good-review-master/platform/sandbox"
 	platformsecret "good-review-master/platform/secret"
 	platformsession "good-review-master/platform/session"
@@ -46,7 +47,7 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		if passphrase == "" {
 			passphrase = startup.JWTSecret
 		}
-		if broker, bErr := platformsecret.New(passphrase); bErr == nil {
+		if broker, bErr := s.getPlatformBroker(passphrase); bErr == nil {
 			secretBrkr = broker
 			ksMgr = platknowledge.NewManager(st, broker)
 			whMgr = webhookservice.NewManager(st, broker)
@@ -73,14 +74,42 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		PublicBaseURLForProxy: startup.Platform.PublicBaseURL,
 		WebhookManager:        whMgr,
 		SecretBroker:          secretBrkr,
+		QuotaService:          s.getPlatformQuotaService(st),
 	}); err != nil {
 		logutil.Error("平台路由注册失败（默认租户/App seed 出错）", "err", err)
 		return
 	}
+	s.registerPlatformConsole(engine)
 	logutil.Info("平台 API 已挂载",
 		"base_path", startup.Platform.BasePath,
 		"default_tenant", startup.Platform.DefaultTenant,
-		"default_app", startup.Platform.DefaultApp)
+		"default_app", startup.Platform.DefaultApp,
+		"admin_console", "/platform-console/")
+}
+
+// getPlatformBroker 获取共享的 Secret Broker（含 platform.previous_secret_keys 历史口令）。
+func (s *Server) getPlatformBroker(passphrase string) (*platformsecret.Broker, error) {
+	s.platformMu.Lock()
+	defer s.platformMu.Unlock()
+	if s.platformBroker != nil {
+		return s.platformBroker, nil
+	}
+	broker, err := platformsecret.NewWithPrevious(passphrase, s.cfg().Platform.PreviousSecretKeys)
+	if err != nil {
+		return nil, err
+	}
+	s.platformBroker = broker
+	return broker, nil
+}
+
+// getPlatformQuotaService 获取共享的配额服务实例（/v1 限流与 /api/platform 配置管理共用同一份令牌桶缓存）。
+func (s *Server) getPlatformQuotaService(st *state.Store) *platformquota.Service {
+	s.platformMu.Lock()
+	defer s.platformMu.Unlock()
+	if s.platformQuotaSvc == nil {
+		s.platformQuotaSvc = platformquota.NewService(st)
+	}
+	return s.platformQuotaSvc
 }
 
 // wirePlatformWebhooks 把平台会话事件接入 Webhook 投递器（只挂一次）。
@@ -152,6 +181,7 @@ func (s *Server) platformStoreRef() *state.Store {
 }
 
 func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
+	quotaSvc := s.getPlatformQuotaService(st)
 	s.platformMu.Lock()
 	defer s.platformMu.Unlock()
 	if s.platformSessionSvc != nil {
@@ -167,7 +197,10 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 	if passphrase == "" {
 		passphrase = cfg.JWTSecret
 	}
-	broker, _ := platformsecret.New(passphrase)
+	broker, bErr := platformsecret.NewWithPrevious(passphrase, cfg.Platform.PreviousSecretKeys)
+	if bErr != nil {
+		logutil.Warn("平台 Secret Broker 创建失败（会话令牌签发降级）", "err", bErr)
+	}
 
 	if cfg.Platform.Runtime == "opensandbox" {
 		provider = platformsandbox.NewOpenSandboxProvider(platformsandbox.OpenSandboxConfig{
@@ -206,6 +239,7 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		DefaultTenant: cfg.Platform.DefaultTenant,
 		DefaultApp:    cfg.Platform.DefaultApp,
 		WorkspaceRoot: root,
+		Quota:         quotaSvc,
 	})
 	s.platformSessionSvc = svc
 	if cfg.Platform.Runtime == "opensandbox" {

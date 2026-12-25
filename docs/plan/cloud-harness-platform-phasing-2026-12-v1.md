@@ -29,7 +29,7 @@
 | **P2** | 模板、知识源与 Git 代理租户化（✅ 代码与 e2e 已完成） | Stage 2 | 8-10 人日 | `platform_templates/platform_knowledge_sources/platform_audit_logs/platform_artifacts` 表、模板 CRUD/版本/回滚、知识源按 App 配置与加密脱敏、Git 代理平台令牌（`psess~` scope 绑定 session/source）、Secret Broker 雏形、`objectstore` 换 `minio-go/v7` |
 | **P3** | API 契约冻结、Webhook 与 SDK/CLI（✅ 已完成；拆仓决策：暂不拆仓，继续同仓 `platform/`） | Stage 2 | 6-8 人日 | `platform_api_keys/platform_webhooks/platform_usage_records` 表、API Key + scopes、API Key 限流、Webhook 签名重试、SSE `Last-Event-ID` 续传（P1 已落）、OpenAPI 1.0.0 定稿、Go/TS/Python SDK + `harnessctl`、cursor 分页与用量统计 |
 | **P4** | 远程沙箱 Provider 与调度（🔶 核心与 Harness 沙箱镜像 + 真沙箱 LLM Run 联调已完成；预热池/K8s 多集群/完整快照 API 待后续） | Stage 3 | 12-15 人日 | `platform_sandbox_instances`/`platform_snapshots` 表、`OpenSandboxProvider` 接入 Session 生命周期、模板 → SandboxSpec、拉取式 Run 桥接（原子 claim）、沙箱短期 `pst_` 令牌、孤儿沙箱回收 |
-| **P5** | 多租户治理、管理台与拆仓评估 | Stage 4 起步 | 8-10 人日 | 租户/App/API Key/模板/会话/审计/用量管理台页面、配额与用量报表、OTel 指标、可选强隔离/快照、拆仓决策与执行 |
+| **P5** | 多租户治理、管理台与拆仓评估（✅ 后端治理 + 内嵌管理台已完成；可选增强项延后） | Stage 4 起步 | 8-10 人日 | 租户/App/API Key/模板/会话/审计/用量管理台页面、配额与用量报表、OTel 指标、可选强隔离/快照、拆仓决策与执行 |
 
 **总计约 45-58 人日**（含单测与联调，不含跨团队评审等待）。2 人并行（后端 + 前端/插件）可压缩到约 7-8 周；P2 与 P3 部分工作可并行。
 
@@ -202,6 +202,22 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 
 **交付物**：平台管理台、配额与用量、OTel 指标与告警、治理文档、拆仓（如决定）。
 
+**完成状态（2026-12-25，范围经确认收敛为「后端治理 + 内嵌管理台」并附 OpenSandbox 出站白名单实测）**：
+- ✅ 配额与限流：v29 迁移（`platform_quotas`、`platform_webhooks.max_attempts`）、`platform/quota` 服务（租户默认 + App 非 0 覆盖、`CheckSpec`、QPS 令牌桶）、`state.CreatePlatformSessionWithinQuota`（事务 + 咨询锁 + 幂等 + 并发会话/沙箱计数 + 租户/App 状态校验）、`429 QUOTA_EXCEEDED` / `403 SCOPE_INACTIVE` 错误映射、`/v1` 租户级 QPS 中间件、Webhook `max_attempts` 截断。
+- ✅ Secret Broker 多版本密钥轮换：`enc:v1:<kid>.<payload>` 密文格式 + `previous_secret_keys` + `RotateStore`（幂等、失败不泄漏密文）；日志脱敏 `ScrubProxyLogError` 接入 Git 代理审计。
+- ✅ 管理端 API `/api/platform/*`：概览、租户/App、API Key、模板与回滚、Webhook、配额、会话与 Run、审计游标、用量按天、密钥状态与轮换；写操作全部落 `platform_audit_logs`。
+- ✅ 内嵌管理台 `GET /platform-console/`：Go embed 单页原生 H5（不走 uni-app），9 个标签页覆盖上述管理能力。
+- ✅ 可观测：7 个 `platform_*` Prometheus 指标（低基数 label 归一化）+ `deploy/prometheus-alerts.yml` 5 条告警规则 + `telemetry` 单测。
+- ✅ 出站白名单：模板 `egress_allow` → `SandboxSpec.Network.EgressAllow` → OpenSandbox `NetworkPolicy{DefaultAction:"deny", Egress}`（自动放行 `GOOD_REVIEW_URL` 主机；未配置时不下发策略），含单测与 `OPENSANDBOX_E2E=1` 真机验证。2026-12-25 WSL2 OpenSandbox 1.3.1 实测通过（8.83s）：白名单内 `registry.npmmirror.com` 200、白名单外 `www.baidu.com` 被 DNS 拦截（curl exit 6），测试后无残留容器/沙箱。
+- ✅ 拆仓决策：**维持同仓 `platform/`，暂不拆仓**（理由见下文「P5 拆仓决策」）。
+- ⏸ 延后项（按需再评估）：KMS/OpenBao 外置密钥、多副本事件总线（Redis Pub/Sub 或 `LISTEN/NOTIFY`）、镜像扫描/签名、强隔离第二 Provider（E2B/Firecracker/gVisor/Kata）、反向隧道、自定义 MCP Server 挂载与 MCP Gateway、LLM Gateway、配额排队（当前超限直接 429）、前端 `web/frontend` 内嵌平台页签（当前用独立内嵌 H5 管理台替代）。
+
+**P5 拆仓决策（2026-12-25）**：
+- 结论：**继续同仓 `platform/`，不执行 `git subtree split`**。
+- 依据（对照产品化方案 §16.1）：① 平台仍直接复用 `state`（GORM/PG 迁移）、`config`、`knowledge`（Git 代理）、`objectstore`、`harness`、`telemetry` 与 `web/server` 的 JWT/路由组，拆仓会把这些耦合变成跨仓 API 或复制代码；② 当前只有一个内部调用方（good-review）与少量灰度 App，SDK/CLI 与 `/v1` 契约已独立，外部接入无需读内部包；③ 平台能力仍在快速迭代（P4/P5 刚落地），拆仓会显著抬高双仓联调与发布成本。
+- 未来触发条件（满足任一即重新评估）：出现 ≥2 个独立业务仓库需要直接依赖 `platform/` Go 包；或需要独立发布节奏/权限/团队归属；或平台需脱离 good-review 单机部署形态（多副本/独立集群）。
+- 届时执行路径不变：`git subtree split --prefix=platform` 拆到 `cloud-harness` 仓库，旧仓改用 SDK/HTTP API。
+
 **验收标准**
 - 管理台可完成租户/App/API Key/模板/会话/审计/用量全部查询与管理操作；前端 `pnpm test`、`build:h5` 通过并同步静态资源。
 - 配额超限、限流、审计查询、用量报表测试通过；关键指标可在 Prometheus 查看。
@@ -216,7 +232,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 | P2 | 26 | `platform_templates`、`platform_knowledge_sources`、`platform_audit_logs`、`platform_artifacts` |
 | P3 | 27 | `platform_api_keys`、`platform_webhooks`、`platform_usage_records` |
 | P4 | 28 | `platform_sandbox_instances`、`platform_snapshots` |
-| P5 | 29（如需） | 配额/告警/审计保留策略等辅助表 |
+| P5 | 29 | `platform_quotas`（配额）、`platform_webhooks.max_attempts`（重试上限列） |
 
 > 现有 `projects/project_groups/messages/tasks/group_settings` 等业务表不改；good-review 作为默认租户下的 App，通过 `sessions.external_ref`（如 `group:<workspace>:<group>`）映射平台 Session。
 

@@ -77,9 +77,10 @@ func registerP3Routes(auth *gin.RouterGroup, opts Options) {
 		auth.POST("/webhooks", requireScope("webhooks:write"), func(c *gin.Context) {
 			tenantID, appID := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			var req struct {
-				AppID  string   `json:"app_id"`
-				URL    string   `json:"url"`
-				Events []string `json:"events"`
+				AppID       string   `json:"app_id"`
+				URL         string   `json:"url"`
+				Events      []string `json:"events"`
+				MaxAttempts int      `json:"max_attempts"`
 			}
 			if err := c.ShouldBindJSON(&req); err != nil {
 				writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid_request", "请求体不是合法 JSON")
@@ -88,7 +89,7 @@ func registerP3Routes(auth *gin.RouterGroup, opts Options) {
 			if !isAPIKeyReq(c) && strings.TrimSpace(req.AppID) != "" {
 				appID = strings.TrimSpace(req.AppID)
 			}
-			created, err := opts.WebhookManager.Create(c.Request.Context(), tenantID, appID, req.URL, req.Events)
+			created, err := opts.WebhookManager.CreateWithOptions(c.Request.Context(), tenantID, appID, req.URL, req.Events, req.MaxAttempts)
 			if err != nil {
 				writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid_request", err.Error())
 				return

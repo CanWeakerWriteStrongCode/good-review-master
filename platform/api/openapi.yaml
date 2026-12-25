@@ -7,7 +7,9 @@ info:
     认证：`Authorization: Bearer <API Key | JWT>`（API Key 形如 `hk_...`，按 scopes 授权；JWT 为管理端全权限令牌）。
     所有响应携带 `X-Request-ID`；错误统一返回 HTTP 状态码与 `{code,type,message,request_id}` 信封。
     列表接口支持 `limit` 与 `cursor`（分页结果在响应顶层携带 `next_cursor`）；写接口支持 `Idempotency-Key`。
-  version: 1.0.0
+    P5 起（1.1.0）：启用多租户配额时超限返回 `429 QUOTA_EXCEEDED`（或租户 QPS 超限 `RATE_LIMITED`），停用租户/App 返回 `403 SCOPE_INACTIVE`。
+    平台管理员管理端另见 `/api/platform/*`（面板 JWT 鉴权）与内嵌管理台 `/platform-console/`。
+  version: 1.1.0
 servers:
   - url: /v1
 tags:
@@ -307,6 +309,7 @@ paths:
                 app_id: { type: string }
                 url: { type: string }
                 events: { type: array, items: { type: string }, example: ["run.completed", "message.delta"] }
+                max_attempts: { type: integer, minimum: 0, maximum: 16, default: 0, description: 单次投递最大总尝试次数（0 = 默认 1+重试次数） }
       responses:
         '201': { description: 创建的订阅（含一次性 secret） }
   /webhooks/{id}:
@@ -468,3 +471,4 @@ components:
         env: { type: object, additionalProperties: { type: string } }
         workspace_dir: { type: string }
         ttl_seconds: { type: integer }
+        egress_allow: { type: array, items: { type: string }, description: 出站白名单（域名/通配域名/IP/CIDR）；非空时启用 defaultAction=deny 并自动放行 GOOD_REVIEW_URL 主机 }

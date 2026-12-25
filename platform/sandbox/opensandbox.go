@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -305,6 +306,22 @@ func (p *OpenSandboxProvider) buildCreateOptions(spec SandboxSpec) opensandbox.S
 	if len(opts.ResourceLimits) == 0 {
 		opts.ResourceLimits = nil
 	}
+	// P5 出站白名单：非空时启用 defaultAction=deny + allow 规则，OpenSandbox 会拉起 egress sidecar 执行策略。
+	// 同时自动放行平台回连地址 GOOD_REVIEW_URL 的主机，避免 deny 默认策略把沙箱轮询/事件回传通道本身禁掉。
+	egressRules := buildEgressAllowRules(nil)
+	if len(spec.Network.EgressAllow) > 0 {
+		egressTargets := append([]string(nil), spec.Network.EgressAllow...)
+		if h := hostFromURL(strings.TrimSpace(spec.Env["GOOD_REVIEW_URL"])); h != "" {
+			egressTargets = append(egressTargets, h)
+		}
+		egressRules = buildEgressAllowRules(egressTargets)
+	}
+	if len(egressRules) > 0 {
+		opts.NetworkPolicy = &opensandbox.NetworkPolicy{
+			DefaultAction: "deny",
+			Egress:        egressRules,
+		}
+	}
 	return opts
 }
 
@@ -347,4 +364,29 @@ func mapState(s opensandbox.SandboxState) string {
 func isNotFound(err error) bool {
 	var apiErr *opensandbox.APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
+func buildEgressAllowRules(targets []string) []opensandbox.NetworkRule {
+	rules := make([]opensandbox.NetworkRule, 0, len(targets))
+	seen := map[string]bool{}
+	for _, raw := range targets {
+		t := strings.TrimSpace(raw)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		rules = append(rules, opensandbox.NetworkRule{Action: "allow", Target: t})
+	}
+	return rules
+}
+
+func hostFromURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	return u.Hostname()
 }

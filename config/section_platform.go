@@ -21,6 +21,8 @@ type platformSection struct {
 	OpenSandboxAPIKey string `yaml:"opensandbox_api_key"` // 可空，空则读环境变量 OPEN_SANDBOX_API_KEY
 	SandboxImage      string `yaml:"sandbox_image"`       // 未指定模板时的默认沙箱镜像
 	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
+	// PreviousSecretKeys 历史凭据加密口令（轮换 credential_encryption_key 后保留旧口令用于解密旧密文，轮换完成后清空）。
+	PreviousSecretKeys []string `yaml:"previous_secret_keys"`
 }
 
 const (
@@ -117,15 +119,29 @@ func validPlatformIdentifier(v string) bool {
 
 func (s *platformSection) convert() PlatformConf {
 	return PlatformConf{
-		Enabled:           s.Enabled,
-		BasePath:          s.BasePath,
-		DefaultTenant:     s.DefaultTenant,
-		DefaultApp:        s.DefaultApp,
-		PublicBaseURL:     s.PublicBaseURL,
-		Runtime:           s.Runtime,
-		OpenSandboxDomain: s.OpenSandboxDomain,
-		OpenSandboxAPIKey: s.OpenSandboxAPIKey,
-		SandboxImage:      s.SandboxImage,
-		SandboxTTLSeconds: s.SandboxTTLSeconds,
+		Enabled:            s.Enabled,
+		BasePath:           s.BasePath,
+		DefaultTenant:      s.DefaultTenant,
+		DefaultApp:         s.DefaultApp,
+		PublicBaseURL:      s.PublicBaseURL,
+		Runtime:            s.Runtime,
+		OpenSandboxDomain:  s.OpenSandboxDomain,
+		OpenSandboxAPIKey:  s.OpenSandboxAPIKey,
+		SandboxImage:       s.SandboxImage,
+		SandboxTTLSeconds:  s.SandboxTTLSeconds,
+		PreviousSecretKeys: cleanPlatformStringList(s.PreviousSecretKeys),
 	}
+}
+
+func cleanPlatformStringList(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
