@@ -101,6 +101,11 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 - 开关：`platform.enabled`（默认 `false`，关闭时不注册 `/v1` 路由）。数据库结构版本为 **v29**：v24 `tenants`/`apps`，v25 `platform_sessions`/`platform_runs`/`platform_session_events`，v26 `platform_templates`/`platform_knowledge_sources`/`platform_audit_logs`/`platform_artifacts`，v27 `platform_api_keys`/`platform_webhooks`/`platform_usage_records`，v28 `platform_sandbox_instances`/`platform_snapshots`，v29 `platform_quotas` 与 `platform_webhooks.max_attempts` 列（均为纯加法迁移；开关关闭也会建空表，不 seed 数据，现有业务表不变）。
 - 开启后启动时在 `tenants`/`apps` 幂等 seed 默认租户（`platform.default_tenant`，默认 `default`）与默认 App（`platform.default_app`，默认 `good-review`），重复启动不覆盖人工改过的名称/状态。
+- **平台与使用方职责边界（外接式租户插件，2026-12-26 定稿，详见 `docs/plan/cloud-harness-platform-phasing-2026-12-v1.md` §1.1）**：
+  - 平台本身**不内建租户业务体系**（用户/组织/角色权限/套餐计费归使用方自行实现）。字段 `tenant_id` 在平台内是**不透明隔离标签（namespace）**，平台不解释含义、不要求预先在 `tenants` 表建记录（`platform_sessions`/`platform_api_keys` 的 `tenant_id` 无外键）。`"*"` 是保留的授权范围通配符，不能作为落库标签。
+  - **两级 API Key**：① 普通标签受限 Key（`tenant_id="<具体标签>"`）锁定在自身标签，跨标签按 ID 访问返回 `404`、创建会话传其他标签返回 `403`；② 网关级 Key（`tenant_id="*"`）供使用方后端持有，可跨标签按 ID 操作、跨标签列表、指定标签创建会话，通过 Header `X-Platform-Tenant`、query `?tenant_id=` 或 `POST /v1/sessions` body 的 `tenant_id` 指定目标标签。面板管理员 JWT（无具体 `tenant_id` claim）同样具备跨标签运维权限。`GET /v1/info` 返回 `cross_namespace` 标识。
+  - **外接方接口**：`GET /v1/sessions`（按标签过滤分页，返回 `data.items`/`data.total`）、`POST /v1/sessions/:id/dsh-ticket`（API Key scopes `sessions:read` + 标签归属校验后签发 5 分钟聊天票据 URL）。使用方后端校验完自己用户权限后，把票据 URL（拼上平台域名）交给浏览器 iframe 或 302 跳转，浏览器自动换 HttpOnly Cookie 进入聊天，**终端用户不持有平台密钥**。
+  - 内置 `tenants/apps` CRUD 与 `tenantQuotaMiddleware` 只是可选的简易标签登记/治理原语，核心 `Session/Run/Key` 不依赖它存在。
 - 接口：
   - `GET {base_path}/health`（默认 `/v1/health`）：公开健康检查，返回 `{data:{status,time},request_id}`。
   - `GET {base_path}/openapi.yaml`：OpenAPI 契约文档。
@@ -216,7 +221,7 @@ bash deploy/opensandbox-harness/build.sh
 - **MCP 隧道 403 排查**：`mcpserver` 的 `StreamableHTTPOptions` 显式设置了 `DisableLocalhostProtection: true`。原因：沙箱经 SSH 反向隧道访问本机 MCP 时，服务端 `localAddr` 是回环 `127.0.0.1`，而请求 `Host` 头是 `172.17.0.1:<port>`，go-sdk 默认的 localhost DNS rebinding 保护会对 `server/discover`/`initialize` 直接返回 `403 Forbidden: invalid Host header`（表现为沙箱 tools 列表里只有本地工具、没有任何 `mcp__good-review__*` 工具，但 `bearerWrap` 的 token 校验已通过）。外层已有强制 Bearer 鉴权（主 token 或 QQ 绑定 `pst_`），放行非回环 Host 不降低鉴权强度。若沙箱内提示找不到 MCP 工具，按 `docker logs <容器>` 看 `dsh-mcp-client` 报错并检查隧道是否存活。
 **管理台内嵌 DSH 聊天工作台（云 Harness 列表 → 一键进入聊天）**：
 
-- **入口与操作**：浏览器打开 `http://127.0.0.1:17090/platform-console/` 登录后，左侧导航「云 Harness」即云 Harness 会话列表。对非终态且已有沙箱实例的会话点击「进入聊天」，即进入内嵌工作台：中间 iframe 直接加载沙箱内 DSH 原生 Web 聊天界面；右上角可「新窗口全屏打开 ↗」；右侧侧栏提供「Shell 终端」（预设 DSH 运行日志、会话记录文件、工作区文件、进程列表 + 自定义 bash 命令 + ↑/↓ 历史命令，最高 45s 超时、128KB 截断保护）与「Run 与事件」（状态与最近 Run/事件轮询、取消 Run）。当前按管理员视角设计，不做多租户隔离，管理员可看全部会话。
+- **入口与操作**：浏览器打开 `http://127.0.0.1:17090/platform-console/` 登录后，左侧导航「云 Harness」即云 Harness 会话列表。对非终态且已有沙箱实例的会话点击「进入聊天」，即进入内嵌工作台：中间 iframe 直接加载沙箱内 DSH 原生 Web 聊天界面；右上角可「新窗口全屏打开 ↗」；右侧侧栏提供「Shell 终端」（预设 DSH 运行日志、会话记录文件、工作区文件、进程列表 + 自定义 bash 命令 + ↑/↓ 历史命令，最高 45s 超时、128KB 截断保护）与「Run 与事件」（状态与最近 Run/事件轮询、取消 Run）。管理台按平台运维视角设计（可看全部 Harness）；使用方若面向终端用户，应由自己的后端调 `POST /v1/sessions/{id}/dsh-ticket` 代签票据 URL 给终端浏览器打开（终端用户无需管理员 JWT）。
 - **反代与鉴权链路**：
   1. 沙箱内 DSH 保持默认监听 `127.0.0.1:3080`（无需改镜像网络配置；注意不要改成只绑容器 eth0 IP，否则 OpenSandbox ingress 代理回连容器回环失败返回 502）。控制面通过 `OpenSandboxProvider.PortEndpoint`（`GetEndpoint(ctx, sandboxID, 3080)`）拿到 OpenSandbox 动态端口代理基址 `http://127.0.0.1:<port>/proxy/3080`（支持 HTTP 与 WebSocket 101，不走容器直连 IP）。
   2. 管理台调 `POST /api/platform/sessions/:id/dsh-ticket`（JWT 鉴权，要求沙箱 running）获得 5 分钟有效 HMAC 票据 URL `/harness-ui/<session_id>/?ticket=...`；浏览器访问后种下 `HttpOnly`、`Path=/harness-ui/<session_id>` 的反代 Cookie（24h），并 `303` 跳到干净 URL 去掉 query 中的 ticket。直接带 `Authorization: Bearer <JWT>` 访问也可通过校验。

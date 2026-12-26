@@ -16,10 +16,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp string, svc SessionServiceAPI) {
+func registerSessionRoutes(auth *gin.RouterGroup, opts Options) {
+	defaultTenant := opts.DefaultTenant
+	defaultApp := opts.DefaultApp
+	svc := opts.SessionService
+
 	auth.POST("/sessions", requireScope("sessions:write"), func(c *gin.Context) {
 		tenantID, appID := scopeOf(c, defaultTenant, defaultApp)
 		var req struct {
+			TenantID    string         `json:"tenant_id"`
+			AppID       string         `json:"app_id"`
 			SessionKey  string         `json:"session_key"`
 			ExternalRef string         `json:"external_ref"`
 			TemplateID  string         `json:"template_id"`
@@ -28,6 +34,24 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		if err := c.ShouldBindJSON(&req); err != nil {
 			writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid_request", "请求体不是合法 JSON")
 			return
+		}
+		// 标签归属规则：受限主体只能在自身标签下创建；网关 Key / 管理员 JWT 可在指定标签下创建。
+		if raw := strings.TrimSpace(req.TenantID); raw != "" {
+			if !canCrossNamespace(c) {
+				if raw != tenantID {
+					writeError(c, http.StatusForbidden, "FORBIDDEN", "permission_error", "当前 API Key 受限，不能在指定标签 "+raw+" 下创建会话")
+					return
+				}
+			} else {
+				if !validLabelValue(raw) {
+					writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid_request", "tenant_id（隔离标签）非法或为保留值 *")
+					return
+				}
+				tenantID = raw
+			}
+		}
+		if rawApp := strings.TrimSpace(req.AppID); rawApp != "" && canCrossNamespace(c) {
+			appID = rawApp
 		}
 		row, created, err := svc.CreateSession(c.Request.Context(), tenantID, appID, req.SessionKey, sessionpkg.CreateSessionOptions{
 			ExternalRef: req.ExternalRef, TemplateID: req.TemplateID, Metadata: req.Metadata,
@@ -43,8 +67,27 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeData(c, status, row)
 	})
 
+	// GET /v1/sessions：供使用方后端按标签分页列出会话（受限 Key 自动只返回自身标签）。
+	if lister, ok := svc.(sessionLister); ok {
+		auth.GET("/sessions", requireScope("sessions:read"), func(c *gin.Context) {
+			tenantFilter := filterTenantOf(c, defaultTenant)
+			appFilter := filterAppOf(c, defaultTenant, defaultApp)
+			if appFilter == "*" {
+				appFilter = ""
+			}
+			limit, _ := strconv.Atoi(c.Query("limit"))
+			offset, _ := strconv.Atoi(c.Query("offset"))
+			rows, total, err := lister.ListSessions(c.Request.Context(), tenantFilter, appFilter, strings.TrimSpace(c.Query("status")), limit, offset)
+			if err != nil {
+				writeSessionError(c, err)
+				return
+			}
+			writeOK(c, gin.H{"items": rows, "total": total, "limit": limit, "offset": offset})
+		})
+	}
+
 	auth.GET("/sessions/:id", requireScope("sessions:read"), func(c *gin.Context) {
-		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
+		tenantID := filterTenantOf(c, defaultTenant)
 		row, err := svc.GetSession(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
 			writeSessionError(c, err)
@@ -54,7 +97,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 	})
 
 	auth.DELETE("/sessions/:id", requireScope("sessions:write"), func(c *gin.Context) {
-		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
+		tenantID := filterTenantOf(c, defaultTenant)
 		row, err := svc.StopSession(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
 			writeSessionError(c, err)
@@ -63,8 +106,27 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 		writeOK(c, row)
 	})
 
+	// POST /v1/sessions/:id/dsh-ticket：供使用方后端代终端用户换取 DSH 聊天入口短期票据。
+	// 先做标签归属校验，再签发 HMAC 票据；浏览器拿 URL 访问 /harness-ui/... 自动换 HttpOnly Cookie。
+	if opts.ChatTicketIssuer != nil {
+		auth.POST("/sessions/:id/dsh-ticket", requireScope("sessions:read"), func(c *gin.Context) {
+			tenantID := filterTenantOf(c, defaultTenant)
+			sess, err := svc.GetSession(c.Request.Context(), tenantID, c.Param("id"))
+			if err != nil {
+				writeSessionError(c, err)
+				return
+			}
+			urlStr, expiresAt, err := opts.ChatTicketIssuer.IssueChatTicket(c.Request.Context(), sess.ID)
+			if err != nil {
+				writeError(c, http.StatusConflict, "SANDBOX_NOT_READY", "invalid_request", err.Error())
+				return
+			}
+			writeOK(c, gin.H{"url": urlStr, "expires_at": expiresAt, "session_id": sess.ID})
+		})
+	}
+
 	auth.POST("/sessions/:id/runs", requireScope("runs:write"), func(c *gin.Context) {
-		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
+		tenantID := filterTenantOf(c, defaultTenant)
 		var body map[string]any
 		if err := c.ShouldBindJSON(&body); err != nil {
 			writeError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid_request", "请求体必须是 JSON 对象")
@@ -98,7 +160,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 	})
 
 	auth.GET("/runs/:id", requireScope("sessions:read"), func(c *gin.Context) {
-		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
+		tenantID := filterTenantOf(c, defaultTenant)
 		row, err := svc.GetRun(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
 			writeSessionError(c, err)
@@ -108,7 +170,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 	})
 
 	auth.POST("/runs/:id/cancel", requireScope("runs:write"), func(c *gin.Context) {
-		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
+		tenantID := filterTenantOf(c, defaultTenant)
 		row, err := svc.CancelRun(c.Request.Context(), tenantID, c.Param("id"))
 		if err != nil {
 			writeSessionError(c, err)
@@ -118,7 +180,7 @@ func registerSessionRoutes(auth *gin.RouterGroup, defaultTenant, defaultApp stri
 	})
 
 	auth.GET("/sessions/:id/events", requireScope("sessions:read"), func(c *gin.Context) {
-		tenantID, _ := scopeOf(c, defaultTenant, defaultApp)
+		tenantID := filterTenantOf(c, defaultTenant)
 		sessionID := c.Param("id")
 		// 先确认会话存在且属于当前租户，避免 SSE 长连接后才 404。
 		if _, err := svc.GetSession(c.Request.Context(), tenantID, sessionID); err != nil {

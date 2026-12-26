@@ -137,6 +137,10 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		return state.PlatformSession{}, false, errors.New("platform store not configured")
 	}
 	tenantID, appID = s.normalizeScope(tenantID, appID)
+	// "*" 仅是跨标签授权范围通配符，绝不作为落库标签值。
+	if tenantID == "*" {
+		tenantID = s.defaultTenant
+	}
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {
 		return state.PlatformSession{}, false, fmt.Errorf("%w: session_key 必填", ErrInvalidInput)
@@ -264,10 +268,25 @@ func (s *Service) GetSession(ctx context.Context, tenantID, id string) (state.Pl
 	if err != nil {
 		return state.PlatformSession{}, err
 	}
-	if !ok || row.TenantID != s.normalizeTenant(tenantID) {
+	if !ok || (tenantID != "*" && row.TenantID != s.normalizeTenant(tenantID)) {
 		return state.PlatformSession{}, ErrNotFound
 	}
 	return row, nil
+}
+
+// ListSessions 按标签分页查询会话（tenantFilter 为 "*" 或空串时不限标签，appID 同理）。
+// tenant_id 在平台内只是不透明隔离标签，列表不过滤 tenants 表是否存在对应行。
+func (s *Service) ListSessions(ctx context.Context, tenantFilter, appID, status string, limit, offset int) ([]state.PlatformSession, int64, error) {
+	if s.store == nil {
+		return nil, 0, errors.New("platform store not configured")
+	}
+	if tenantFilter == "*" {
+		tenantFilter = ""
+	}
+	if appID == "*" {
+		appID = ""
+	}
+	return s.store.ListPlatformSessionsAdmin(ctx, tenantFilter, strings.TrimSpace(appID), strings.TrimSpace(status), limit, offset)
 }
 
 // StopSession 停止会话：取消活动 Run、停止沙箱（保留工作目录文件）。
@@ -362,7 +381,7 @@ func (s *Service) GetRun(ctx context.Context, tenantID, runID string) (state.Pla
 	if err != nil {
 		return state.PlatformRun{}, err
 	}
-	if !ok || sess.TenantID != s.normalizeTenant(tenantID) {
+	if !ok || (tenantID != "*" && sess.TenantID != s.normalizeTenant(tenantID)) {
 		return state.PlatformRun{}, ErrNotFound
 	}
 	return run, nil

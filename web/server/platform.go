@@ -78,6 +78,7 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		WebhookManager:        whMgr,
 		SecretBroker:          secretBrkr,
 		QuotaService:          s.getPlatformQuotaService(st),
+		ChatTicketIssuer:      s.getDSHProxyManager(),
 	}); err != nil {
 		logutil.Error("平台路由注册失败（默认租户/App seed 出错）", "err", err)
 		return

@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -371,6 +372,26 @@ func (rt *dshRoundTripper) roundTrip(req *http.Request, retried bool) (*http.Res
 	return resp, nil
 }
 
+// IssueChatTicket 实现 platformapi.ChatTicketIssuerAPI：为指定会话签发短期聊天入口 URL。
+func (m *dshProxyManager) IssueChatTicket(ctx context.Context, sessionID string) (string, int64, error) {
+	stStore := m.s.platformStoreRef()
+	if stStore == nil {
+		return "", 0, errors.New("平台存储未初始化")
+	}
+	sess, ok, err := stStore.GetPlatformSession(ctx, sessionID)
+	if err != nil {
+		return "", 0, err
+	}
+	if !ok {
+		return "", 0, errors.New("会话不存在")
+	}
+	if _, err := m.ensureRunnableSandbox(ctx, stStore, sess); err != nil {
+		return "", 0, err
+	}
+	ticket, expAt := m.makeTicket(sess.ID)
+	return "/harness-ui/" + url.PathEscape(sess.ID) + "/?ticket=" + url.QueryEscape(ticket), expAt.Unix(), nil
+}
+
 func (m *dshProxyManager) registerAdminRoutes(group *gin.RouterGroup) {
 	group = group.Group("/platform")
 	group.POST("/sessions/:id/dsh-ticket", func(c *gin.Context) {
@@ -388,18 +409,12 @@ func (m *dshProxyManager) registerAdminRoutes(group *gin.RouterGroup) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "会话不存在"})
 			return
 		}
-		sandboxID, err := m.ensureRunnableSandbox(c.Request.Context(), stStore, sess)
+		u, expUnix, err := m.IssueChatTicket(c.Request.Context(), sess.ID)
 		if err != nil {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
-		_ = sandboxID
-		ticket, expAt := m.makeTicket(sess.ID)
-		c.JSON(http.StatusOK, gin.H{
-			"url":        "/harness-ui/" + url.PathEscape(sess.ID) + "/?ticket=" + url.QueryEscape(ticket),
-			"expires_at": expAt.Unix(),
-			"session_id": sess.ID,
-		})
+		c.JSON(http.StatusOK, gin.H{"url": u, "expires_at": expUnix, "session_id": sess.ID})
 	})
 
 	group.POST("/sessions/:id/dsh-exec", func(c *gin.Context) {

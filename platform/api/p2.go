@@ -167,7 +167,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 
 	if opts.GitProxyIssuer != nil && opts.SessionService != nil {
 		auth.POST("/sessions/:id/git-proxy-url", requireScope("sessions:write"), func(c *gin.Context) {
-			tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
+			tenantID := filterTenantOf(c, opts.DefaultTenant)
 			sessionID := c.Param("id")
 			if _, err := opts.SessionService.GetSession(c.Request.Context(), tenantID, sessionID); err != nil {
 				writeSessionError(c, err)
@@ -198,7 +198,7 @@ func registerP2Routes(auth *gin.RouterGroup, opts Options) {
 		auth.GET("/audit", requireScope("audit:read"), func(c *gin.Context) {
 			tenantID, tokenApp := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			appFilter := tokenApp
-			if !isAPIKeyReq(c) {
+			if !isAPIKeyReq(c) || canCrossNamespace(c) {
 				appFilter = strings.TrimSpace(c.Query("app_id"))
 			}
 			limit, _ := strconv.Atoi(c.Query("limit"))

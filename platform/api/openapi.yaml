@@ -7,9 +7,17 @@ info:
     认证：`Authorization: Bearer <API Key | JWT>`（API Key 形如 `hk_...`，按 scopes 授权；JWT 为管理端全权限令牌）。
     所有响应携带 `X-Request-ID`；错误统一返回 HTTP 状态码与 `{code,type,message,request_id}` 信封。
     列表接口支持 `limit` 与 `cursor`（分页结果在响应顶层携带 `next_cursor`）；写接口支持 `Idempotency-Key`。
-    P5 起（1.1.0）：启用多租户配额时超限返回 `429 QUOTA_EXCEEDED`（或租户 QPS 超限 `RATE_LIMITED`），停用租户/App 返回 `403 SCOPE_INACTIVE`。
-    平台管理员管理端另见 `/api/platform/*`（面板 JWT 鉴权）与内嵌管理台 `/platform-console/`。
-  version: 1.1.0
+
+    **平台与租户插件职责边界（1.2.0 明确）**：平台本身不内建租户业务体系（组织/成员/套餐/计费归使用方自行实现）。
+    字段 `tenant_id` 在平台内是**不透明隔离标签（namespace / label）**，平台不解释其含义、不要求其预先登记在 tenants 表。
+    标签值非空、≤128 字符、无空白；`*` 是保留的授权范围通配符，不能作为落库标签。
+    - 普通标签受限 API Key（`tenant_id="<具体标签>"`）：锁定在该标签下；按 ID 跨标签访问返回 404，创建会话传其他标签返回 403。
+    - 网关级 API Key（`tenant_id="*"`）或管理员 JWT：可跨标签按 ID 访问、列表跨标签查询；可通过 `X-Platform-Tenant` 请求头、`?tenant_id=` 或创建会话 body 的 `tenant_id` 指定目标标签。
+    - 使用方接入方式：后端持有平台凭据校验自家用户权限后，调 `/v1` 创建/操作会话，并用 `POST /v1/sessions/{id}/dsh-ticket` 换取短期聊天入口 URL 交给浏览器（自动换 HttpOnly Cookie），终端用户全程无需持有平台密钥。
+
+    1.1.0（P5）：启用标签级配额时超限返回 `429 QUOTA_EXCEEDED`（或标签 QPS 超限 `RATE_LIMITED`），已登记台账且停用的标签返回 `403 SCOPE_INACTIVE`。
+    平台管理员运维管理端另见 `/api/platform/*`（面板 JWT 鉴权）与内嵌管理台 `/platform-console/`。
+  version: 1.2.0
 servers:
   - url: /v1
 tags:
@@ -20,12 +28,52 @@ tags:
   - name: knowledge-sources
 paths:
   /sessions:
+    get:
+      tags: [sessions]
+      summary: 按标签分页列出会话（受限 Key 自动只返回自身标签）
+      description: 受限 API Key 强制过滤为 Key 绑定标签；网关级 Key（tenant_id="*"）或管理员 JWT 默认返回全部标签，可用 tenant_id / app_id / status 过滤。
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: tenant_id, in: query, required: false, description: 过滤标签（仅跨标签主体生效；受限 Key 忽略该参数）, schema: { type: string } }
+        - { name: app_id, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: offset, in: query, required: false, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: 会话列表与总数
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { $ref: '#/components/schemas/Session' } }
+                      total: { type: integer, format: int64 }
+                  request_id: { type: string }
     post:
       tags: [sessions]
       summary: 创建或按 session_key 幂等复用会话
+      description: 普通受限 Key 落在自身标签；网关级 Key / 管理员 JWT 可通过 body.tenant_id 或 X-Platform-Tenant 指定目标标签。
+      parameters:
+        - { name: X-Platform-Tenant, in: header, required: false, description: 目标隔离标签（仅跨标签主体生效）, schema: { type: string } }
       security:
         - bearerAuth: []
-      responses:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_key]
+              properties:
+                session_key: { type: string }
+                tenant_id: { type: string, description: 不透明隔离标签（默认 default_tenant；保留值 * 不可落库） }
+                app_id: { type: string }
+                external_ref: { type: string, description: 使用方外部唯一关联键（如项目/群/工单 ID），原样保存 }
         '200':
           description: 复用已有会话
           content:
@@ -51,7 +99,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionEnvelope' }
         '404':
-          description: 不存在或不属于当前租户
+          description: 不存在或不属于当前标签（受限 Key 跨标签访问也返回 404）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -340,10 +388,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthEnvelope'
+  /sessions/{id}/dsh-ticket:
+    post:
+      tags: [sessions]
+      summary: 签发内嵌 DSH 聊天界面的短期票据 URL（供使用方后端代签给终端用户）
+      description: |
+        先做会话标签归属校验（受限 Key 不能跨标签代签），再签发 5 分钟有效的入口 URL（形如 `/harness-ui/<session_id>/?ticket=...`）。
+        使用方后端校验完自己用户的权限后，把该 URL（可拼接平台域名后变成绝对地址）交给前端 iframe 或直接 302 重定向浏览器；
+        浏览器访问后自动换取 HttpOnly Cookie 并 303 跳转到干净 URL，终端用户无需持有平台 API Key 或管理员 JWT。
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 聊天入口票据（url、expires_at、session_id）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      url: { type: string }
+                      expires_at: { type: integer, format: int64 }
+                      session_id: { type: string }
+                  request_id: { type: string }
+        '404':
+          description: 会话不存在或不属于当前标签
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 沙箱未处于运行状态，暂不可打开聊天界面
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /info:
     get:
       tags: [platform]
-      summary: 当前默认租户与接入信息
+      summary: 当前生效标签与跨标签权限信息（cross_namespace）
       security:
         - bearerAuth: []
       responses:
@@ -395,10 +480,14 @@ components:
       properties:
         tenant_id:
           type: string
+          description: 当前有效标签（不透明隔离标签 / namespace）
         app_id:
           type: string
         subject:
           type: string
+        cross_namespace:
+          type: boolean
+          description: 是否具备跨标签权限（网关级 Key tenant_id="*" 或管理员 JWT）
     InfoEnvelope:
       type: object
       properties:

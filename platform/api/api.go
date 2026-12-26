@@ -46,7 +46,20 @@ type Options struct {
 	SecretBroker     *secret.Broker          // 与 WebhookManager 配套的加密器
 	APIKeyRatePerSec float64                 // API Key 限流 QPS（默认 100，burst=2×QPS）
 	// P5：多租户配额（非空时启用租户停用校验与租户级 QPS 限流）。
+	// 注：平台核心只把 tenant_id 视为不透明隔离标签；QuotaService 为 nil 时跳过标签级 QPS/停用治理。
 	QuotaService *platformquota.Service
+	// 可选：为 /v1/sessions/{id}/dsh-ticket 提供 DSH 聊天入口票据签发（由控制面注入，终端用户无需持有平台密钥）。
+	ChatTicketIssuer ChatTicketIssuerAPI
+}
+
+// ChatTicketIssuerAPI 为已通过标签归属校验的会话签发短期 DSH 聊天入口 URL。
+type ChatTicketIssuerAPI interface {
+	IssueChatTicket(ctx context.Context, sessionID string) (url string, expiresAt int64, err error)
+}
+
+// sessionLister 可选扩展：支持按标签分页列出会话（SessionService 实现该接口即挂载 GET /v1/sessions）。
+type sessionLister interface {
+	ListSessions(ctx context.Context, tenantFilter, appID, status string, limit, offset int) ([]state.PlatformSession, int64, error)
 }
 
 // SessionServiceAPI 平台会话服务在路由层用到的接口（便于解耦与测试替身）。
@@ -117,13 +130,14 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 			sub, _ := subject.(string)
 			tenantID, appID := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
 			writeOK(c, gin.H{
-				"tenant_id": tenantID,
-				"app_id":    appID,
-				"subject":   sub,
+				"tenant_id":       tenantID,
+				"app_id":          appID,
+				"subject":         sub,
+				"cross_namespace": canCrossNamespace(c),
 			})
 		})
 		if opts.SessionService != nil {
-			registerSessionRoutes(auth, opts.DefaultTenant, opts.DefaultApp, opts.SessionService)
+			registerSessionRoutes(auth, opts)
 		}
 		registerP2Routes(auth, opts)
 		registerP3Routes(auth, opts)
@@ -143,18 +157,107 @@ func writeData(c *gin.Context, status int, data any) {
 	c.JSON(status, apiEnvelope{Data: data, RequestID: requestIDOf(c)})
 }
 
+// validLabelValue 校验不透明标签值（tenant_id / namespace）：非空、非 "*" 通配符、≤128 字符、无空白。
+func validLabelValue(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "*" || len(v) > 128 {
+		return false
+	}
+	return !strings.ContainsAny(v, " \t\r\n")
+}
+
+// requestLabelHint 读取请求显式声明的目标标签（X-Platform-Tenant header 优先，其次 ?tenant_id= query）。
+func requestLabelHint(c *gin.Context) string {
+	v := strings.TrimSpace(c.GetHeader("X-Platform-Tenant"))
+	if v == "" {
+		v = strings.TrimSpace(c.Query("tenant_id"))
+	}
+	if validLabelValue(v) {
+		return v
+	}
+	return ""
+}
+
+// canCrossNamespace 判断当前凭据是否具备跨标签（namespace）权限：
+// 网关级 API Key（绑定 tenant_id="*"）或无具体 tenant_id 绑定的管理员 JWT。
+func canCrossNamespace(c *gin.Context) bool {
+	if isAPIKeyReq(c) {
+		kt, _ := c.Get("platform_key_tenant_id")
+		return strings.TrimSpace(toStringVal(kt)) == "*"
+	}
+	jt, _ := c.Get("platform_jwt_tenant_id")
+	js := strings.TrimSpace(toStringVal(jt))
+	return js == "" || js == "*"
+}
+
+func toStringVal(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// scopeOf 返回用于落库/展示的有效具体标签与 App（绝不返回 "*"）：
+//   - 普通标签受限 Key：强制锁定 Key 自身的 tenant_id/app_id，外部传入的其他标签一律忽略；
+//   - 携带具体 tenant_id claim 的 JWT：锁定该标签；
+//   - 网关级 Key（tenant_id="*"）/ 管理员 JWT：优先采用请求显式声明的标签（X-Platform-Tenant 或 ?tenant_id=），否则落 defaultTenant。
 func scopeOf(c *gin.Context, defaultTenant, defaultApp string) (string, string) {
-	tenant, _ := c.Get("platform_tenant_id")
-	t, _ := tenant.(string)
-	if strings.TrimSpace(t) == "" {
+	if !canCrossNamespace(c) {
+		if isAPIKeyReq(c) {
+			t := strings.TrimSpace(toStringVal(mustGet(c, "platform_key_tenant_id")))
+			if t == "" {
+				t = defaultTenant
+			}
+			a := strings.TrimSpace(toStringVal(mustGet(c, "platform_key_app_id")))
+			if a == "" || a == "*" {
+				a = defaultApp
+			}
+			return t, a
+		}
+		t := strings.TrimSpace(toStringVal(mustGet(c, "platform_jwt_tenant_id")))
+		if t == "" {
+			t = defaultTenant
+		}
+		a := strings.TrimSpace(toStringVal(mustGet(c, "platform_jwt_app_id")))
+		if a == "" || a == "*" {
+			a = defaultApp
+		}
+		return t, a
+	}
+	t := requestLabelHint(c)
+	if t == "" {
 		t = defaultTenant
 	}
-	app, _ := c.Get("platform_app_id")
-	a, _ := app.(string)
-	if strings.TrimSpace(a) == "" {
+	a := strings.TrimSpace(c.Query("app_id"))
+	if a == "" || a == "*" {
 		a = defaultApp
 	}
 	return t, a
+}
+
+// filterTenantOf 返回查询/操作已有资源时的标签过滤范围：
+//   - 受限主体返回其锁定标签（保证按 ID 跨标签访问返回 404）；
+//   - 网关级 Key / 管理员 JWT 显式指定了标签时返回该标签，否则返回 "*"（跨标签通配读取）。
+func filterTenantOf(c *gin.Context, defaultTenant string) string {
+	if !canCrossNamespace(c) {
+		t, _ := scopeOf(c, defaultTenant, "")
+		return t
+	}
+	if t := requestLabelHint(c); t != "" {
+		return t
+	}
+	return "*"
+}
+
+func filterAppOf(c *gin.Context, defaultTenant, defaultApp string) string {
+	if !canCrossNamespace(c) {
+		_, a := scopeOf(c, defaultTenant, defaultApp)
+		return a
+	}
+	return strings.TrimSpace(c.Query("app_id"))
+}
+
+func mustGet(c *gin.Context, key string) any {
+	v, _ := c.Get(key)
+	return v
 }
 
 func writeError(c *gin.Context, status int, code, typ, message string) {
@@ -271,6 +374,8 @@ func platformAuthMiddleware(opts Options) gin.HandlerFunc {
 			c.Set("platform_subject", "apikey:"+row.Name)
 			c.Set("platform_tenant_id", row.TenantID)
 			c.Set("platform_app_id", row.AppID)
+			c.Set("platform_key_tenant_id", row.TenantID)
+			c.Set("platform_key_app_id", row.AppID)
 			c.Set("platform_is_apikey", true)
 			c.Set("platform_scopes", scopes)
 			c.Set("platform_key_id", row.ID)
@@ -299,10 +404,14 @@ func platformAuthMiddleware(opts Options) gin.HandlerFunc {
 		c.Set("platform_subject", sub)
 		c.Set("platform_claims", claims)
 		c.Set("platform_is_apikey", false)
-		if tid, ok := claims["tenant_id"].(string); ok && strings.TrimSpace(tid) != "" {
+		tid, _ := claims["tenant_id"].(string)
+		aid, _ := claims["app_id"].(string)
+		c.Set("platform_jwt_tenant_id", tid)
+		c.Set("platform_jwt_app_id", aid)
+		if strings.TrimSpace(tid) != "" {
 			c.Set("platform_tenant_id", tid)
 		}
-		if aid, ok := claims["app_id"].(string); ok && strings.TrimSpace(aid) != "" {
+		if strings.TrimSpace(aid) != "" {
 			c.Set("platform_app_id", aid)
 		}
 		c.Next()
@@ -338,8 +447,10 @@ func tenantQuotaMiddleware(opts Options) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// 标签级 QPS/停用治理始终作用于具体标签：受限 Key / 指定标签请求取其标签，
+		// 未显式指定标签的管理员请求落入默认标签桶（与既有行为一致）。
 		tenantID, _ := scopeOf(c, opts.DefaultTenant, opts.DefaultApp)
-		if tenantID == "" {
+		if tenantID == "" || tenantID == "*" {
 			c.Next()
 			return
 		}

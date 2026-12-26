@@ -20,6 +20,46 @@
 5. **先本地 harness 打通，再接远程沙箱**：P1-P3 用现有 `harness.Manager` 包装成 `LocalProcessProvider` 验证 Session/Run/Event 模型；P4 再落远程沙箱与调度。
 6. **已完成的迁移项**：`mcpserver/` 已改用官方 `github.com/modelcontextprotocol/go-sdk`（v1.7.0，见 `go.mod`），原迁移计划中该项无需再做；仅 `objectstore/` 仍需评估替换 `minio-go/v7`。
 
+### 1.1 平台内核与外接租户插件职责边界（2026-12-26 架构决策）
+
+> 核心结论：**平台本身不做多租户业务体系**（租户、组织、成员、角色权限、套餐计费、账单结算均不在平台内建）。平台只提供「沙箱/会话/Run/事件/Shell 原语 + 标准化开放接口」。租户体系作为**外接式插件由使用方自行实现**；本项目中如果以后需要租户能力，由 **good-review 业务体系作为外接的租户插件**来实现（good-review 已有项目、群/工作区、成员权限、审批与 `pst_` 群级 scope 体系）。
+
+**职责对照**
+
+| 维度 | 平台侧（本仓库 `platform/` + `/v1` + `/harness-ui/`） | 使用方 / 租户插件（如未来的 good-review 多租户模块） |
+|---|---|---|
+| 核心职责 | 沙箱生命周期、Session/Run 队列、事件流（SSE）、模板、工作区、内嵌 DSH 聊天反代与 Shell、QPS/并发机械配额原语 | 用户/组织/角色模型、登录鉴权、成员与项目/群的归属关系、谁能看/操作哪个 Harness、计费与商业封禁 |
+| 隔离语义 | 提供**不透明隔离标签**（对外 JSON/DB 字段名沿用 `tenant_id`，语义等价于 `namespace`/`label`）。平台**不解释标签含义、不要求标签预先在 `tenants` 表注册** | 把自有业务键映射为标签（例如 `tenant_id = "gr:<project_id>"` 或 `"gr:team:<team_id>"`），负责维护标签与用户的授权关系 |
+| 凭据发放 | 提供管理员 JWT、普通标签受限 API Key（锁定单一标签）、网关级 API Key（`tenant_id="*"`，跨标签） | 持有平台凭据的后端网关，向自己的终端用户签发**业务侧会话/令牌**；终端用户**不持有平台密钥或管理员 JWT** |
+| 事件与用量 | Webhook 推送（原样携带标签与 `metadata`）、`platform_usage_records` 用量原语、`platform_audit_logs` 技术审计 | 消费 Webhook 与用量记录，映射回自有租户/项目做账单、额度扣减与业务审计 |
+| 管理台 | `/platform-console/` 是**平台运维/管理员全局视角**（看全部 Harness、全局配额与 Key 管理），不是「租户自助后台」 | 使用方如需租户自助门户，自行开发前端/后台，后端通过 `/v1` 按标签过滤查询 |
+
+**外接契约三原语**
+
+1. **不透明标签 `tenant_id`（label / namespace）**
+   - 平台业务表（`platform_sessions`、`platform_api_keys` 等）的 `tenant_id` 列**无外键依赖** `tenants` 表，天然支持任意标签字符串（如 `gr:proj:42`）。
+   - 标签值规范：非空字符串、≤128 字符、不含空白字符；`"*"` 是**保留的授权范围通配符**，**禁止作为落库标签值**（`CreateSession` 落库标签永远是具体标签，未指定时落 `default_tenant`）。
+   - 请求显式指定标签的三种位置（仅对具备跨标签权限的主体生效）：Header `X-Platform-Tenant`、`?tenant_id=` 查询参数、`POST /v1/sessions` JSON 中的可选 `tenant_id` 字段。
+2. **两级 API Key 鉴权（`hk_...`）+ 管理员 JWT**
+   - **普通标签受限 Key**（`platform_api_keys.tenant_id = "<具体标签>"`）：平台强制将该请求锁定在此标签下。无论请求方在 query/header/body 传什么其他标签一律忽略或拒绝（创建会话传了不一致的 `tenant_id` 返回 `403`；按 ID 访问其他标签的 Session/Run 返回 `404`，不泄露资源是否存在）。
+   - **网关级 Key**（`tenant_id = "*"`，建议搭配 `app_id = "*"` 与最小必要 scopes）：供使用方后端持有。可跨标签按 ID 访问 Session/Run、列表跨标签查询、指定任意标签创建会话；指定了具体标签的请求仍按该标签做 QPS/机械配额检查。
+   - **JWT**：面板管理员 JWT（无 `tenant_id` claim 或 claim 为 `"*"`）具备跨标签运维能力；携带具体 `tenant_id` claim 的内部 JWT 按该标签受限（兼容 P5 内部测试令牌）。
+   - `GET /v1/info` 返回 `{tenant_id, app_id, subject, cross_namespace}`，`cross_namespace=true` 表示当前凭据具备跨标签权限。
+3. **原样透传与回调外吐**
+   - `Session.metadata`、`Session.external_ref`（唯一外部关联键，如 `qq:<ws>:<group>` 或业务单号）原样存储与返回，使用方可免建映射表或做幂等映射。
+   - `GET /v1/sessions`（新增）：支持标签过滤分页（受限 Key 只能看到自身标签；网关 Key / 管理员 JWT 默认看全部或按 `tenant_id` 过滤）。
+   - `POST /v1/sessions/{id}/dsh-ticket`（新增）：使用方后端用自己持有的平台凭据为指定会话换取短期（5 分钟）一次性聊天入口 URL，且先做 `GetSession` 标签归属校验。使用方后端校验完自己用户权限后把 URL 交给前端 iframe 或直接 `302` 跳转浏览器；浏览器打开后自动换取 `Path=/harness-ui/<session_id>` 的 HttpOnly 反代 Cookie 并跳干净地址。**终端用户全程拿不到平台 API Key 和管理员 JWT。**
+   - Webhook 与用量记录原样带 `tenant_id`（标签）与关联信息，业务计费/封禁全部在使用方消费端完成。
+
+**内置简易租户台账（P5 `tenants/apps` CRUD 与停用拦截）的定位**
+- `tenants/apps` 表和 `/api/platform/tenants` 只是平台附带的**简易标签登记与运维开关**，**不是核心必需依赖**：核心 `Session/Run/Key` 不校验标签是否在 `tenants` 表存在；查不到台账行时请求照常放行。
+- 保留 `tenantQuotaMiddleware` 的「停用标签拒绝其请求 + 标签级 QPS」原语供不需要自建治理的小团队直接使用：受限 Key 和指定了具体标签的请求照常生效；跨标签通配（`filter="*"`）请求跳过单标签治理，避免把所有标签错误地挤进一个 `"*"` 桶。商业层面的「套餐到期/欠费封禁」由使用方在自己的网关层执行。
+
+**good-review 以后作为外接租户插件的映射方式**
+- 标签：`tenant_id = "gr:<project_id>"`（项目维度）或 `"gr:ws:<workspace_id>"`（群窗口维度）。
+- `external_ref`：沿用 `"qq:<ws>:<group>"` 或业务任务 ID，与现有 `qq_task_enabled` 桥接天然衔接；`pst_` 群级 scope 已证明「业务侧绑定标签 + 最小权限工具集」可行。
+- 接入链路：good-review 后端作为网关持有网关级 API Key（或使用方每个业务线发一把标签受限 Key）→ 校验本系统用户对某项目/群的权限 → 调 `/v1/sessions`、`/v1/sessions/{id}/runs`、`/v1/sessions/{id}/dsh-ticket` → 将短期聊天 URL 或 SSE 流转发给自己的终端用户。
+
 ## 2. 分期总览
 
 | 期 | 主题 | 对应产品化 Stage | 参考工期（单人） | 核心交付 |
