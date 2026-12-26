@@ -13,6 +13,12 @@ import (
 // ErrUnsupported 表示当前 Provider 不支持该可选能力。
 var ErrUnsupported = errors.New("sandbox: operation not supported by provider")
 
+// PortEndpointProvider 可选能力：返回沙箱内指定端口的可访问 HTTP 基址（可含路径前缀，
+// 如 http://127.0.0.1:51872/proxy/3080）。供控制面反向代理沙箱内的 Web 界面使用。
+type PortEndpointProvider interface {
+	PortEndpoint(ctx context.Context, id string, port int) (string, error)
+}
+
 // SandboxResources 描述沙箱资源上限。
 type SandboxResources struct {
 	CPU      string // 如 "500m"、"1"

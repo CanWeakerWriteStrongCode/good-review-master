@@ -42,6 +42,7 @@ func (s *Server) registerPlatformAdminRoutes(group *gin.RouterGroup) {
 		Sessions:      svc,
 		RuntimeLabel:  startup.Platform.Runtime,
 	})
+	s.registerPlatformDSHAdminRoutes(group)
 	logutil.Info("平台管理端 API 已挂载", "base_path", "/api/platform")
 }
 
@@ -59,4 +60,5 @@ func (s *Server) registerPlatformConsole(engine *gin.Engine) {
 	}
 	engine.GET("/platform-console", handler)
 	engine.GET("/platform-console/", handler)
+	s.registerPlatformDSHProxyRoutes(engine)
 }

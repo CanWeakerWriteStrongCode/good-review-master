@@ -60,6 +60,18 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
 .bar-track { flex: 1; background: var(--gray-soft); height: 10px; border-radius: 4px; overflow: hidden; }
 .bar-fill { height: 100%; background: var(--primary); }
 .hidden { display: none !important; }
+main.chat-mode { padding: 0; height: calc(100vh - 61px); display: flex; flex-direction: column; overflow: hidden; }
+.wb-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; flex-shrink: 0; }
+.wb-top-left, .wb-top-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wb-body { flex: 1; display: flex; min-height: 0; background: #fff; }
+.wb-frame { flex: 1; border: 0; width: 100%; height: 100%; background: #fff; }
+.wb-side { width: 410px; border-left: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; flex-shrink: 0; }
+.wb-side.hidden-side { display: none; }
+.wb-side-tabs { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: #f8fafc; flex-shrink: 0; }
+.wb-side-tabs button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+.wb-side-body { flex: 1; overflow: auto; padding: 10px 12px; min-height: 0; }
+pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-space: pre-wrap; word-break: break-all; min-height: 200px; margin-top: 8px; font-size: 12px; }
+.link-btn { background: none; border: none; color: var(--primary); padding: 0; text-decoration: underline; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -86,7 +98,7 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
     <button data-tab="keys">API Key</button>
     <button data-tab="templates">模板</button>
     <button data-tab="quotas">配额</button>
-    <button data-tab="sessions">会话</button>
+    <button data-tab="sessions">云 Harness</button>
     <button data-tab="webhooks">Webhook</button>
     <button data-tab="audit">审计</button>
     <button data-tab="usage">用量</button>
@@ -105,7 +117,7 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
   const $ = (sel, root) => (root || document).querySelector(sel);
   const esc = (v) => String(v === null || v === undefined ? '' : v)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const fmtTime = (sec) => sec ? new Date(sec * 1000).toLocaleString() : '-';
+  const fmtTime = (sec) => sec ? new Date(sec * 1000).toLocaleString('zh-CN', { hour12: false }) : '-';
 
   function getToken() {
     return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || '';
@@ -328,6 +340,7 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
     },
 
     async sessions() {
+      cleanupWorkbench();
       const qs = new URLSearchParams({ limit: '50', offset: '0' });
       if ($('#sTenantFilter') && $('#sTenantFilter').value) qs.set('tenant_id', $('#sTenantFilter').value.trim());
       if ($('#sStatusFilter') && $('#sStatusFilter').value) qs.set('status', $('#sStatusFilter').value);
@@ -336,18 +349,36 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
       const res = await api('/sessions?' + qs.toString());
       const items = res.items || [];
       const root = $('#content');
+      const sourceOf = s => {
+        const ext = s.external_ref || '';
+        if (ext.indexOf('qq:') === 0) {
+          const parts = ext.split(':');
+          return '<span class="badge blue">QQ 群</span> <span class="mono" title="' + esc(ext) + '">' + esc(parts[2] || ext) + '</span>';
+        }
+        return '<span class="badge">API/SDK</span> <span class="mono" title="' + esc(s.session_key || '') + '">' + esc(s.session_key || '-') + '</span>';
+      };
       root.innerHTML =
-        '<div class="panel"><h3>会话列表（共 ' + (res.total || 0) + ' 条，显示最近 50 条）</h3>' +
+        '<div class="panel"><h3>云 Harness 列表（共 ' + (res.total || 0) + ' 个，显示最近 50 个）<span><button id="btnSRefresh" class="sm">刷新列表</button></span></h3>' +
         '<div class="form-row"><label>tenant_id <input id="sTenantFilter" value="' + esc(keepTenant) + '" placeholder="全部"/></label>' +
         '<label>状态 <select id="sStatusFilter"><option value="">全部</option><option value="ready">ready</option><option value="idle">idle</option><option value="running">running</option><option value="stopped">stopped</option><option value="failed">failed</option></select></label>' +
-        '<button id="btnSQuery" class="primary">查询</button></div>' +
-        tableHTML(['会话 ID', '租户/App', 'session_key', '状态', 'sandbox_id', '更新时间', '操作'], items.map(s =>
-          '<tr><td class="mono">' + esc(s.id) + '</td><td>' + esc(s.tenant_id) + '/' + esc(s.app_id) + '</td><td class="mono">' + esc(s.session_key) + '</td><td>' + statusBadge(s.status) + '</td><td class="mono">' + esc(s.sandbox_id || '-') + '</td><td>' + fmtTime(s.updated_at) + '</td><td><button class="sm" data-s-view="' + esc(s.id) + '">详情</button> ' +
-          (['stopped', 'failed'].indexOf(s.status) < 0 ? '<button class="sm danger" data-s-stop="' + esc(s.id) + '">停止</button>' : '') + '</td></tr>')) +
+        '<button id="btnSQuery" class="primary">查询</button>' +
+        '<span class="muted">点击「进入聊天」直接打开该 Harness 沙箱内的 DSH 原生聊天界面（内嵌工作台，也可新窗口全屏打开）。</span></div>' +
+        tableHTML(['云 Harness / 来源', '租户/App', '状态', '沙箱实例', '最近活跃', '操作'], items.map(s => {
+          const closed = ['stopped', 'failed'].indexOf(s.status) >= 0 || !s.sandbox_id;
+          return '<tr><td>' + sourceOf(s) + '<br><span class="mono muted" style="font-size:11px">' + esc(s.id) + '</span></td>' +
+            '<td>' + esc(s.tenant_id) + '/' + esc(s.app_id) + '</td><td>' + statusBadge(s.status) + '</td>' +
+            '<td class="mono" style="font-size:11px" title="' + esc(s.sandbox_id || '') + '">' + esc(s.sandbox_id ? s.sandbox_id.slice(0, 12) : '-') + '</td>' +
+            '<td>' + fmtTime(s.updated_at) + '</td><td style="white-space:nowrap">' +
+            (closed ? '<span class="muted">已回收</span> ' : '<button class="sm primary" data-s-chat="' + esc(s.id) + '">进入聊天</button> ') +
+            '<button class="sm" data-s-view="' + esc(s.id) + '">详情</button> ' +
+            (!closed ? '<button class="sm danger" data-s-stop="' + esc(s.id) + '">停止</button>' : '') + '</td></tr>';
+        })) +
         '<div id="sDetail"></div></div>';
       $('#sStatusFilter').value = keepStatus;
-      $('#btnSQuery').onclick = () => views.sessions();
-      bindClickAttrs('s-stop', id => api('/sessions/' + encodeURIComponent(id), { method: 'DELETE' }).then(() => { toast('会话已停止'); views.sessions(); }));
+      $('#btnSQuery').onclick = wrap(() => views.sessions());
+      $('#btnSRefresh').onclick = wrap(() => views.sessions());
+      bindClickAttrs('s-chat', id => openHarnessChat(id));
+      bindClickAttrs('s-stop', id => api('/sessions/' + encodeURIComponent(id), { method: 'DELETE' }).then(() => { toast('会话已停止'); return views.sessions(); }));
       bindClickAttrs('s-view', async id => {
         const d = await api('/sessions/' + encodeURIComponent(id));
         const box = $('#sDetail');
@@ -357,7 +388,7 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
           '<h4>沙箱实例台账</h4>' + tableHTML(['实例 ID', 'provider', '状态', '镜像', '停止原因'], (d.sandboxes || []).map(sb => '<tr><td class="mono">' + esc(sb.id) + '</td><td>' + esc(sb.provider) + '</td><td>' + statusBadge(sb.status) + '</td><td>' + esc(sb.image) + '</td><td>' + esc(sb.reason || '-') + '</td></tr>')) +
           '<h4>最近 Run</h4>' + tableHTML(['Run ID', '状态', '结果/错误', '创建时间', '操作'], (d.runs || []).map(r => '<tr><td class="mono">' + esc(r.id) + '</td><td>' + statusBadge(r.status) + '</td><td class="mono">' + esc(r.error || r.result_json || r.input_json || '').slice(0, 220) + '</td><td>' + fmtTime(r.created_at) + '</td><td>' + (['queued', 'running'].indexOf(r.status) >= 0 ? '<button class="sm danger" data-run-cancel="' + esc(r.id) + '">取消</button>' : '') + '</td></tr>')) +
           '<h4>最近事件</h4>' + tableHTML(['seq', '类型', '负载'], (d.events || []).slice(-15).map(ev => '<tr><td>' + ev.seq + '</td><td>' + esc(ev.type) + '</td><td class="mono">' + esc(String(ev.payload_json || '').slice(0, 180)) + '</td></tr>')) + '</div>';
-        bindClickAttrs('run-cancel', rid => api('/runs/' + encodeURIComponent(rid) + '/cancel', { method: 'POST' }).then(() => { toast('Run 已取消'); views.sessions(); }));
+        bindClickAttrs('run-cancel', rid => api('/runs/' + encodeURIComponent(rid) + '/cancel', { method: 'POST' }).then(() => { toast('Run 已取消'); return views.sessions(); }));
       });
     },
 
@@ -440,6 +471,174 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
       try { await fn(); } catch (e) { toast(e.message, true); }
     };
   }
+
+  // ===== 云 Harness 聊天工作台（内嵌 DSH 原生 Web UI + Shell / 运行事件侧栏） =====
+  let wbTimer = null;
+  let wbTicketRefresh = null;
+  let wbTicketUrl = '';
+  const shHistory = [];
+  let shHistIdx = -1;
+
+  function cleanupWorkbench() {
+    if (wbTimer) { clearInterval(wbTimer); wbTimer = null; }
+    if (wbTicketRefresh) { clearInterval(wbTicketRefresh); wbTicketRefresh = null; }
+    const main = $('#content');
+    if (main) main.className = '';
+  }
+
+  function wbRefreshDetail(id) {
+    return api('/sessions/' + encodeURIComponent(id)).then(d => {
+      const box = $('#wbRunsBox');
+      if (!box) return;
+      const s = d.session || {};
+      box.innerHTML =
+        '<p>状态：' + statusBadge(s.status) + ' ｜ 沙箱：<span class="mono" style="font-size:11px">' + esc(s.sandbox_id || '-') + '</span></p>' +
+        '<h4>最近 Run（6s 自动刷新）</h4>' + tableHTML(['状态', '结果 / 输入', '时间', ''], (d.runs || []).map(r =>
+          '<tr><td>' + statusBadge(r.status) + '</td><td class="mono" style="font-size:11px">' + esc(r.error || r.result_json || r.input_json || '').slice(0, 110) + '</td><td style="white-space:nowrap;font-size:11px">' + fmtTime(r.created_at) + '</td><td>' +
+          (['queued', 'running', 'waiting_input'].indexOf(r.status) >= 0 ? '<button class="sm danger" data-wb-cancel="' + esc(r.id) + '">取消</button>' : '') + '</td></tr>')) +
+        '<h4>最近事件</h4>' + tableHTML(['seq', '类型', '负载'], (d.events || []).slice(-12).reverse().map(ev =>
+          '<tr><td>' + ev.seq + '</td><td style="font-size:11px">' + esc(ev.type) + '</td><td class="mono" style="font-size:11px">' + esc(String(ev.payload_json || '').slice(0, 120)) + '</td></tr>'));
+      box.querySelectorAll('[data-wb-cancel]').forEach(btn => {
+        btn.onclick = wrap(async () => {
+          await api('/runs/' + encodeURIComponent(btn.getAttribute('data-wb-cancel')) + '/cancel', { method: 'POST' });
+          toast('Run 已取消');
+          await wbRefreshDetail(id);
+        });
+      });
+    }).catch(e => {
+      const box = $('#wbRunsBox');
+      if (box) box.innerHTML = '<p class="muted">加载详情失败：' + esc(e.message) + '</p>';
+    });
+  }
+
+  async function wbRunShell(id, cmd, preset) {
+    const out = $('#shOut');
+    if (!out) return;
+    out.textContent = '执行中…（沙箱内 bash 执行，超时 45s）';
+    try {
+      const d = await api('/sessions/' + encodeURIComponent(id) + '/dsh-exec', { method: 'POST', body: { cmd: cmd || '', preset: preset || '' } });
+      let txt = (d.stdout || '') + (d.stderr ? (d.stdout ? '\n' : '') + '[stderr] ' + d.stderr : '');
+      out.textContent = (txt.trim() ? txt : '(无输出)') + '\n\n— exit_code=' + d.exit_code + ' 耗时 ' + d.duration_ms + 'ms' + (d.truncated ? '（输出过长已截断）' : '');
+    } catch (e) {
+      out.textContent = '执行失败：' + e.message;
+    }
+  }
+
+  async function openHarnessChat(id) {
+    cleanupWorkbench();
+    const t = await api('/sessions/' + encodeURIComponent(id) + '/dsh-ticket', { method: 'POST' });
+    wbTicketUrl = t.url;
+
+    const main = $('#content');
+    main.className = 'chat-mode';
+    main.innerHTML =
+      '<div class="wb-top">' +
+        '<div class="wb-top-left">' +
+          '<button id="btnWbBack">← 云 Harness 列表</button>' +
+          '<strong>Harness 聊天工作台</strong> <span class="mono muted" style="font-size:12px">' + esc(id) + '</span>' +
+          '<span class="muted" style="font-size:12px">（内嵌 DSH 原生界面，沙箱启动阶段会自动每 3s 重试直到就绪）</span>' +
+        '</div>' +
+        '<div class="wb-top-right">' +
+          '<button id="btnWbNewTab">新窗口全屏打开 ↗</button>' +
+          '<button id="btnWbReload">重连聊天</button>' +
+          '<button id="btnWbToggleSide">收起/展开侧栏</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="wb-body">' +
+        '<iframe id="dshFrame" class="wb-frame" src="' + esc(wbTicketUrl) + '" allow="clipboard-read; clipboard-write"></iframe>' +
+        '<div class="wb-side" id="wbSide">' +
+          '<div class="wb-side-tabs">' +
+            '<button class="active" data-wbtab="shell">Shell 终端</button>' +
+            '<button data-wbtab="runs">Run 与事件</button>' +
+            '<button style="margin-left:auto" id="btnWbSideRefresh">刷新</button>' +
+          '</div>' +
+          '<div class="wb-side-body">' +
+            '<div id="wbTabShell">' +
+              '<div class="form-row">' +
+                '<button class="sm" data-shpreset="dsh_log">DSH 运行日志</button>' +
+                '<button class="sm" data-shpreset="sessions">会话记录文件</button>' +
+                '<button class="sm" data-shpreset="workspace">工作区文件</button>' +
+                '<button class="sm" data-shpreset="ps">进程列表</button>' +
+              '</div>' +
+              '<div class="form-row" style="flex-wrap:nowrap">' +
+                '<input id="shCmd" style="flex:1;min-width:0;font-family:monospace" placeholder="输入 bash 命令，如 ls -la /opt/dsh-home/sessions" />' +
+                '<button class="primary" id="btnShRun">执行</button>' +
+              '</div>' +
+              '<p class="muted" style="margin:4px 0">支持 ↑/↓ 翻历史命令；在沙箱容器内执行。</p>' +
+              '<pre id="shOut" class="shell-out">点击上方快捷按钮，或输入 bash 命令查看沙箱现场。</pre>' +
+            '</div>' +
+            '<div id="wbTabRuns" class="hidden"><div id="wbRunsBox">加载中…</div></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    $('#btnWbBack').onclick = () => { currentTab = 'sessions'; views.sessions().catch(e => toast(e.message, true)); };
+    $('#btnWbNewTab').onclick = () => {
+      if (!wbTicketUrl) { toast('入口票据尚未就绪，请稍后再试', true); return; }
+      window.open(wbTicketUrl, '_blank');
+    };
+    $('#btnWbReload').onclick = wrap(async () => {
+      const t2 = await api('/sessions/' + encodeURIComponent(id) + '/dsh-ticket', { method: 'POST' });
+      wbTicketUrl = t2.url;
+      $('#dshFrame').src = wbTicketUrl;
+      toast('已重新连接');
+    });
+    $('#btnWbToggleSide').onclick = () => { $('#wbSide').classList.toggle('hidden-side'); };
+
+    const sideTabs = document.querySelectorAll('[data-wbtab]');
+    sideTabs.forEach(btn => {
+      btn.onclick = () => {
+        sideTabs.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const which = btn.getAttribute('data-wbtab');
+        $('#wbTabShell').classList.toggle('hidden', which !== 'shell');
+        $('#wbTabRuns').classList.toggle('hidden', which !== 'runs');
+        if (wbTimer) { clearInterval(wbTimer); wbTimer = null; }
+        if (which === 'runs') {
+          wbRefreshDetail(id);
+          wbTimer = setInterval(() => wbRefreshDetail(id), 6000);
+        }
+      };
+    });
+    $('#btnWbSideRefresh').onclick = wrap(async () => { await wbRefreshDetail(id); toast('详情已刷新'); });
+
+    document.querySelectorAll('[data-shpreset]').forEach(btn => {
+      btn.onclick = wrap(() => wbRunShell(id, '', btn.getAttribute('data-shpreset')));
+    });
+    const runInputCmd = () => {
+      const inp = $('#shCmd');
+      const v = inp.value.trim();
+      if (!v) { toast('请输入要执行的 bash 命令', true); return; }
+      shHistory.push(v);
+      if (shHistory.length > 40) shHistory.shift();
+      shHistIdx = shHistory.length;
+      wbRunShell(id, v, '').catch(e => toast(e.message, true));
+    };
+    $('#btnShRun').onclick = runInputCmd;
+    $('#shCmd').onkeydown = ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); runInputCmd(); }
+      else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        if (shHistIdx > 0) shHistIdx--;
+        if (shHistory.length) $('#shCmd').value = shHistory[shHistIdx] || '';
+      } else if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        if (shHistIdx < shHistory.length) shHistIdx++;
+        $('#shCmd').value = shHistory[shHistIdx] || '';
+      }
+    };
+
+    // 后台每 2 分钟静默刷新新窗口使用的 ticket，避免 5 分钟票据过期导致「新窗口打开」弹窗失败/403。
+    wbTicketRefresh = setInterval(async () => {
+      try {
+        const t3 = await api('/sessions/' + encodeURIComponent(id) + '/dsh-ticket', { method: 'POST' });
+        wbTicketUrl = t3.url;
+      } catch (e) { /* 会话停止或暂时不可用时静默忽略，用户点击主按钮时会提示 */ }
+    }, 120000);
+
+    // 打开工作台自动拉一次 DSH 运行日志，方便用户立刻看到沙箱内状态。
+    wbRunShell(id, '', 'dsh_log').catch(() => {});
+  }
   function bindClickAttrs(attrName, handler) {
     document.querySelectorAll('[data-' + attrName + ']').forEach(el => {
       el.onclick = wrap(() => handler(el.getAttribute('data-' + attrName)));
@@ -453,6 +652,7 @@ pre { padding: 10px; overflow-x: auto; max-height: 260px; margin: 4px 0; }
 
   document.querySelectorAll('nav.side button').forEach(btn => {
     btn.onclick = () => {
+      cleanupWorkbench();
       document.querySelectorAll('nav.side button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       currentTab = btn.getAttribute('data-tab');

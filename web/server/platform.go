@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -219,6 +222,18 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 				"GOOD_REVIEW_PLATFORM_POLL":       "1",
 				"GOOD_REVIEW_PLATFORM_SESSION_ID": sessionID,
 				"GOOD_REVIEW_PLATFORM_TOKEN":      svc.IssueInternalToken(sessionID, 24*time.Hour),
+				"GOOD_REVIEW_SESSION_CWD":         "/workspace",
+				"HARNESS_LLM_MODEL":               strings.TrimSpace(cfg.LLMConfig.ModelName),
+				"HARNESS_LLM_API_BASE":            sandboxLLMBaseURL(cfg.LLMConfig.APIBase, publicURL),
+			}
+			if ctxWin := cfg.LLMConfig.ContextWindow; ctxWin > 0 {
+				out["HARNESS_LLM_CONTEXT_WINDOW"] = strconv.Itoa(ctxWin)
+			}
+			if effort := strings.TrimSpace(cfg.LLMConfig.ReasoningEffort); effort != "" {
+				out["HARNESS_LLM_REASONING_EFFORT"] = effort
+			}
+			if apiKey := strings.TrimSpace(cfg.LLMConfig.APIKey); apiKey != "" {
+				out["GOOD_REVIEW_API_KEY"] = apiKey
 			}
 			if publicURL != "" {
 				out["GOOD_REVIEW_URL"] = publicURL
@@ -357,4 +372,29 @@ func (s *Server) VerifyPlatformMCPScope(rawToken, scope string) bool {
 		return false
 	}
 	return scopeAllowedForBinding(context.Background(), s.platformStoreRef(), b, scope)
+}
+
+// sandboxLLMBaseURL 把控制面配置中的回环模型地址改写为沙箱可达的地址（取 publicBaseURL 的主机，即 docker 网关）。
+func sandboxLLMBaseURL(rawURL, publicBaseURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	pu, err := url.Parse(strings.TrimSpace(publicBaseURL))
+	if err != nil || pu.Hostname() == "" {
+		return rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return rawURL
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "127.0.0.1", "localhost", "0.0.0.0", "::1":
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort(pu.Hostname(), port)
+		} else {
+			u.Host = pu.Hostname()
+		}
+	}
+	return u.String()
 }

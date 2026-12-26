@@ -25,6 +25,17 @@ fi
 
 mkdir -p "$WORKSPACE_DIR"
 
+# DSH Web 的 initializeDefault 默认工作区在 Linux 下通过 `xdg-user-dir DOCUMENTS` 探测目录，
+# node:24-slim 基础镜像未安装该命令会导致默认工作区创建失败、每次打开需手动选目录。
+# 这里提供轻量 shim，让新打开的聊天工作台默认直接使用会话工作目录（默认 /workspace）。
+if ! command -v xdg-user-dir >/dev/null 2>&1; then
+  cat > /usr/local/bin/xdg-user-dir <<'XDG_EOF'
+#!/usr/bin/env sh
+echo "${HARNESS_DOCUMENTS_DIR:-${GOOD_REVIEW_SESSION_CWD:-/workspace}}"
+XDG_EOF
+  chmod +x /usr/local/bin/xdg-user-dir
+fi
+
 if [[ -n "${GOOD_REVIEW_API_KEY:-}" ]]; then
   export XCX1_API_KEY="${XCX1_API_KEY:-$GOOD_REVIEW_API_KEY}"
   export DEEPSEEK_API_KEY="${DEEPSEEK_API_KEY:-$GOOD_REVIEW_API_KEY}"

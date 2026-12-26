@@ -204,6 +204,26 @@ func (p *OpenSandboxProvider) Exec(ctx context.Context, id string, cmd []string)
 	return res, nil
 }
 
+// PortEndpoint 实现 PortEndpointProvider：取沙箱指定端口在 OpenSandbox ingress 上的代理基址
+// （Windows 本机回环可达，如 http://127.0.0.1:51872/proxy/3080），转发到沙箱内 127.0.0.1:<port>。
+func (p *OpenSandboxProvider) PortEndpoint(ctx context.Context, id string, port int) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", errors.New("sandbox port endpoint: empty sandbox id")
+	}
+	ep, err := p.lifecycle.GetEndpoint(ctx, id, port, nil)
+	if err != nil {
+		return "", fmt.Errorf("opensandbox get endpoint port %d: %w", port, err)
+	}
+	if ep == nil || strings.TrimSpace(ep.Endpoint) == "" {
+		return "", fmt.Errorf("opensandbox port %d endpoint is empty", port)
+	}
+	u := strings.TrimRight(strings.TrimSpace(ep.Endpoint), "/")
+	if !strings.Contains(u, "://") {
+		u = "http://" + u
+	}
+	return u, nil
+}
+
 // Logs 实现 SandboxProvider。当前 OpenSandbox 容器日志需通过 diagnostic API 或 Docker 拉取，
 // 这里先返回 ErrUnsupported，调用方按需降级。
 func (p *OpenSandboxProvider) Logs(_ context.Context, _ string, _ int) (string, error) {
@@ -288,9 +308,16 @@ func (p *OpenSandboxProvider) buildCreateOptions(spec SandboxSpec) opensandbox.S
 		ttlSeconds = int(p.cfg.DefaultTTL / time.Second)
 	}
 
+	entrypoint := spec.Entrypoint
+	// OpenSandbox SDK 在 Entrypoint 为空时默认填 ["tail","-f","/dev/null"]（不会使用镜像 CMD），
+	// 因此平台默认 harness-sandbox 镜像必须兜底指定入口脚本，否则容器只跑 tail、DSH 不会启动。
+	if len(entrypoint) == 0 && strings.Contains(image, "harness-sandbox") {
+		entrypoint = []string{"/usr/local/bin/harness-entrypoint.sh"}
+	}
+
 	opts := opensandbox.SandboxCreateOptions{
 		Image:          image,
-		Entrypoint:     spec.Entrypoint,
+		Entrypoint:     entrypoint,
 		TimeoutSeconds: &ttlSeconds,
 		Env:            spec.Env,
 		Metadata:       spec.Metadata,

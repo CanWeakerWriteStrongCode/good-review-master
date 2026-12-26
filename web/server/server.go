@@ -53,6 +53,10 @@ type Server struct {
 	platformStore       *state.Store // 测试可注入；空则用 workspaces.StateStore()
 	platformQuotaSvc    *platformquota.Service
 	platformBroker      *platformsecret.Broker
+
+	// 沙箱内 DSH Web UI 反向代理（/harness-ui/*，管理员 JWT/票据鉴权）。
+	dshMgrOnce sync.Once
+	dshMgr     *dshProxyManager
 }
 
 // New 创建 Web 服务器实例。
