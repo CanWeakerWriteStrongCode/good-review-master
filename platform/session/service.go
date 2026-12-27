@@ -41,6 +41,8 @@ type Options struct {
 	Quota         *platformquota.Service // 可选：P5 多租户配额与停用状态校验
 	// SerializePull 拉取模式下严格串行领取：仅当当前没有 running/waiting_input 的 Run 时才领取下一个 queued Run。
 	SerializePull bool
+	// Capabilities 当前 harness 后端能力；零值表示未显式指定，由 NewService 按 Provider/Bridge 推断。
+	Capabilities Capabilities
 }
 
 // BridgeEvent 桥接器（插件）回传给控制面的事件。
@@ -73,6 +75,7 @@ type Service struct {
 	workspaceRoot string
 	quota         *platformquota.Service
 	serializePull bool
+	capabilities  Capabilities
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -95,6 +98,9 @@ func NewService(opts Options) *Service {
 	if opts.Provider == nil {
 		opts.Provider = platformsandbox.NewLocalProcessProvider(opts.WorkspaceRoot)
 	}
+	if opts.Capabilities == (Capabilities{}) {
+		opts.Capabilities = inferCapabilities(opts.Provider, opts.Bridge)
+	}
 	s := &Service{
 		store:         opts.Store,
 		provider:      opts.Provider,
@@ -109,6 +115,7 @@ func NewService(opts Options) *Service {
 		workspaceRoot: opts.WorkspaceRoot,
 		quota:         opts.Quota,
 		serializePull: opts.SerializePull,
+		capabilities:  opts.Capabilities,
 		locks:         make(map[string]*sync.Mutex),
 		subs:          make(map[string]map[chan state.PlatformSessionEvent]struct{}),
 	}
@@ -117,6 +124,25 @@ func NewService(opts Options) *Service {
 
 // Provider 返回底层计算面 Provider。
 func (s *Service) Provider() platformsandbox.SandboxProvider { return s.provider }
+
+// Capabilities 返回当前 harness 后端能力。
+func (s *Service) Capabilities() Capabilities { return s.capabilities }
+
+// inferCapabilities 在调用方未显式传 Capabilities 时（如直接构造 Service 的测试），
+// 按 Provider 类型与 Bridge 的拉取语义推断默认能力。
+func inferCapabilities(provider platformsandbox.SandboxProvider, bridge Bridge) Capabilities {
+	caps := Capabilities{Exec: true}
+	if provider != nil {
+		caps.MultiSession = provider.Name() != "local"
+		if _, ok := provider.(platformsandbox.PortEndpointProvider); ok {
+			caps.WebUI = true
+		}
+	}
+	if pb, ok := bridge.(interface{ PullMode() bool }); ok && pb.PullMode() {
+		caps.PullMode = true
+	}
+	return caps
+}
 
 // CreateSessionOptions 创建会话可选参数。
 type CreateSessionOptions struct {

@@ -8,16 +8,15 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"good-review-master/knowledge"
 	"good-review-master/logutil"
 	platformapi "good-review-master/platform/api"
+	platformbackend "good-review-master/platform/backend"
 	platknowledge "good-review-master/platform/knowledge"
 	platformquota "good-review-master/platform/quota"
-	platformsandbox "good-review-master/platform/sandbox"
 	platformsecret "good-review-master/platform/secret"
 	platformsession "good-review-master/platform/session"
 	templatesvc "good-review-master/platform/template"
@@ -192,9 +191,6 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		return s.platformSessionSvc
 	}
 	cfg := s.cfg()
-	var svc *platformsession.Service
-	var provider platformsandbox.SandboxProvider
-	bridge := platformsession.Bridge(platformsession.NewHTTPBridge(cfg.Harness.PluginURL, cfg.HarnessToken, nil))
 	root := filepath.Join(cfg.Harness.WorkspaceRoot, "platform")
 
 	passphrase := cfg.CredentialKey
@@ -206,47 +202,28 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		logutil.Warn("平台 Secret Broker 创建失败（会话令牌签发降级）", "err", bErr)
 	}
 
-	if cfg.Platform.Runtime == "opensandbox" {
-		provider = platformsandbox.NewOpenSandboxProvider(platformsandbox.OpenSandboxConfig{
-			Domain:       cfg.Platform.OpenSandboxDomain,
-			APIKey:       cfg.Platform.OpenSandboxAPIKey,
-			DefaultImage: cfg.Platform.SandboxImage,
-			DefaultTTL:   time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
+	harnessBackend, err := newPlatformBackend(cfg, root)
+	if err != nil {
+		logutil.Warn("平台 Harness Backend 创建失败，回退本地模式", "runtime", cfg.Platform.Runtime, "err", err)
+		harnessBackend, _ = platformbackend.New(platformbackend.Options{
+			Name:          "local",
+			WorkspaceRoot: root,
+			PluginURL:     cfg.Harness.PluginURL,
+			HarnessToken:  cfg.HarnessToken,
 		})
-		bridge = platformsession.PullQueueBridge{}
-	}
-	var envForSession func(string) map[string]string
-	if cfg.Platform.Runtime == "opensandbox" {
-		publicURL := cfg.Platform.PublicBaseURL
-		envForSession = func(sessionID string) map[string]string {
-			out := map[string]string{
-				"GOOD_REVIEW_PLATFORM_POLL":       "1",
-				"GOOD_REVIEW_PLATFORM_SESSION_ID": sessionID,
-				"GOOD_REVIEW_PLATFORM_TOKEN":      svc.IssueInternalToken(sessionID, 24*time.Hour),
-				"GOOD_REVIEW_SESSION_CWD":         "/workspace",
-				"HARNESS_LLM_MODEL":               strings.TrimSpace(cfg.LLMConfig.ModelName),
-				"HARNESS_LLM_API_BASE":            sandboxLLMBaseURL(cfg.LLMConfig.APIBase, publicURL),
-			}
-			if ctxWin := cfg.LLMConfig.ContextWindow; ctxWin > 0 {
-				out["HARNESS_LLM_CONTEXT_WINDOW"] = strconv.Itoa(ctxWin)
-			}
-			if effort := strings.TrimSpace(cfg.LLMConfig.ReasoningEffort); effort != "" {
-				out["HARNESS_LLM_REASONING_EFFORT"] = effort
-			}
-			if apiKey := strings.TrimSpace(cfg.LLMConfig.APIKey); apiKey != "" {
-				out["GOOD_REVIEW_API_KEY"] = apiKey
-			}
-			if publicURL != "" {
-				out["GOOD_REVIEW_URL"] = publicURL
-			}
-			return out
-		}
 	}
 
+	var svc *platformsession.Service
+	envForSession := func(sessionID string) map[string]string {
+		return harnessBackend.EnvForSession(platformbackend.EnvContext{
+			SessionID:  sessionID,
+			IssueToken: svc.IssueInternalToken,
+		})
+	}
 	svc = platformsession.NewService(platformsession.Options{
 		Store:         st,
-		Provider:      provider,
-		Bridge:        bridge,
+		Provider:      harnessBackend,
+		Bridge:        harnessBackend.Bridge(),
 		Templates:     templatesvc.NewService(st),
 		DefaultImage:  cfg.Platform.SandboxImage,
 		DefaultTTL:    time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
@@ -256,16 +233,28 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		DefaultApp:    cfg.Platform.DefaultApp,
 		WorkspaceRoot: root,
 		Quota:         quotaSvc,
-		SerializePull: cfg.Platform.Runtime == "opensandbox",
+		SerializePull: harnessBackend.SerializePull(),
+		Capabilities:  harnessBackend.Capabilities(),
 	})
 	s.platformSessionSvc = svc
-	if cfg.Platform.Runtime == "opensandbox" {
-		svc.RecoverOrphanSandboxes(context.Background())
-	} else {
-		// 本地模式：首次构建同步清理上次进程遗留的非终态 Run。
-		svc.RecoverStaleRuns(context.Background())
-	}
+	s.platformBackend = harnessBackend
+	harnessBackend.Recover(context.Background(), svc)
 	return svc
+}
+
+// getPlatformBackend 返回当前平台的 Harness Backend（供 DSH 反代等按能力/端点访问）。
+// 测试若直接注入 platformSessionSvc 而未走 getPlatformService，则按已有 Provider 现场包一层兜底。
+func (s *Server) getPlatformBackend(st *state.Store) platformbackend.Backend {
+	_ = s.getPlatformService(st)
+	s.platformMu.Lock()
+	defer s.platformMu.Unlock()
+	if s.platformBackend != nil {
+		return s.platformBackend
+	}
+	if s.platformSessionSvc != nil {
+		return platformbackend.FromSandboxProvider(s.platformSessionSvc.Provider())
+	}
+	return nil
 }
 
 // handleInternalPlatformEvent 接收插件桥接器回传的 Run 事件（Bearer harness_token，挂在 /internal/* 下）。

@@ -34,9 +34,6 @@ func newPlatformQQTaskBridge(
 		if !pc.Enabled {
 			return fmt.Errorf("平台未启用（platform.enabled=false），无法投递平台任务")
 		}
-		if pc.Runtime != "opensandbox" {
-			return fmt.Errorf("平台运行时不是 opensandbox（当前 %s），无法投递 QQ 远程沙箱任务", pc.Runtime)
-		}
 		if strings.TrimSpace(pc.PublicBaseURL) == "" {
 			return fmt.Errorf("未配置 platform.public_base_url（沙箱内插件需要靠它回连控制面）")
 		}
@@ -47,6 +44,11 @@ func newPlatformQQTaskBridge(
 		svc, err := getSvc()
 		if err != nil || svc == nil {
 			return fmt.Errorf("%w（平台会话服务未就绪：%v）", speech.ErrSubAgentDown, err)
+		}
+		// 能力校验：QQ 远程沙箱任务需要「每会话独立隔离实例 + 沙箱侧拉取 Run」能力的后端。
+		if caps := svc.Capabilities(); !caps.MultiSession || !caps.PullMode {
+			return fmt.Errorf("%w（当前平台后端 %s 不支持远程沙箱任务：需要多会话隔离与拉取模式）",
+				speech.ErrSubAgentDown, svc.Provider().Name())
 		}
 		st := workspaces.StateStore()
 		tenant := pc.DefaultTenant

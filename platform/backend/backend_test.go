@@ -1,0 +1,158 @@
+package backend
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	platformsandbox "good-review-master/platform/sandbox"
+	platformsession "good-review-master/platform/session"
+)
+
+type fakeSandboxProvider struct {
+	withPort bool
+}
+
+func (f fakeSandboxProvider) Name() string { return "fake-sandbox" }
+func (f fakeSandboxProvider) Start(context.Context, platformsandbox.SandboxSpec) (*platformsandbox.SandboxHandle, error) {
+	return &platformsandbox.SandboxHandle{ID: "fake-1", StartedAt: time.Now()}, nil
+}
+func (f fakeSandboxProvider) Stop(context.Context, string) error { return nil }
+func (f fakeSandboxProvider) Status(context.Context, string) (platformsandbox.SandboxStatus, error) {
+	return platformsandbox.SandboxStatus{ID: "fake-1", State: "running"}, nil
+}
+func (f fakeSandboxProvider) Exec(context.Context, string, []string) (platformsandbox.ExecResult, error) {
+	return platformsandbox.ExecResult{}, nil
+}
+func (f fakeSandboxProvider) Logs(context.Context, string, int) (string, error) { return "", nil }
+func (f fakeSandboxProvider) CopyIn(context.Context, string, string, string) error {
+	return nil
+}
+func (f fakeSandboxProvider) CopyOut(context.Context, string, string, string) error {
+	return nil
+}
+
+type fakePortProvider struct{ fakeSandboxProvider }
+
+func (f fakePortProvider) PortEndpoint(_ context.Context, id string, port int) (string, error) {
+	return fmt.Sprintf("http://127.0.0.1:51872/proxy/%d", port), nil
+}
+
+func TestLocalBackend能力与默认行为(t *testing.T) {
+	b, err := New(Options{
+		Name:          "local",
+		WorkspaceRoot: t.TempDir(),
+		PluginURL:     "http://127.0.0.1:19300/",
+		HarnessToken:  "ht",
+	})
+	if err != nil {
+		t.Fatalf("构造本地 backend 失败：%v", err)
+	}
+	if b.Name() != "local" {
+		t.Fatalf("Name = %q", b.Name())
+	}
+	caps := b.Capabilities()
+	if !caps.Exec || caps.WebUI || caps.MultiSession || caps.PullMode {
+		t.Fatalf("本地 backend 能力不符：%+v", caps)
+	}
+	if b.SerializePull() {
+		t.Fatal("本地模式不应开启 SerializePull")
+	}
+	if _, ok := b.Bridge().(*platformsession.HTTPBridge); !ok {
+		t.Fatalf("本地模式 Bridge 应为 HTTPBridge，实际 %T", b.Bridge())
+	}
+	if env := b.EnvForSession(EnvContext{SessionID: "sess_1"}); len(env) != 0 {
+		t.Fatalf("本地模式 EnvForSession 应为空，实际 %v", env)
+	}
+	if _, err := b.WebEndpoint(context.Background(), "x", 3080); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("本地模式 WebEndpoint 应返回 ErrUnsupported，实际 %v", err)
+	}
+	h, err := b.Start(context.Background(), platformsandbox.SandboxSpec{SessionKey: "tenant/app/sess"})
+	if err != nil || !strings.HasPrefix(h.ID, "local-") {
+		t.Fatalf("本地 Start 应分配 local- 前缀实例：%+v err=%v", h, err)
+	}
+}
+
+func TestSandboxBackend环境变量与能力(t *testing.T) {
+	b, err := New(Options{
+		Name:               "opensandbox",
+		SandboxProvider:    fakePortProvider{},
+		PublicBaseURL:      "http://172.21.48.1:17090",
+		LLMBaseURL:         "http://172.21.48.1:9070/v1",
+		LLMModel:           "qwen3.8-27b",
+		LLMAPIKey:          "sk-test",
+		LLMContextWindow:   48000,
+		LLMReasoningEffort: "medium",
+	})
+	if err != nil {
+		t.Fatalf("构造沙箱 backend 失败：%v", err)
+	}
+	if b.Name() != "fake-sandbox" {
+		t.Fatalf("Name 应透传 Provider：%q", b.Name())
+	}
+	caps := b.Capabilities()
+	if !caps.Exec || !caps.WebUI || !caps.MultiSession || !caps.PullMode {
+		t.Fatalf("沙箱 backend 能力不符：%+v", caps)
+	}
+	if !b.SerializePull() {
+		t.Fatal("沙箱模式应开启 SerializePull")
+	}
+	if pb, ok := b.Bridge().(interface{ PullMode() bool }); !ok || !pb.PullMode() {
+		t.Fatalf("沙箱模式 Bridge 应为 PullQueueBridge，实际 %T", b.Bridge())
+	}
+	env := b.EnvForSession(EnvContext{
+		SessionID: "sess_abc",
+		IssueToken: func(sid string, ttl time.Duration) string {
+			return "pst_" + sid + "_" + ttl.String()
+		},
+	})
+	want := map[string]string{
+		"GOOD_REVIEW_PLATFORM_POLL":       "1",
+		"GOOD_REVIEW_PLATFORM_SESSION_ID": "sess_abc",
+		"GOOD_REVIEW_PLATFORM_TOKEN":      "pst_sess_abc_24h0m0s",
+		"GOOD_REVIEW_SESSION_CWD":         "/workspace",
+		"HARNESS_LLM_MODEL":               "qwen3.8-27b",
+		"HARNESS_LLM_API_BASE":            "http://172.21.48.1:9070/v1",
+		"HARNESS_LLM_CONTEXT_WINDOW":      "48000",
+		"HARNESS_LLM_REASONING_EFFORT":    "medium",
+		"GOOD_REVIEW_API_KEY":             "sk-test",
+		"GOOD_REVIEW_URL":                 "http://172.21.48.1:17090",
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("env[%s] = %q, want %q", k, env[k], v)
+		}
+	}
+	ep, err := b.WebEndpoint(context.Background(), "fake-1", 3080)
+	if err != nil || ep != "http://127.0.0.1:51872/proxy/3080" {
+		t.Fatalf("WebEndpoint = %q err=%v", ep, err)
+	}
+}
+
+func TestSandboxBackend无端口能力(t *testing.T) {
+	b := FromSandboxProvider(fakeSandboxProvider{})
+	if b == nil {
+		t.Fatal("FromSandboxProvider 不应返回 nil")
+	}
+	if b.Capabilities().WebUI {
+		t.Fatal("Provider 未实现 PortEndpointProvider 时 WebUI 应为 false")
+	}
+	if _, err := b.WebEndpoint(context.Background(), "fake-1", 3080); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("无端口能力应返回 ErrUnsupported，实际 %v", err)
+	}
+}
+
+func TestBackendRegistry(t *testing.T) {
+	if !Known("local") || !Known("opensandbox") {
+		t.Fatal("local/opensandbox 应已注册")
+	}
+	if Known("not-exist") {
+		t.Fatal("未注册名称不应返回 true")
+	}
+	if _, err := New(Options{Name: "not-exist"}); err == nil || !strings.Contains(err.Error(), "unknown harness backend") {
+		t.Fatalf("未知 backend 应报错，实际 %v", err)
+	}
+}

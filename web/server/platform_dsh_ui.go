@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"good-review-master/logutil"
+	platformbackend "good-review-master/platform/backend"
 	platformsandbox "good-review-master/platform/sandbox"
 	"good-review-master/state"
 
@@ -194,7 +195,7 @@ func (m *dshProxyManager) verifyExpSigned(val, prefix, sessionID string) bool {
 	return hmac.Equal([]byte(want), []byte(val[dot+1:]))
 }
 
-func (m *dshProxyManager) resolveEndpoint(ctx context.Context, pep platformsandbox.PortEndpointProvider, st *dshUIState, sandboxID string) (string, error) {
+func (m *dshProxyManager) resolveEndpoint(ctx context.Context, be platformbackend.Backend, st *dshUIState, sandboxID string) (string, error) {
 	st.mu.Lock()
 	if st.endpoint != "" && time.Since(st.endpointAt) < 20*time.Second {
 		u := st.endpoint
@@ -203,7 +204,7 @@ func (m *dshProxyManager) resolveEndpoint(ctx context.Context, pep platformsandb
 	}
 	st.mu.Unlock()
 
-	u, err := pep.PortEndpoint(ctx, sandboxID, dshWebPort)
+	u, err := be.WebEndpoint(ctx, sandboxID, dshWebPort)
 	if err != nil {
 		return "", err
 	}
@@ -456,11 +457,15 @@ func (m *dshProxyManager) registerAdminRoutes(group *gin.RouterGroup) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
-		svc := m.s.getPlatformService(stStore)
+		be := m.s.getPlatformBackend(stStore)
+		if be == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "平台 Harness Backend 未初始化"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 45*time.Second)
 		defer cancel()
 		start := time.Now()
-		res, err := svc.Provider().Exec(ctx, sandboxID, []string{"bash", "-lc", cmd})
+		res, err := be.Exec(ctx, sandboxID, []string{"bash", "-lc", cmd})
 		durMs := time.Since(start).Milliseconds()
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
@@ -516,8 +521,11 @@ func (m *dshProxyManager) ensureRunnableSandbox(ctx context.Context, stStore *st
 	}
 	uiSt.mu.Unlock()
 
-	svc := m.s.getPlatformService(stStore)
-	st, err := svc.Provider().Status(ctx, sandboxID)
+	be := m.s.getPlatformBackend(stStore)
+	if be == nil {
+		return "", fmt.Errorf("平台 Harness Backend 未初始化")
+	}
+	st, err := be.Status(ctx, sandboxID)
 	okState, msg := false, ""
 	if err != nil {
 		msg = fmt.Sprintf("查询沙箱状态失败（可能已被回收）: %v", err)
@@ -614,17 +622,19 @@ func (m *dshProxyManager) handleProxyHTTP(c *gin.Context) {
 		m.writeProxyUnavailable(c, err.Error(), 409, true)
 		return
 	}
-	svc := m.s.getPlatformService(stStore)
-	provider := svc.Provider()
-	pep, ok := provider.(platformsandbox.PortEndpointProvider)
-	if !ok {
-		m.writeProxyUnavailable(c, "当前平台 runtime（非 OpenSandbox）不支持沙箱内 DSH 网页代理", 501, false)
+	be := m.s.getPlatformBackend(stStore)
+	if be == nil || !be.Capabilities().WebUI {
+		name := ""
+		if be != nil {
+			name = be.Name()
+		}
+		m.writeProxyUnavailable(c, fmt.Sprintf("当前平台后端（%s）不支持沙箱内 DSH 网页代理", name), 501, false)
 		return
 	}
 
 	// 3) 构建反代（Director 剥离 /harness-ui/<sid> 前缀；Transport 注入服务端 Cookie；ModifyResponse 固定 <base href>）。
 	uiState := m.stateFor(sid)
-	baseURLStr, err := m.resolveEndpoint(c.Request.Context(), pep, uiState, sandboxID)
+	baseURLStr, err := m.resolveEndpoint(c.Request.Context(), be, uiState, sandboxID)
 	if err != nil {
 		m.writeProxyUnavailable(c, "获取沙箱 DSH 端口代理失败: "+err.Error(), 503, true)
 		return
@@ -659,7 +669,7 @@ func (m *dshProxyManager) handleProxyHTTP(c *gin.Context) {
 			req.Host = dshBackendHostPort
 		},
 		Transport: &dshRoundTripper{
-			mgr: m, st: uiState, provider: provider, sandboxID: sandboxID, base: m.transport,
+			mgr: m, st: uiState, provider: be, sandboxID: sandboxID, base: m.transport,
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "/harness-ui/") {

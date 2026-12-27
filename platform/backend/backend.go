@@ -1,0 +1,122 @@
+// Package backend 提供平台操控 harness 的中间层抽象（Harness Backend）。
+//
+// 平台只依赖 Backend 接口：本地单机 DSH、OpenSandbox 远程沙箱以及未来的
+// E2B / K8s 等后端都实现它。Backend 在底层 SandboxProvider（实例生命周期原语）
+// 之上，统一表达 harness 语义：Run 投递方式（Bridge）、会话环境变量注入、
+// 启动恢复策略、Web 界面访问与能力声明（Capabilities）。
+//
+// 扩展新后端：实现 Backend（或复用 SandboxBackend 注入自定义 SandboxProvider），
+// 在 init 中 Register 一个名字，然后配置 platform.runtime 使用该名字即可；
+// platform/session、/v1 API、管理台与 QQ 桥接无需改动。
+package backend
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	platformsandbox "good-review-master/platform/sandbox"
+	platformsession "good-review-master/platform/session"
+)
+
+// ErrUnsupported 表示当前后端不支持该可选能力。
+var ErrUnsupported = errors.New("backend: operation not supported")
+
+// EnvContext 传给 EnvForSession 的上下文。
+//
+// IssueToken 由控制面注入（通常是 session.Service.IssueInternalToken），
+// 避免 Backend 反向依赖 session.Service 实例。
+type EnvContext struct {
+	SessionID  string
+	IssueToken func(sessionID string, ttl time.Duration) string
+}
+
+// Backend 平台操控 harness 的中间层接口。
+//
+// 嵌入 SandboxProvider 复用实例生命周期原语（Name/Start/Stop/Status/Exec/Logs/CopyIn/CopyOut）；
+// 其余方法表达 harness 语义。可选能力通过 Capabilities 声明，调用方按能力降级而不是判断 runtime 名称。
+type Backend interface {
+	platformsandbox.SandboxProvider
+
+	Capabilities() platformsession.Capabilities
+	Bridge() platformsession.Bridge
+	SerializePull() bool
+	EnvForSession(ec EnvContext) map[string]string
+	Recover(ctx context.Context, svc *platformsession.Service)
+	WebEndpoint(ctx context.Context, id string, port int) (string, error)
+}
+
+// Options 构造 Backend 所需的全部配置（由 web/server 从 config.Config 映射，避免 platform 包依赖 config）。
+type Options struct {
+	Name          string // platform.runtime 名称：local / opensandbox / 未来扩展
+	WorkspaceRoot string // 平台本地工作目录根（local 模式建会话目录用）
+
+	// 本地 DSH 插件回环入口与鉴权（local 模式的 HTTPBridge 用）。
+	PluginURL    string
+	HarnessToken string
+
+	// 沙箱/模型/回连地址（opensandbox 等远程沙箱后端用）。
+	SandboxProvider    platformsandbox.SandboxProvider // 可选：直接注入 Provider（测试或自定义 Provider）
+	PublicBaseURL      string
+	OpenSandboxDomain  string
+	OpenSandboxAPIKey  string
+	SandboxImage       string
+	SandboxTTL         time.Duration
+	LLMBaseURL         string
+	LLMModel           string
+	LLMAPIKey          string
+	LLMContextWindow   int
+	LLMReasoningEffort string
+}
+
+// Builder 根据 Options 构造指定名称的 Backend。
+type Builder func(opts Options) (Backend, error)
+
+var (
+	buildersMu sync.RWMutex
+	builders   = map[string]Builder{}
+)
+
+// Register 注册一个后端构造器（按 platform.runtime 名称索引）。重复注册会覆盖，便于测试。
+func Register(name string, builder Builder) {
+	buildersMu.Lock()
+	defer buildersMu.Unlock()
+	builders[name] = builder
+}
+
+// Known 返回指定名称的后端是否已注册。
+func Known(name string) bool {
+	buildersMu.RLock()
+	defer buildersMu.RUnlock()
+	_, ok := builders[name]
+	return ok
+}
+
+// New 按 opts.Name 构造 Backend。
+func New(opts Options) (Backend, error) {
+	name := opts.Name
+	if name == "" {
+		name = "local"
+	}
+	buildersMu.RLock()
+	builder := builders[name]
+	buildersMu.RUnlock()
+	if builder == nil {
+		return nil, fmt.Errorf("backend: unknown harness backend %q", name)
+	}
+	return builder(opts)
+}
+
+// FromSandboxProvider 用已有 SandboxProvider 直接构造一个沙箱语义的 Backend（不经过注册表）。
+// 主要用于测试或自定义 Provider 的场景。
+func FromSandboxProvider(provider platformsandbox.SandboxProvider) Backend {
+	if provider == nil {
+		return nil
+	}
+	return &SandboxBackend{
+		SandboxProvider: provider,
+		bridge:          platformsession.PullQueueBridge{},
+	}
+}

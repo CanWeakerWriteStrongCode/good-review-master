@@ -17,6 +17,7 @@ import (
 	"good-review-master/knowledge"
 	"good-review-master/logutil"
 	"good-review-master/onebot"
+	platformbackend "good-review-master/platform/backend"
 	platformquota "good-review-master/platform/quota"
 	platformsecret "good-review-master/platform/secret"
 	platformsession "good-review-master/platform/session"
@@ -49,6 +50,7 @@ type Server struct {
 	// 云 Harness 平台会话服务（platform.enabled=true 时构建）。
 	platformMu          sync.Mutex
 	platformSessionSvc  *platformsession.Service
+	platformBackend     platformbackend.Backend
 	platformWebhookDisp *webhookservice.Dispatcher
 	platformStore       *state.Store // 测试可注入；空则用 workspaces.StateStore()
 	platformQuotaSvc    *platformquota.Service
