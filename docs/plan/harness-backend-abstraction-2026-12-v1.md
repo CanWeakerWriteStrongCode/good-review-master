@@ -107,14 +107,10 @@ b, err := backend.New(backend.Options{Name: cfg.Platform.Runtime, ...})
   - `app/build.go` 启动时执行 `validatePlatformRuntime`：当 `platform.enabled=true` 时，校验 `platformbackend.Known(runtime)`（已注册后端），且 `qq_task_enabled=true` 时校验 `StaticCapabilities` 具备 `MultiSession && PullMode`。之所以放在 app 层而非 config 包，是因为 `config` 若 import `platform/backend` 会经 `session → state → config` 形成循环依赖。
   - 注册表升级为 `Register(name, staticCaps, builder)` 并新增 `StaticCapabilities(name)` 与 `Names()`（排序返回已注册后端名）。
 
-### 后续扩展指引（新增后端时）
+### 后续扩展指引（原「第三期」，新增后端时再做，非排期任务）
 - 新增云沙盒：实现 `platform/sandbox.SandboxProvider`（Start/Stop/Status/Exec/Logs/Copy/可选 PortEndpoint）→ 复用 `SandboxBackend` 以 `backend.Register("xxx", caps, builder)` 注册 → 配置 `platform.runtime: "xxx"`。`platform/session`、`/v1` API、管理台、QQ 桥接（只要声明 `MultiSession && PullMode`）无需改动。
 - 新增本地 harness：实现 `Backend`（自有 Bridge/Env/WebUI 能力）→ `backend.Register("yyy", ...)`。
 - 新增非 DSH 的 Web 界面 harness：实现自定义 `WebUIAccessor`（`Port` 与 `FetchLaunchToken`）即可接入现有 `/harness-ui` 反代与票据/Cookie 机制。
-
-### 第三期（扩展新后端时）
-- 新增云沙盒：实现 `SandboxProvider`（Start/Stop/Status/Exec/Logs/Copy/可选 PortEndpoint）→ `backend.Register("xxx", ...)` 复用 `SandboxBackend`。
-- 新增本地 harness：实现 `Backend`（自有 Bridge/Env/WebEndpoint）→ `backend.Register("yyy", ...)`。
 
 ## 5. 兼容性与风险
 
