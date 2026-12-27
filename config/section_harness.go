@@ -4,11 +4,18 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"good-review-master/logutil"
 )
 
-// harnessSection 与 DeepSeek harness（mindleap harness）对接的开关与地址（config.yaml 的 harness 段）。
+// harnessSection 与 DeepSeek harness（mindleap harness）对接的开关与地址。
+//
+// 规范位置为 config.yaml 的 platform.harness 段（含 platform.harness.local 子段）；
+// 旧的顶层 harness 段仍兼容读取，但已废弃。内部仍统一落到本结构体，
+// 供 Config.Harness 透传给 app/web 层，避免业务侧引用大改。
 //
 // 插件（plugins/superagent）装在 harness 里，harness 通过内嵌 MCP 读平台的项目知识，
 // 并通过回环 HTTP 回调 Go 的内部接口。密钥（harness_token）放 secret.yaml。
@@ -56,7 +63,7 @@ var harnessSandboxModes = map[string]bool{
 	"danger-full-access": true,
 }
 
-// harnessSandboxModeSection 是 harness.sandbox_mode 的平台分支配置。
+// harnessSandboxModeSection 是 platform.harness.local.sandbox_mode 的平台分支配置。
 // DSH 的 workspace-write 沙箱在 Windows 上要给工作区目录写 ACL（SACL 完整性标签），
 // 需要 SeSecurityPrivilege——未提权的主程序拉起 DSH 时必然 ACCESS_DENIED，pwsh 工具全部不可用，
 // 因此 Windows 默认 danger-full-access；Linux 默认 workspace-write。
@@ -99,8 +106,59 @@ func (m harnessSandboxModeSection) forGOOS(goos string) string {
 
 func (s *harnessSection) Name() string { return "harness" }
 
+// platformHarnessSection 是 platform.harness 的 YAML 形态（两种 runtime 模式共用 DSH 对接项）。
+type platformHarnessSection struct {
+	Enabled       bool   `yaml:"enabled"`
+	AgentPreset   string `yaml:"agent_preset"`
+	MCPListenAddr string `yaml:"mcp_listen_addr"`
+	WorkspaceRoot string `yaml:"workspace_root"`
+	// Local 仅 runtime=local（本机单 DSH 进程）生效的配置。
+	Local platformHarnessLocalSection `yaml:"local"`
+}
+
+// platformHarnessLocalSection 是 platform.harness.local 的 YAML 形态。
+type platformHarnessLocalSection struct {
+	AutoStart   *bool                     `yaml:"auto_start"`
+	Profile     string                    `yaml:"profile"`
+	PluginURL   string                    `yaml:"plugin_url"`
+	SandboxMode harnessSandboxModeSection `yaml:"sandbox_mode"`
+}
+
+var legacyHarnessWarnOnce sync.Once
+
+// Unmarshal 优先读取 platform.harness（规范位置）；缺失时回退读取顶层 harness（旧写法，兼容）。
 func (s *harnessSection) Unmarshal(document *yaml.Node) error {
-	return decodeSection(document, s.Name(), s)
+	platformNode := topLevelValue(document, "platform")
+	if nested := topLevelValue(platformNode, "harness"); nested != nil {
+		if topLevelValue(document, "harness") != nil {
+			logutil.Warn("config.yaml 同时存在 platform.harness 与顶层 harness，已优先使用 platform.harness（顶层 harness 已废弃）")
+		}
+		var parsed platformHarnessSection
+		if err := nested.Decode(&parsed); err != nil {
+			return err
+		}
+		s.applyPlatformHarness(parsed)
+		return nil
+	}
+	if topLevelValue(document, "harness") == nil {
+		return nil
+	}
+	legacyHarnessWarnOnce.Do(func() {
+		logutil.Warn("config.yaml 顶层 harness 段已废弃，请迁移到 platform.harness（本机单 DSH 专用项放 platform.harness.local）")
+	})
+	return decodeSection(document, "harness", s)
+}
+
+// applyPlatformHarness 把嵌套形态摊平到内部统一结构体（共用项 + local 子段）。
+func (s *harnessSection) applyPlatformHarness(p platformHarnessSection) {
+	s.Enabled = p.Enabled
+	s.AgentPreset = p.AgentPreset
+	s.MCPListenAddr = p.MCPListenAddr
+	s.WorkspaceRoot = p.WorkspaceRoot
+	s.AutoStart = p.Local.AutoStart
+	s.Profile = p.Local.Profile
+	s.PluginURL = p.Local.PluginURL
+	s.SandboxMode = p.Local.SandboxMode
 }
 
 func (s *harnessSection) SetDefaults() {
@@ -140,19 +198,19 @@ func (s *harnessSection) SetDefaults() {
 
 func (s *harnessSection) Validate() error {
 	if s.MCPListenAddr != "" && !strings.Contains(s.MCPListenAddr, ":") {
-		return fmt.Errorf("harness.mcp_listen_addr 必须是 host:port（当前 %q）", s.MCPListenAddr)
+		return fmt.Errorf("platform.harness.mcp_listen_addr 必须是 host:port（当前 %q）", s.MCPListenAddr)
 	}
 	if strings.ContainsAny(s.Profile, `/\`) {
-		return fmt.Errorf("harness.profile 不能包含路径分隔符（当前 %q）", s.Profile)
+		return fmt.Errorf("platform.harness.local.profile（原 harness.profile）不能包含路径分隔符（当前 %q）", s.Profile)
 	}
 	if !harnessSandboxModes[s.SandboxMode.Windows] {
-		return fmt.Errorf("harness.sandbox_mode.windows 只能是 read-only/workspace-write/danger-full-access（当前 %q）", s.SandboxMode.Windows)
+		return fmt.Errorf("platform.harness.local.sandbox_mode.windows（原 harness.sandbox_mode.windows）只能是 read-only/workspace-write/danger-full-access（当前 %q）", s.SandboxMode.Windows)
 	}
 	if !harnessSandboxModes[s.SandboxMode.Linux] {
-		return fmt.Errorf("harness.sandbox_mode.linux 只能是 read-only/workspace-write/danger-full-access（当前 %q）", s.SandboxMode.Linux)
+		return fmt.Errorf("platform.harness.local.sandbox_mode.linux（原 harness.sandbox_mode.linux）只能是 read-only/workspace-write/danger-full-access（当前 %q）", s.SandboxMode.Linux)
 	}
 	if strings.ContainsAny(s.WorkspaceRoot, "\x00\r\n") {
-		return fmt.Errorf("harness.workspace_root 不能包含控制字符")
+		return fmt.Errorf("platform.harness.workspace_root 不能包含控制字符")
 	}
 	return nil
 }

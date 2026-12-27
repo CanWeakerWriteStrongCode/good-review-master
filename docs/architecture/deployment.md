@@ -88,14 +88,14 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
 
 ## DeepSeek harness 与项目知识工作区
 
-- **启动与重启**：`harness.auto_start` 只负责确保 DSH 在线；已在线就直接复用，不因插件指纹变化自动重启（重启会打断在途会话和目录亲和）。插件/配置更新后需要手动执行 `restart_harness.bat`（等价于 `scripts/start_harness.ps1 -Restart`）：停 DSH、同步 profile 插件、再启动。
-- **统一工作区根目录**：`harness.workspace_root`（默认 `data/superagent-sessions`）同时注入 DSH 的 `GOOD_REVIEW_SESSION_CWD` 并供 Go 的 `projectworkspace` worker 使用。每个 `(workspace_id, project_id, group_id)` 一个独立群窗口（目录里的 `<group_ref>` 是群短号 `g<groups.id>`，如 `g12`）：
+- **启动与重启**：`platform.harness.local.auto_start` 只负责确保 DSH 在线；已在线就直接复用，不因插件指纹变化自动重启（重启会打断在途会话和目录亲和）。插件/配置更新后需要手动执行 `restart_harness.bat`（等价于 `scripts/start_harness.ps1 -Restart`）：停 DSH、同步 profile 插件、再启动。
+- **统一工作区根目录**：`platform.harness.workspace_root`（默认 `data/superagent-sessions`）同时注入 DSH 的 `GOOD_REVIEW_SESSION_CWD` 并供 Go 的 `projectworkspace` worker 使用。每个 `(workspace_id, project_id, group_id)` 一个独立群窗口（目录里的 `<group_ref>` 是群短号 `g<groups.id>`，如 `g12`）：
   - `projects/<workspace_id>/<project_id>/<group_ref>/`：DSH 会话 cwd（可写区），`code/` 放 `repo_url` 对应 git 工作副本（按窗口独立克隆），`output/` 放任务产物；
   - 同一窗口内 `knowledge/`：Go 同步的资料区（位于 cwd 内，按只读约定使用），包含 `manifest.json`、`.sync.json`、`files/`、`images/`、`docs/`；同一项目的不同群窗口各自独立投影互不混用；
   - 未关联项目的群使用 `groups/<workspace_id>_<group_ref>/` 兜底（插件侧建 `code/`、`output/`、`knowledge/`）。
   - 旧二维布局不保留：数据库升级到 schema v22 时一次性清空旧 `harness_session_id`（插件按新窗口重建会话），worker 同步时清理旧 `projects/<project_id>/` 与根 `knowledge/`。schema v23 把群目录段从平台长 `group_id` 改成群短号 `g<groups.id>`，同样清空旧会话映射，worker 同步时把旧 `projects/<ws>/<proj>/<平台 group_id>/` 目录整体改名迁移到新目录。
 - **项目知识通道（按需拉取模式）**：聊天历史通过内嵌 MCP 的 `search_project_messages` / `get_message_context` 查询（限当前 `scope` 所属群窗口）。后台 `projectworkspace` worker 只把群文件、群图片投影到窗口 `knowledge/files/`、`knowledge/images/` 和 `manifest.json`（启动一次 + 每 2 分钟增量），**不再预同步或定期更新云文档与代码仓库**——窗口 `knowledge/docs/` 与 `code/` 初始保持干净。模型看项目云文档先用内嵌 MCP 的 `list_project_docs` / `search_project_docs` 查清单（`read_project_doc` 仅作不落盘快速预览），再用 harness 本机插件工具 `download_project_doc`（传相对 `path`）按需下载：插件按调用会话自动识别 `scope`（根会话 `r<id>`、子代理 `t<id>`），携带 `harness_token` 调 Go 内部接口 `POST /internal/knowledge/doc/download`，由 Go 服务端校验 `scope` 与项目映射、解密 SK/STS 后经 S3 拉取字节流返回，插件在 harness 本机原子写入 `<cwd>/knowledge/docs/<path>` 并只回给模型本地路径/大小/SHA256（二进制或大文件也能拉，凭据不进模型上下文）。模型想看代码仓库时调插件本地工具 `pull_project_code`：插件向 Go `POST /internal/knowledge/repo/proxy-url` 取带短期令牌的 git 代理地址（`http://<scope>:<令牌>@<go-host>/gitproxy/repo`，令牌 HMAC 绑定 scope+项目+过期时间，不是真实仓库凭据），在 harness 本机执行原生 `git clone` 把仓库拉到 `<cwd>/code/` 并把 `origin` 配成该代理地址。之后沙箱内可直接运行原生 git 命令（`git fetch / pull / checkout / merge / commit / push`），无需专用工具：`GET /gitproxy/repo/info/refs`、`POST /gitproxy/repo/git-upload-pack`、`POST /gitproxy/repo/git-receive-pack` 由 Go 代理校验令牌与 scope 后流式转发到上游——https/http 上游直接转发并注入项目 Token（客户端代理令牌绝不透传上游），ssh / 本机路径上游由 Go 起 `git-upload-pack` / `git-receive-pack` 子进程桥接 stdin/stdout（SSH 私钥只在 Go 临时文件里存在、用完即删）。真实 git 凭据从头到尾不出 Go 进程、不进模型上下文。代理对 receive-pack 解析 pkt-line 命令做推送策略：仅允许 `refs/heads/*`、禁止删除远端分支、禁止直推受保护分支（项目弹窗「受保护分支」填写 `main,master`，对应 knowledge JSON 的 `repo_protected_branches`），并记录审计日志（管理端 `GET /api/gitproxy/audits?project_id=&limit=` 查询最近 500 条内存环形记录，项目卡片「审计」按钮可查看拉取/推送/策略拒绝明细）；`git://` 协议不支持，保存与代理都会提示改用 https:// 或 ssh://；代理令牌 24 小时过期，git 报 401/认证失败时重新调用 `pull_project_code` 刷新 `origin` 即可（`push_project_code` 为等价于原生 `git push origin <branch>` 的便捷封装）。本地 harness 与跨机云 harness 走同一套“Go 代理 + harness 本机原生 git”链路：云 harness 只需能访问 Go（`GOOD_REVIEW_URL` + `GOOD_REVIEW_HARNESS_TOKEN` 用于取代理地址），无需直连内网 git 或 MinIO，Go 本机路径仓库也可用。对象存储 SK/STS Token 与 `repo_credential` Token/私钥均以 AES-256-GCM（`enc:v1:`）加密落库，密钥取 `secret.yaml` 的 `credential_encryption_key`（或环境变量 `GOOD_REVIEW_CREDENTIAL_ENCRYPTION_KEY`，未配置回退 `jwt_secret`），上线后不可随意更换。RAG 目前仅保存配置，尚未实现检索消费者。
-- **沙箱**：`harness.sandbox_mode` 支持 `read-only` / `workspace-write` / `danger-full-access`，按平台分别配置 `sandbox_mode.windows` 与 `sandbox_mode.linux`（也兼容旧的单值写法）：Linux 默认 `workspace-write`（macOS 等非 Windows 也取 `linux`），Windows 默认 `danger-full-access`——Windows 的 `workspace-write` 依赖 ACL 标签与 `SeSecurityPrivilege`，未提权账号会准备失败；修改该配置后必须手动重启 harness 才生效。
+- **沙箱**：`platform.harness.local.sandbox_mode` 支持 `read-only` / `workspace-write` / `danger-full-access`，按平台分别配置 `sandbox_mode.windows` 与 `sandbox_mode.linux`（也兼容旧的单值写法）：Linux 默认 `workspace-write`（macOS 等非 Windows 也取 `linux`），Windows 默认 `danger-full-access`——Windows 的 `workspace-write` 依赖 ACL 标签与 `SeSecurityPrivilege`，未提权账号会准备失败；修改该配置后必须手动重启 harness 才生效。
 
 ## 云 Harness 平台 API（/v1，P0 骨架）
 
@@ -114,8 +114,8 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
     - `POST {base_path}/sessions`（按 `session_key` 幂等，201 新建 / 200 复用）、`GET /sessions/{id}`、`DELETE /sessions/{id}`（停止会话并取消活动 Run）；
     - `POST /sessions/{id}/runs`（支持 `Idempotency-Key` 头、`?wait=true&timeout_sec=60`）、`GET /runs/{id}`、`POST /runs/{id}/cancel`；
     - `GET /sessions/{id}/events`（SSE，`Last-Event-ID` 头或 `after_seq` 参数断点续传，`run_id` 过滤，15s 心跳；服务端自动续写超时）。
-  - 内部回调：插件通过 `/internal/platform/events`（Bearer `harness_token`）回传 `message.delta` / `tool.called` / `run.completed` / `run.failed`；控制面通过 `harness.plugin_url` 的 `/platform/inbound`、`/platform/cancel` 投递/取消平台 Run。
-  - 本地模式说明：Session 使用 `LocalProcessProvider` 分配工作目录（`<harness.workspace_root>/platform/` 下），计算面复用现有单 DSH 进程；单会话多个 Run 串行队列投递，控制面重启遗留的非终态 Run 启动时标记为 `failed`。
+  - 内部回调：插件通过 `/internal/platform/events`（Bearer `harness_token`）回传 `message.delta` / `tool.called` / `run.completed` / `run.failed`；控制面通过 `platform.harness.local.plugin_url` 的 `/platform/inbound`、`/platform/cancel` 投递/取消平台 Run。
+  - 本地模式说明：Session 使用 `LocalProcessProvider` 分配工作目录（`<platform.harness.workspace_root>/platform/` 下），计算面复用现有单 DSH 进程；单会话多个 Run 串行队列投递，控制面重启遗留的非终态 Run 启动时标记为 `failed`。
   - P2 模板/知识源/平台 Git 代理：
     - 模板：`GET/POST /v1/templates`（按 `name` 自动递增版本、历史版本不可变，支持平台全局模板 `tenant_id=""` 与租户模板）、`GET /v1/templates/{id}`、`POST /v1/templates/{id}/rollback`（以历史版本内容生成新版本回滚）。
     - 知识源：`GET/POST /v1/knowledge-sources`、`GET/PUT/DELETE /v1/knowledge-sources/{id}`；类型 `git` / `object_storage` / `mcp`，凭据 JSON 经 `platform/secret`（AES-256-GCM，`enc:v1:` 前缀）加密落库，接口只返回脱敏视图（密钥显示 `"***"`），更新时传 `"***"` 或省略保持旧值；`git://` 与不符合协议的凭据直接拒绝。
@@ -129,7 +129,7 @@ build_exe.bat      # Windows，等价于 ./build_linux.sh
     - 用量与审计：`GET /v1/usage`（聚合 `run` 次数、`run.duration_seconds`、`session.duration_seconds` 等指标）；审计接口 `GET /v1/audit` 支持 `id` 游标 `cursor`，列表类接口支持 `limit`/`cursor`（不透明 base64 偏移）并在响应顶层返回 `next_cursor`。
     - 契约与客户端：OpenAPI 定稿 `1.0.0`；Go SDK 在 `sdks/go`（`package harness`），CLI 为 `go run ./cmd/harnessctl`（子命令 `session create/get/run/events/stop`、`run get/cancel`，环境变量 `HARNESS_BASE_URL`/`HARNESS_API_KEY`），TypeScript SDK 在 `sdks/ts/client.ts`，Python SDK 在 `sdks/python/harness_client.py`（纯标准库）。
   - P4 OpenSandbox 远程沙箱模式（`platform.runtime: opensandbox`）：
-    - 配置：`runtime: opensandbox`、`opensandbox_domain`（默认 `localhost:8080`，可指 WSL 或远端 Docker runtime，无需 K8s）、`opensandbox_api_key`（或环境变量 `OPEN_SANDBOX_API_KEY`）、`sandbox_image`（默认 `alpine:latest`，生产换内置 DSH+插件的 harness 镜像）、`sandbox_ttl_seconds`（默认 1800）、`public_base_url`（沙箱可回连控制面的基地址，如 Docker bridge 网关地址 `http://172.17.0.1:<web_port>`，沙箱内插件需要它）。
+    - 配置：`runtime: opensandbox`、`opensandbox_domain`（默认 `localhost:8080`，可指 WSL 或远端 Docker runtime，无需 K8s）、`opensandbox_api_key`（或环境变量 `OPEN_SANDBOX_API_KEY`）、`sandbox_image`（默认 `alpine:latest`，生产换内置 DSH+插件的 harness 镜像）、`sandbox_ttl_seconds`（默认 1800）、`public_base_url`（沙箱可回连控制面的基地址，推荐 WSL2 NAT 网关地址 `http://<vEthernet(WSL) IP>:<web_port>` 并配合防火墙放行；用 SSH 反向隧道时填 `http://172.17.0.1:<web_port>`）。
     - 会话创建支持 `POST /v1/sessions` 传 `template_id`：按模板渲染 `SandboxSpec`（镜像、entrypoint、CPU/内存、TTL、env、工作目录）并调用 `OpenSandboxProvider.Start` 创建远程沙箱；沙箱台账写 `platform_sandbox_instances`。
     - 拉取式 Run 桥接（沙箱只需出站访问控制面，无需入站端口）：拉取模式下 Run 保持 `queued`；沙箱内插件每 1.5s 调 `POST /internal/platform/runs/claim` 原子领取（`FOR UPDATE SKIP LOCKED` 防重复领取）并 `agent.followup` 执行，事件仍回传 `/internal/platform/events`。
     - 沙箱短期令牌：启动沙箱注入 `GOOD_REVIEW_PLATFORM_TOKEN`（`pst_...` HMAC 令牌，绑定 `session_id` 和有效期，24h），不注入全局 `harness_token`；`/internal/platform/events` 与 `/internal/platform/runs/claim` 接受全局 token 或匹配 `session_id` 的短期令牌（跨 session 冒领返回 401）。插件在远程模式需把仓库作为 `opensandbox` runtime 启动镜像内的 superagent 插件并设置 `GOOD_REVIEW_PLUGIN_PORT` 等环境。
@@ -199,19 +199,27 @@ bash deploy/opensandbox-harness/build.sh
 
 **控制面网络可达性（WSL2 Docker runtime 重点）**：
 
-- 沙箱内的 `GOOD_REVIEW_URL`（取 `platform.public_base_url`）与 `HARNESS_LLM_API_BASE` 必须能从**沙箱容器**内访问。沙箱在 WSL2 的 docker bridge（默认网关 `172.17.0.1`）上时，可用 `http://172.17.0.1:<web_port>` 作为 `public_base_url`。
-- Windows + WSL2 下注意：**WSL2 及容器默认无法直连 Windows 主机端口**（Windows 防火墙拦截，Windows 能访问 `localhost:8080` 的 OpenSandbox 不代表反向也通）。不改防火墙的联调办法是用 Windows → WSL 的 SSH 反向隧道（WSL sshd 设 `GatewayPorts clientspecified`）：
+- 沙箱内的 `GOOD_REVIEW_URL`（取 `platform.public_base_url`）与 `HARNESS_LLM_API_BASE` 必须能从**沙箱容器**内访问。**推荐走 WSL2 NAT 网关直连（无需 SSH 反向隧道）**：WSL2 默认 NAT 模式下，Windows 的 `vEthernet (WSL)` 网卡 IP（即 WSL 默认网关，WSL 内 `ip route | grep default` 查看，如 `172.21.48.1`）就是容器和 WSL 访问 Windows 宿主机的直达网关；把它配进 `public_base_url`（如 `http://172.21.48.1:17090`），沙箱内 MCP 地址与 `HARNESS_LLM_API_BASE` 的主机都会自动跟着派生。
+- **前提：Windows 防火墙放行入站**。注意两点：① 程序启动弹窗点「允许」只生成按 exe 路径的普通程序级规则，换二进制/换 `go run` 临时路径就可能失效，还可能被历史 `Block` 规则覆盖；② **WSL→Windows 的入站流量还会被 Hyper-V 防火墙的 `DefaultInboundAction=Block` 拦截**，必须显式加 Hyper-V 规则。管理员 PowerShell 执行一次：
+  ```powershell
+  New-NetFirewallHyperVRule -Name "good-review-wsl-in" -DisplayName "good-review: allow WSL containers to host" `
+    -VMCreatorId "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}" -Direction Inbound -Action Allow -Protocol TCP `
+    -LocalPorts 17090,19100,9070
+  New-NetFirewallRule -Name "good-review-wsl-in" -DisplayName "good-review: allow WSL containers to host" `
+    -Direction Inbound -Action Allow -Protocol TCP -LocalPorts 17090,19100,9070 -RemoteAddress 172.16.0.0/12
+  ```
+  来源限定 `172.16.0.0/12`（WSL 网关段 + docker 网段），不对局域网/公网开放；`9070` 为本地模型服务端口（不用本机模型可去掉）。撤销：`Remove-NetFirewallHyperVRule -Name good-review-wsl-in` 与 `Remove-NetFirewallRule -Name good-review-wsl-in`。WSL 的 NAT 网关 IP 在 Windows 重启/大版本更新后可能变化，变了按 `ip route` 当前值同步改 `public_base_url`。
+- **备选（不改防火墙时）**：Windows → WSL 的 SSH 反向隧道（WSL sshd 设 `GatewayPorts clientspecified`），在 `172.17.0.1` 上监听并转发回 Windows 回环：
   ```bash
-  # 在 Windows 执行：把 WSL docker0 网关的 17091/19070 端口分别映射到 Windows 的 17091（控制面）与 9070（LLM）
-  ssh -N -R 172.17.0.1:17091:127.0.0.1:17091 -R 172.17.0.1:19070:127.0.0.1:9070 \
+  ssh -N -R 172.17.0.1:17090:127.0.0.1:17090 -R 172.17.0.1:19100:127.0.0.1:19100 -R 172.17.0.1:9070:127.0.0.1:9070 \
     -i ~/.ssh/<wsl_key> -p 2222 xcxia@localhost
   ```
-  若控制面本身直接跑在 WSL2 内（Linux 二进制），沙箱直接访问 `http://172.17.0.1:<web_port>` 即可，无需反向隧道。
+  此时 `public_base_url` 用 `http://172.17.0.1:<web_port>`。若控制面本身直接跑在 WSL2 内（Linux 二进制），沙箱直接访问 `http://172.17.0.1:<web_port>` 即可，无需防火墙或隧道。
 
 **QQ 群任务接入平台远程沙箱（`platform.qq_task_enabled`）**：
 
-- **作用与前置**：`platform.qq_task_enabled: true` 时，QQ 群任务指令（`#新建任务` / `#项目查询` / `#修改任务` / `#开始任务` / `#取消任务`）不再投递给本机 DSH 的 `/qq/inbound`，而是由 `app/qq_platform_bridge.go` 创建平台 Run 交给 OpenSandbox 远程沙箱内的完整 Super Agent（保留群根会话、`dispatch_task` 子代理、任务计划/审批状态机、`send_group_message` 回群、云文档/代码按需拉取）。前置条件由配置校验强制：`platform.enabled=true`、`platform.runtime=opensandbox`、`platform.public_base_url` 非空；不开启 `harness.enabled` 也会桥接。
-- **关闭本地 DSH**：开启 `qq_task_enabled` 后 `app/build.go` 不再自动拉起本地 DSH（即使 `harness.enabled/auto_start=true`），任务分发也不再检查 `harness.enabled`；内嵌 MCP 改为监听通配地址 `0.0.0.0:<harness.mcp_listen_addr 端口>` 供沙箱访问（本机客户端地址仍归一化为 `127.0.0.1`），本机已有的旧 DSH 进程需手动停掉一次。`harness.mcp_listen_addr` 配成 `127.0.0.1:19100` 也会被通配监听——生产请确保机器防火墙/内网边界可信，因为 19100 端口会对非本机网卡开放（仍有 Bearer 鉴权兜底）。
+- **作用与前置**：`platform.qq_task_enabled: true` 时，QQ 群任务指令（`#新建任务` / `#项目查询` / `#修改任务` / `#开始任务` / `#取消任务`）不再投递给本机 DSH 的 `/qq/inbound`，而是由 `app/qq_platform_bridge.go` 创建平台 Run 交给 OpenSandbox 远程沙箱内的完整 Super Agent（保留群根会话、`dispatch_task` 子代理、任务计划/审批状态机、`send_group_message` 回群、云文档/代码按需拉取）。前置条件由配置校验强制：`platform.enabled=true`、`platform.runtime=opensandbox`、`platform.public_base_url` 非空；不开启 `platform.harness.enabled` 也会桥接。
+- **关闭本地 DSH**：开启 `qq_task_enabled` 后 `app/build.go` 不再自动拉起本地 DSH（即使 `platform.harness.enabled` / `platform.harness.local.auto_start=true`），任务分发也不再检查 `platform.harness.enabled`；内嵌 MCP 改为监听通配地址 `0.0.0.0:<platform.harness.mcp_listen_addr 端口>` 供沙箱访问（本机客户端地址仍归一化为 `127.0.0.1`），本机已有的旧 DSH 进程需手动停掉一次。`platform.harness.mcp_listen_addr` 配成 `127.0.0.1:19100` 也会被通配监听——生产请确保机器防火墙/内网边界可信，因为 19100 端口会对非本机网卡开放（仍有 Bearer 鉴权兜底）。
 - **群窗口 ↔ 平台会话**：`external_ref = "qq:<workspace_id>:<group_id>"`。投递时查找最近活跃会话并检查台账 running、未超 `sandbox_ttl_seconds` 且 `Provider.Status` 为 running：存活则直接复用（沙箱内复用同一 QQ 根会话上下文），否则先 `StopSession` 再新建。未指定 `qq_task_template_id` 时使用 `qq_task_image`（默认 `good-review/harness-sandbox:latest`）并显式传 `entrypoint: ["/usr/local/bin/harness-entrypoint.sh"]`。
 - **串行领取与终态**：`runtime=opensandbox` 下平台 Run 开启 `SerializePull`（SQL 层 `NOT EXISTS` 保证同一 Session 有 running/waiting_input Run 时不领取下一个 queued Run）。QQ Run 的 `input` 为 `{"kind":"qq_task","prompt":...,"qq":<原 /qq/inbound 载荷>}`；沙箱插件领取到 `kind=qq_task` 后走与原 HTTP `/qq/inbound` 完全共用的 `handleQQInboundBody`，首轮 `turn/end` 通过 `qqPlatformRuns` 映射回传 `run.completed` / `run.failed`（原群消息兜底发送逻辑保留）。Go 侧 `watchQQPlatformRun` 20 分钟未收到终态会兜底置失败，防止串行队列永久卡死。
 - **沙箱环境注入**：除平台原有的 `GOOD_REVIEW_PLATFORM_TOKEN`（`pst_`）、`GOOD_REVIEW_PLATFORM_POLL=1`、`GOOD_REVIEW_URL` 外，QQ 桥接额外注入 `GOOD_REVIEW_MCP_URL`（`http://<public_base_url host>:<mcp_port>/mcp`）、`GOOD_REVIEW_MCP_TOKEN`（会话级 `pst_` 24h）、`GOOD_REVIEW_SESSION_CWD=/workspace`、`GOOD_REVIEW_AGENT_PRESET`、`HARNESS_LLM_API_BASE`（若原配置是 `127.0.0.1/localhost` 回环，自动把主机改写为 `public_base_url` 的 host 并保留端口）、`HARNESS_LLM_MODEL`、`GOOD_REVIEW_API_KEY`、`HARNESS_LLM_CONTEXT_WINDOW`、`HARNESS_LLM_REASONING_EFFORT`。插件自带的 `cordis.patch.yml` 会读取 `GOOD_REVIEW_MCP_URL` / `GOOD_REVIEW_MCP_TOKEN` 自动挂载 `mcp-good-review` MCP 客户端。
@@ -230,9 +238,9 @@ bash deploy/opensandbox-harness/build.sh
   5. **插件合并地址 RawQuery 原样透传**：DSH 前端通过 `/plugins/??@scope/mod/client.js,...&rev=...`（注意是两个 `?`）批量加载插件，绝不能用 `req.URL.Query().Encode()` 重编码（会把 `?` 和逗号编码导致 404，SPA 报 `Failed to load plugins`）。Director 仅在带 `ticket=` 时按原始 `&` 段删除该参数，其余 RawQuery 原样转发。
   6. **长连接超时处理**：`web/server` 的 `http.Server` 配置了 15s `ReadTimeout/WriteTimeout`，反代 handler 入口通过 `http.NewResponseController(c.Writer).SetReadDeadline(time.Time{})` 与 `SetWriteDeadline(time.Time{})` 清除 deadline，并设 `FlushInterval: -1`，保证 WebSocket 与 SSE 不被掐断。
 - **会话默认入口与模型环境变量**：OpenSandbox Go SDK 在 `entrypoint` 为空时默认填 `["tail","-f","/dev/null"]`（不会用镜像自带 `CMD`）。因此 `platform/sandbox/opensandbox.go` 对镜像名含 `harness-sandbox` 的会话在未显式传 `entrypoint` 时自动补 `["/usr/local/bin/harness-entrypoint.sh"]`；`web/server/platform.go` 的 `envForSession` 默认注入 `HARNESS_LLM_API_BASE`（`llm.api_base` 若为 `127.0.0.1`/`localhost` 自动改写为 `public_base_url` 的网关主机，沙箱内才能回连本机模型）、`HARNESS_LLM_MODEL`、`GOOD_REVIEW_API_KEY`（`llm.api_key`）、`HARNESS_LLM_CONTEXT_WINDOW`、`HARNESS_LLM_REASONING_EFFORT`。
-- **默认工作区与本地模型前置**：沙箱镜像 `entrypoint.sh` 提供 `xdg-user-dir` shim（返回 `HARNESS_DOCUMENTS_DIR` 或 `GOOD_REVIEW_SESSION_CWD`，默认 `/workspace`），使 DSH Web 首次打开自动初始化 `/workspace` 默认工作区（首次访问浏览器只需点一次 Preview Notice「Continue」）。**要在聊天界面里真正收到模型回复，必须保证 `llm.api_base` 对应的模型服务已启动**：若用本机 `127.0.0.1:9070` 的本地模型，请先在 Windows 启动该模型服务（并保持 SSH 反向隧道 `-R 172.17.0.1:9070:127.0.0.1:9070` 存活），否则界面、Shell、日志都正常，但发消息会因模型网关连接失败报错。
+- **默认工作区与本地模型前置**：沙箱镜像 `entrypoint.sh` 提供 `xdg-user-dir` shim（返回 `HARNESS_DOCUMENTS_DIR` 或 `GOOD_REVIEW_SESSION_CWD`，默认 `/workspace`），使 DSH Web 首次打开自动初始化 `/workspace` 默认工作区（首次访问浏览器只需点一次 Preview Notice「Continue」）。**要在聊天界面里真正收到模型回复，必须保证 `llm.api_base` 对应的模型服务已启动**：若用本机 `127.0.0.1:9070` 的本地模型，请先在 Windows 启动该模型服务（NAT 直连方式需防火墙放行 `9070` 端口；用 SSH 隧道方式需保持 `-R 172.17.0.1:9070:127.0.0.1:9070` 存活），否则界面、Shell、日志都正常，但发消息会因模型网关连接失败报错。
 - **测试**：单测 `go test ./web/server -run TestPlatformDSHUI -count=1`；真实 OpenSandbox 联调 `OPENSANDBOX_E2E=1 go test ./web/server -run Test真实OpenSandbox沙箱DSH网页代理全链路 -v -count=1`（测试结束自动 `StopSession` 清理沙箱）。
-- **WSL2 联调隧道**：除 `web_port`（`public_base_url`）外，沙箱内 MCP 与本地回环 LLM 也需要对应的 SSH 反向隧道（Windows → WSL sshd `GatewayPorts clientspecified`）：
+- **WSL2 联调隧道（备选，仅在未放行防火墙时使用）**：除 `web_port`（`public_base_url`）外，沙箱内 MCP 与本地回环 LLM 也需要对应的 SSH 反向隧道（Windows → WSL sshd `GatewayPorts clientspecified`）：
   ```bash
   # 以默认端口为例（web_port=17090、MCP=19100、本地 llama-server=9070）
   ssh -N -T -i C:/Users/xcxia/.ssh/wsl_workbuddy_ed25519 -p 2222 -o ExitOnForwardFailure=yes \
