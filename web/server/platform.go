@@ -202,7 +202,7 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		logutil.Warn("平台 Secret Broker 创建失败（会话令牌签发降级）", "err", bErr)
 	}
 
-	harnessBackend, err := newPlatformBackend(cfg, root)
+	harnessBackend, err := newPlatformBackend(cfg, root, s.getLocalHarnessEnsurer)
 	if err != nil {
 		logutil.Warn("平台 Harness Backend 创建失败，回退本地模式", "runtime", cfg.Platform.Runtime, "err", err)
 		harnessBackend, _ = platformbackend.New(platformbackend.Options{

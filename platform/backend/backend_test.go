@@ -70,6 +70,9 @@ func TestLocalBackend能力与默认行为(t *testing.T) {
 	if _, err := b.WebEndpoint(context.Background(), "x", 3080); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("本地模式 WebEndpoint 应返回 ErrUnsupported，实际 %v", err)
 	}
+	if b.WebUI() != nil {
+		t.Fatal("本地模式 WebUI 应为 nil")
+	}
 	h, err := b.Start(context.Background(), platformsandbox.SandboxSpec{SessionKey: "tenant/app/sess"})
 	if err != nil || !strings.HasPrefix(h.ID, "local-") {
 		t.Fatalf("本地 Start 应分配 local- 前缀实例：%+v err=%v", h, err)
@@ -130,6 +133,10 @@ func TestSandboxBackend环境变量与能力(t *testing.T) {
 	if err != nil || ep != "http://127.0.0.1:51872/proxy/3080" {
 		t.Fatalf("WebEndpoint = %q err=%v", ep, err)
 	}
+	webUI := b.WebUI()
+	if webUI == nil || webUI.Port() != 3080 {
+		t.Fatalf("沙箱 DSH WebUI 访问器不符：%+v", webUI)
+	}
 }
 
 func TestSandboxBackend无端口能力(t *testing.T) {
@@ -143,6 +150,9 @@ func TestSandboxBackend无端口能力(t *testing.T) {
 	if _, err := b.WebEndpoint(context.Background(), "fake-1", 3080); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("无端口能力应返回 ErrUnsupported，实际 %v", err)
 	}
+	if b.WebUI() != nil {
+		t.Fatal("无端口能力的 Provider 不应返回 WebUI 访问器")
+	}
 }
 
 func TestBackendRegistry(t *testing.T) {
@@ -154,5 +164,49 @@ func TestBackendRegistry(t *testing.T) {
 	}
 	if _, err := New(Options{Name: "not-exist"}); err == nil || !strings.Contains(err.Error(), "unknown harness backend") {
 		t.Fatalf("未知 backend 应报错，实际 %v", err)
+	}
+	if caps, ok := StaticCapabilities("opensandbox"); !ok || !caps.MultiSession || !caps.PullMode || !caps.WebUI || !caps.Exec {
+		t.Fatalf("opensandbox 静态能力不符：%+v ok=%v", caps, ok)
+	}
+	if caps, ok := StaticCapabilities("local"); !ok || !caps.Exec || caps.MultiSession || caps.PullMode || caps.WebUI {
+		t.Fatalf("local 静态能力不符：%+v ok=%v", caps, ok)
+	}
+	names := Names()
+	if len(names) < 2 || names[0] != "local" || names[1] != "opensandbox" {
+		t.Fatalf("Names 排序结果不符：%v", names)
+	}
+}
+
+type fakeEnsurer struct {
+	called int
+	err    error
+}
+
+func (f *fakeEnsurer) Ensure(context.Context) error {
+	f.called++
+	return f.err
+}
+
+func TestLocalBackendStart确保本地Harness在线(t *testing.T) {
+	ensurer := &fakeEnsurer{}
+	b, err := New(Options{
+		Name:          "local",
+		WorkspaceRoot: t.TempDir(),
+		LocalHarness:  func() LocalHarnessEnsurer { return ensurer },
+	})
+	if err != nil {
+		t.Fatalf("构造失败：%v", err)
+	}
+	if _, err := b.Start(context.Background(), platformsandbox.SandboxSpec{SessionKey: "t/a/s"}); err != nil {
+		t.Fatalf("Start 失败：%v", err)
+	}
+	if ensurer.called != 1 {
+		t.Fatalf("Start 应调用 Ensure 一次，实际 %d", ensurer.called)
+	}
+
+	failing := &fakeEnsurer{err: errors.New("dsh not ready")}
+	b2, _ := New(Options{Name: "local", WorkspaceRoot: t.TempDir(), LocalHarness: func() LocalHarnessEnsurer { return failing }})
+	if _, err := b2.Start(context.Background(), platformsandbox.SandboxSpec{SessionKey: "t/a/s2"}); err == nil || !strings.Contains(err.Error(), "本地 harness 未就绪") {
+		t.Fatalf("Ensure 失败应中止 Start，实际 %v", err)
 	}
 }

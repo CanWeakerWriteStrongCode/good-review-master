@@ -67,6 +67,9 @@ type Manager struct {
 	exited   chan struct{}
 	own      bool
 	killOnce sync.Once
+
+	// ensureMu 串行化 Ensure（后台自动拉起与 LocalBackend.Start 并发调用时避免重复拉起）。
+	ensureMu sync.Mutex
 }
 
 // New 构造 Manager 并补齐默认值。
@@ -138,22 +141,67 @@ func (m *Manager) Run(ctx context.Context) {
 	if m == nil || !m.opts.Enabled || !m.opts.AutoStart {
 		return
 	}
-	if m.opts.WebPort <= 0 {
-		logutil.Warn("Web 面板未启用，跳过自动启动 DeepSeek harness（内部回调接口不可用）")
+	if err := m.Ensure(ctx); err != nil {
+		logutil.Error("自动启动 DeepSeek harness 失败", "err", err)
 		return
 	}
+	m.mu.Lock()
+	exited := m.exited
+	m.mu.Unlock()
+	if exited == nil {
+		// 复用了外部已在线实例（不是本进程拉起的），无需等待。
+		return
+	}
+	<-ctx.Done()
+	// 主程序退出时保留 harness 继续运行（已脱离父进程/进程组），下次启动检测到插件在线会直接复用。
+	logutil.Info("主程序退出，保留 DeepSeek harness 继续运行（下次启动将复用）",
+		"profile", m.opts.Profile, "plugin_url", m.opts.PluginURL)
+}
+
+// Ensure 确保本地 DeepSeek harness 在线：已有在线实例直接复用；不在线时安装/更新插件、
+// 写运行时 patch、拉起 dsh 并等待插件端口就绪。可重复、并发调用（内部串行化）；
+// 不阻塞等待子进程退出（子进程已脱离父进程/进程组，主程序退出后仍保留）。
+// ctx 仅用于安装与等待就绪阶段，取消不会杀掉已拉起的子进程。
+func (m *Manager) Ensure(ctx context.Context) error {
+	if m == nil || !m.opts.Enabled || !m.opts.AutoStart {
+		return nil
+	}
+	if m.opts.WebPort <= 0 {
+		return fmt.Errorf("Web 面板未启用（web_port<=0），无法自动启动 DeepSeek harness（内部回调接口不可用）")
+	}
+	m.ensureMu.Lock()
+	defer m.ensureMu.Unlock()
 
 	// 在线实例一律复用：即使插件指纹不是当前源码也不自动停掉重启，保留在途会话和项目工作区亲和性。
 	if health, online := m.probeHealth(ctx); online {
 		logutil.Info("检测到 DeepSeek harness 已在线，直接复用（不自动更新插件；更新插件请运行 restart_harness.bat）",
 			"url", m.opts.PluginURL, "plugin", health.Plugin, "online_build", health.Build)
-		return
+		return nil
+	}
+
+	// 本进程此前已拉起且子进程仍在运行（可能仍在启动中）：只需等待插件就绪。
+	m.mu.Lock()
+	existingExited := m.exited
+	m.mu.Unlock()
+	if existingExited != nil {
+		select {
+		case <-existingExited:
+			// 子进程已退出，继续走重新拉起流程。
+		default:
+			if !m.waitPluginReady(ctx, existingExited) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return fmt.Errorf("等待已拉起的 DeepSeek harness 插件就绪超时或子进程已退出（url=%s log=%s）", m.opts.PluginURL, m.opts.LogPath)
+			}
+			logutil.Info("DeepSeek harness 已就绪", "plugin_url", m.opts.PluginURL, "profile", m.opts.Profile)
+			return nil
+		}
 	}
 
 	pluginDir, err := ResolvePluginDir(m.opts.WorkDir, m.opts.ExeDir)
 	if err != nil {
-		logutil.Error("自动启动 DeepSeek harness 失败：定位插件失败", "err", err)
-		return
+		return fmt.Errorf("定位插件失败: %w", err)
 	}
 	fingerprint, err := plugins.FingerprintDir(pluginDir)
 	if err != nil {
@@ -165,17 +213,14 @@ func (m *Manager) Run(ctx context.Context) {
 	m.waitForPortal(ctx)
 
 	if err := m.EnsurePlugin(ctx, pluginDir); err != nil {
-		logutil.Error("自动启动 DeepSeek harness 失败：插件安装或更新失败", "err", err)
-		return
+		return fmt.Errorf("插件安装或更新失败: %w", err)
 	}
 
 	if err := os.MkdirAll(m.opts.SessionDir, 0o755); err != nil {
-		logutil.Error("创建 harness 会话目录失败", "dir", m.opts.SessionDir, "err", err)
-		return
+		return fmt.Errorf("创建 harness 会话目录 %s 失败: %w", m.opts.SessionDir, err)
 	}
 	if err := os.MkdirAll(m.opts.RuntimeDir, 0o755); err != nil {
-		logutil.Error("创建 harness 运行目录失败", "dir", m.opts.RuntimeDir, "err", err)
-		return
+		return fmt.Errorf("创建 harness 运行目录 %s 失败: %w", m.opts.RuntimeDir, err)
 	}
 
 	patchPath := filepath.Join(m.opts.RuntimeDir, "runtime.patch.yml")
@@ -223,8 +268,7 @@ func (m *Manager) Run(ctx context.Context) {
 		if logFile != nil {
 			_ = logFile.Close()
 		}
-		logutil.Error("启动 DeepSeek harness 失败", "command", m.opts.NpxCommand, "err", err)
-		return
+		return fmt.Errorf("启动 DeepSeek harness 失败（command=%s）: %w", m.opts.NpxCommand, err)
 	}
 	exited := make(chan struct{})
 	m.mu.Lock()
@@ -252,17 +296,13 @@ func (m *Manager) Run(ctx context.Context) {
 	}()
 
 	if !m.waitPluginReady(ctx, exited) {
-		if ctx.Err() == nil {
-			logutil.Warn("等待 DeepSeek harness 插件就绪超时或子进程已退出", "url", m.opts.PluginURL, "log", m.opts.LogPath)
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-	} else {
-		logutil.Info("DeepSeek harness 已就绪", "plugin_url", m.opts.PluginURL, "profile", m.opts.Profile)
+		return fmt.Errorf("等待 DeepSeek harness 插件就绪超时或子进程已退出（url=%s log=%s）", m.opts.PluginURL, m.opts.LogPath)
 	}
-
-	<-ctx.Done()
-	// 主程序退出时保留 harness 继续运行（已脱离父进程/进程组），下次启动检测到插件在线会直接复用。
-	logutil.Info("主程序退出，保留 DeepSeek harness 继续运行（下次启动将复用）",
-		"profile", m.opts.Profile, "plugin_url", m.opts.PluginURL)
+	logutil.Info("DeepSeek harness 已就绪", "plugin_url", m.opts.PluginURL, "profile", m.opts.Profile)
+	return nil
 }
 
 // Stop 主动停止由本进程拉起的 harness（不会动用户自己启动的实例）。可重复调用。

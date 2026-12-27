@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -33,6 +34,21 @@ type EnvContext struct {
 	IssueToken func(sessionID string, ttl time.Duration) string
 }
 
+// LocalHarnessEnsurer 本地 DSH 进程的拉起/复用器（通常由 harness.Manager 实现）。
+// LocalBackend.Start 在分配会话目录前调用 Ensure，确保本地 harness 真正在线。
+type LocalHarnessEnsurer interface {
+	Ensure(ctx context.Context) error
+}
+
+// WebUIAccessor harness Web 界面的访问细节（端口、启动 token 获取方式等）。
+// 当前内置实现为 DeepSeek Harness（DSH）；未来其它 harness 可提供自己的实现。
+type WebUIAccessor interface {
+	// Port 返回 harness Web 服务在实例内监听的端口。
+	Port() int
+	// FetchLaunchToken 获取本次 harness 进程启动时打印的 Web 登录 token。
+	FetchLaunchToken(ctx context.Context, provider platformsandbox.SandboxProvider, id string) (string, error)
+}
+
 // Backend 平台操控 harness 的中间层接口。
 //
 // 嵌入 SandboxProvider 复用实例生命周期原语（Name/Start/Stop/Status/Exec/Logs/CopyIn/CopyOut）；
@@ -46,6 +62,8 @@ type Backend interface {
 	EnvForSession(ec EnvContext) map[string]string
 	Recover(ctx context.Context, svc *platformsession.Service)
 	WebEndpoint(ctx context.Context, id string, port int) (string, error)
+	// WebUI 返回 harness Web 界面访问细节；不支持 WebUI 的后端返回 nil。
+	WebUI() WebUIAccessor
 }
 
 // Options 构造 Backend 所需的全部配置（由 web/server 从 config.Config 映射，避免 platform 包依赖 config）。
@@ -56,6 +74,8 @@ type Options struct {
 	// 本地 DSH 插件回环入口与鉴权（local 模式的 HTTPBridge 用）。
 	PluginURL    string
 	HarnessToken string
+	// LocalHarness 本地 harness 在线保障器（延迟解析：构造 backend 时 App 可能尚未创建 harness.Manager）。
+	LocalHarness func() LocalHarnessEnsurer
 
 	// 沙箱/模型/回连地址（opensandbox 等远程沙箱后端用）。
 	SandboxProvider    platformsandbox.SandboxProvider // 可选：直接注入 Provider（测试或自定义 Provider）
@@ -74,16 +94,23 @@ type Options struct {
 // Builder 根据 Options 构造指定名称的 Backend。
 type Builder func(opts Options) (Backend, error)
 
+type registration struct {
+	caps  platformsession.Capabilities
+	build Builder
+}
+
 var (
 	buildersMu sync.RWMutex
-	builders   = map[string]Builder{}
+	builders   = map[string]registration{}
 )
 
-// Register 注册一个后端构造器（按 platform.runtime 名称索引）。重复注册会覆盖，便于测试。
-func Register(name string, builder Builder) {
+// Register 注册一个后端构造器及其静态能力声明（按 platform.runtime 名称索引）。
+// 静态能力用于启动期校验（如 qq_task_enabled 需要 MultiSession+PullMode），
+// 运行期 Backend.Capabilities() 可进一步按具体 Provider 收窄（如 WebUI 取决于 PortEndpointProvider）。
+func Register(name string, caps platformsession.Capabilities, builder Builder) {
 	buildersMu.Lock()
 	defer buildersMu.Unlock()
-	builders[name] = builder
+	builders[name] = registration{caps: caps, build: builder}
 }
 
 // Known 返回指定名称的后端是否已注册。
@@ -94,6 +121,29 @@ func Known(name string) bool {
 	return ok
 }
 
+// StaticCapabilities 返回注册时声明的静态能力。
+func StaticCapabilities(name string) (platformsession.Capabilities, bool) {
+	buildersMu.RLock()
+	defer buildersMu.RUnlock()
+	reg, ok := builders[name]
+	if !ok {
+		return platformsession.Capabilities{}, false
+	}
+	return reg.caps, true
+}
+
+// Names 返回已注册的后端名称（排序后，供错误提示用）。
+func Names() []string {
+	buildersMu.RLock()
+	defer buildersMu.RUnlock()
+	out := make([]string, 0, len(builders))
+	for name := range builders {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // New 按 opts.Name 构造 Backend。
 func New(opts Options) (Backend, error) {
 	name := opts.Name
@@ -101,12 +151,12 @@ func New(opts Options) (Backend, error) {
 		name = "local"
 	}
 	buildersMu.RLock()
-	builder := builders[name]
+	reg, ok := builders[name]
 	buildersMu.RUnlock()
-	if builder == nil {
+	if !ok {
 		return nil, fmt.Errorf("backend: unknown harness backend %q", name)
 	}
-	return builder(opts)
+	return reg.build(opts)
 }
 
 // FromSandboxProvider 用已有 SandboxProvider 直接构造一个沙箱语义的 Backend（不经过注册表）。

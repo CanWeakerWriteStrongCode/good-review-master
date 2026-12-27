@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -11,7 +13,12 @@ import (
 )
 
 func init() {
-	Register("opensandbox", newSandbox)
+	Register("opensandbox", platformsession.Capabilities{
+		Exec:         true,
+		WebUI:        true,
+		MultiSession: true,
+		PullMode:     true,
+	}, newSandbox)
 }
 
 // SandboxBackend 远程沙箱 harness 后端。
@@ -97,4 +104,41 @@ func (b *SandboxBackend) WebEndpoint(ctx context.Context, id string, port int) (
 		return "", ErrUnsupported
 	}
 	return pep.PortEndpoint(ctx, id, port)
+}
+
+// WebUI 返回 DSH Web 界面访问细节（需要 Provider 支持端口代理）。
+func (b *SandboxBackend) WebUI() WebUIAccessor {
+	if !b.Capabilities().WebUI {
+		return nil
+	}
+	return dshWebUI{}
+}
+
+const (
+	dshWebPort      = 3080
+	dshWebLogPath   = "/tmp/harness-dsh.log"
+	dshWebLogMaxLen = 131072
+)
+
+var dshLaunchTokenRe = regexp.MustCompile(`token=([A-Za-z0-9_-]+)`)
+
+// dshWebUI 是 DeepSeek Harness（DSH）Web 界面的访问细节实现。
+type dshWebUI struct{}
+
+func (dshWebUI) Port() int { return dshWebPort }
+
+// FetchLaunchToken 从沙箱内 DSH 启动日志提取启动 token（DSH 每次进程启动随机生成并打印一次）。
+func (dshWebUI) FetchLaunchToken(ctx context.Context, provider platformsandbox.SandboxProvider, id string) (string, error) {
+	if provider == nil {
+		return "", fmt.Errorf("读取沙箱 DSH 日志失败: provider 为空")
+	}
+	res, err := provider.Exec(ctx, id, []string{"sh", "-c", fmt.Sprintf("tail -c %d %s 2>/dev/null || true", dshWebLogMaxLen, dshWebLogPath)})
+	if err != nil {
+		return "", fmt.Errorf("读取沙箱 DSH 日志失败: %w", err)
+	}
+	matches := dshLaunchTokenRe.FindAllStringSubmatch(res.Stdout, -1)
+	if len(matches) == 0 {
+		return "", fmt.Errorf("沙箱 DSH 尚未输出 Web 启动 token（容器仍在启动中）")
+	}
+	return matches[len(matches)-1][1], nil
 }

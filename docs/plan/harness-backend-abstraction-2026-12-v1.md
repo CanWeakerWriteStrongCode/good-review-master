@@ -54,7 +54,8 @@ type Backend interface {
     SerializePull() bool                        // 拉取模式下是否严格串行领取
     EnvForSession(EnvContext) map[string]string // 创建会话时注入的环境变量
     Recover(ctx context.Context, svc *platformsession.Service) // 启动恢复策略
-    WebEndpoint(ctx context.Context, id string, port int) (string, error) // DSH Web 端口访问
+    WebEndpoint(ctx context.Context, id string, port int) (string, error) // Web UI 端口访问地址
+    WebUI() WebUIAccessor // Web UI 访问细节（端口、启动 token 提取）；不支持时返回 nil
 }
 ```
 
@@ -76,8 +77,8 @@ type Backend interface {
 `platform/backend` 提供简单注册表：
 
 ```go
-backend.Register("local", newLocal)
-backend.Register("opensandbox", newSandbox)
+backend.Register("local", platformsession.Capabilities{Exec: true}, newLocal)
+backend.Register("opensandbox", platformsession.Capabilities{Exec: true, WebUI: true, MultiSession: true, PullMode: true}, newSandbox)
 b, err := backend.New(backend.Options{Name: cfg.Platform.Runtime, ...})
 ```
 
@@ -85,7 +86,7 @@ b, err := backend.New(backend.Options{Name: cfg.Platform.Runtime, ...})
 
 ## 4. 分阶段落地
 
-### 第一期（本次实施，行为不变）
+### 第一期（已完成，行为不变）
 - [x] 新增 `platform/backend`：`Backend` 接口、`Capabilities`/`EnvContext`、`LocalBackend`、`SandboxBackend`、注册表 `Register/New`。
 - [x] `platform/session`：`Options` 增加 `Capabilities`，`Service.Capabilities()` 暴露；未显式传入时按 Provider/Bridge 推断（兼容测试直接构造）。
 - [x] `web/server/platform.go`：`getPlatformService` 改为通过 `backend.New` 构建，删掉 3 处 `runtime == "opensandbox"` 分支；保存 `platformBackend` 供 DSH UI 使用。
@@ -93,10 +94,23 @@ b, err := backend.New(backend.Options{Name: cfg.Platform.Runtime, ...})
 - [x] `app/qq_platform_bridge.go`：把 `pc.Runtime != "opensandbox"` 改为能力校验（`Capabilities.MultiSession && Capabilities.PullMode`）。
 - [x] 测试：新增 `platform/backend/backend_test.go`；跑全量 `go vet` / `go test`。
 
-### 第二期（后续，独立小步）
-- [ ] 本地 DSH 进程生命周期收进 `LocalBackend`：给 `harness.Manager` 拆出 `Ensure(ctx) error`（不阻塞），`LocalBackend.Start` 在本地模式真正确保 DSH 在线；`App.Start` 不再单独拉起本地 DSH。
-- [ ] DSH Web 访问细节（端口 3080、`/tmp/harness-dsh.log` token 提取、`/connect`、`<base>` 重写）收成 DSH 专属 `WebAccess` 能力对象，便于换其它 harness 时复用 `Backend` 接口。
-- [ ] `config/section_platform.go` 的 runtime 校验改为查 Backend 注册表（或由 web/app 层启动时校验），去掉硬编码 `local|opensandbox`。
+### 第二期（已完成）
+- [x] 本地 DSH 进程生命周期收进 `LocalBackend`：
+  - `harness.Manager` 拆出非阻塞的就绪保障方法 `Ensure(ctx) error`（`ensureMu` 串行化防并发重复拉起；在线实例直接复用；本进程已拉起未退出则只等插件就绪；子进程脱离父进程）。`Manager.Run` 改为调用 `Ensure`。
+  - `Backend.Options` 增加 `LocalHarness func() LocalHarnessEnsurer`，由 `web/server` 注入（`Server.SetLocalHarnessEnsurer`），避免 `platform/backend` 反向依赖 `harness` 包。`LocalBackend.Start` 先调 `Ensure` 再执行本地目录分配（`LocalProcessProvider.Start`）。
+  - 说明：`App.Start` 仍保留 `go a.harness.Run(a.ctx)` 用于非平台 / legacy 本地 SuperAgent 路径的自动拉起；`Ensure` 与 `Run` 内部共用同一 `Manager` 状态与 `ensureMu`，两者并发/重复调用幂等，不会重复拉起 DSH。
+- [x] DSH Web 访问细节下沉到 `Backend` 的 `WebUI() WebUIAccessor`：
+  - `WebUIAccessor` 提供 `Port() int`（DSH Web 端口，当前 3080）与 `FetchLaunchToken(ctx, provider, id)`（Exec 读取 `/tmp/harness-dsh.log` 尾部并用正则提取最后一个 token）。`SandboxBackend` 在 `Capabilities().WebUI` 为真时返回 `dshWebUI{}`，`LocalBackend` 返回 nil。
+  - `platform_dsh_ui.go` 不再硬编码端口与 token 日志提取，统一通过 `webUI := be.WebUI()` 获取；票据/Cookie 会话保持、`<base>` 重写、Host/Origin 重写等 HTTP 反代协议逻辑仍留在 `platform_dsh_ui.go`（属于浏览器↔DSH Web 协议适配，不属于后端生命周期）。
+- [x] runtime 校验去硬编码：
+  - `config/section_platform.go` 不再写死 `local|opensandbox`，只校验 `platform.runtime` 是合法标识符（字母/数字/下划线/连字符）；`qq_task_enabled` 只校验 `enabled` 与 `public_base_url` 非空。
+  - `app/build.go` 启动时执行 `validatePlatformRuntime`：当 `platform.enabled=true` 时，校验 `platformbackend.Known(runtime)`（已注册后端），且 `qq_task_enabled=true` 时校验 `StaticCapabilities` 具备 `MultiSession && PullMode`。之所以放在 app 层而非 config 包，是因为 `config` 若 import `platform/backend` 会经 `session → state → config` 形成循环依赖。
+  - 注册表升级为 `Register(name, staticCaps, builder)` 并新增 `StaticCapabilities(name)` 与 `Names()`（排序返回已注册后端名）。
+
+### 后续扩展指引（新增后端时）
+- 新增云沙盒：实现 `platform/sandbox.SandboxProvider`（Start/Stop/Status/Exec/Logs/Copy/可选 PortEndpoint）→ 复用 `SandboxBackend` 以 `backend.Register("xxx", caps, builder)` 注册 → 配置 `platform.runtime: "xxx"`。`platform/session`、`/v1` API、管理台、QQ 桥接（只要声明 `MultiSession && PullMode`）无需改动。
+- 新增本地 harness：实现 `Backend`（自有 Bridge/Env/WebUI 能力）→ `backend.Register("yyy", ...)`。
+- 新增非 DSH 的 Web 界面 harness：实现自定义 `WebUIAccessor`（`Port` 与 `FetchLaunchToken`）即可接入现有 `/harness-ui` 反代与票据/Cookie 机制。
 
 ### 第三期（扩展新后端时）
 - 新增云沙盒：实现 `SandboxProvider`（Start/Stop/Status/Exec/Logs/Copy/可选 PortEndpoint）→ `backend.Register("xxx", ...)` 复用 `SandboxBackend`。
@@ -106,5 +120,5 @@ b, err := backend.New(backend.Options{Name: cfg.Platform.Runtime, ...})
 
 - 第一期是纯内部重构：`platform/session.Options` 原有字段保留，行为与配置完全不变；`config.yaml` 无需改动。
 - `web/server` 测试中直接注入 `platformSessionSvc`（未走 `getPlatformService`）的场景，`getPlatformBackend` 会按已有 Provider 现场构造 Backend 兜底，不破坏现有测试。
-- QQ 任务能力校验从字符串改为 `Capabilities`，需保证 `NewService` 对未显式传 Capabilities 的调用方（测试）能自动推断出 `MultiSession/PullMode`。
-- 第二期涉及本地 DSH 进程生命周期迁移，单独评估后再做，避免与本次重构混在一起。
+- QQ 任务能力校验从字符串改为 `Capabilities`，`NewService` 对未显式传 Capabilities 的调用方（测试）能自动推断出 `MultiSession/PullMode`。
+- 第二期对 `Backend` 接口新增了 `WebUI()` 方法，外部若自行实现了 `Backend` 接口需补该方法（内建 `LocalBackend`/`SandboxBackend` 已实现）。

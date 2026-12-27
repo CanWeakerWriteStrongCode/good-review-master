@@ -30,17 +30,15 @@ import (
 )
 
 const (
-	dshWebPort         = 3080
 	dshBackendHostPort = "127.0.0.1:3080"
 	dshTicketTTL       = 5 * time.Minute
 	dshUICookieMaxAge  = 86400
 )
 
 var (
-	dshLaunchTokenRe = regexp.MustCompile(`token=([A-Za-z0-9_-]+)`)
-	dshBaseTagRe     = regexp.MustCompile(`(?i)<base\b[^>]*>`)
-	dshHeadTagRe     = regexp.MustCompile(`(?i)<head\b[^>]*>`)
-	dshSessionIDRe   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	dshBaseTagRe   = regexp.MustCompile(`(?i)<base\b[^>]*>`)
+	dshHeadTagRe   = regexp.MustCompile(`(?i)<head\b[^>]*>`)
+	dshSessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
 // dshUIState 单个平台会话对应的沙箱 DSH Web 代理状态（服务端 Cookie Jar + 端点缓存）。
@@ -195,7 +193,7 @@ func (m *dshProxyManager) verifyExpSigned(val, prefix, sessionID string) bool {
 	return hmac.Equal([]byte(want), []byte(val[dot+1:]))
 }
 
-func (m *dshProxyManager) resolveEndpoint(ctx context.Context, be platformbackend.Backend, st *dshUIState, sandboxID string) (string, error) {
+func (m *dshProxyManager) resolveEndpoint(ctx context.Context, be platformbackend.Backend, port int, st *dshUIState, sandboxID string) (string, error) {
 	st.mu.Lock()
 	if st.endpoint != "" && time.Since(st.endpointAt) < 20*time.Second {
 		u := st.endpoint
@@ -204,7 +202,7 @@ func (m *dshProxyManager) resolveEndpoint(ctx context.Context, be platformbacken
 	}
 	st.mu.Unlock()
 
-	u, err := be.WebEndpoint(ctx, sandboxID, dshWebPort)
+	u, err := be.WebEndpoint(ctx, sandboxID, port)
 	if err != nil {
 		return "", err
 	}
@@ -215,8 +213,8 @@ func (m *dshProxyManager) resolveEndpoint(ctx context.Context, be platformbacken
 	return u, nil
 }
 
-// fetchLaunchToken 从沙箱内 DSH 启动日志提取启动 token（DSH 每次进程启动随机生成并打印一次）。
-func (m *dshProxyManager) fetchLaunchToken(ctx context.Context, provider platformsandbox.SandboxProvider, sandboxID string, force bool, st *dshUIState) (string, error) {
+// fetchLaunchToken 通过 Backend.WebUI() 获取本次 harness 进程启动时打印的 Web 登录 token（带会话内缓存）。
+func (m *dshProxyManager) fetchLaunchToken(ctx context.Context, webUI platformbackend.WebUIAccessor, provider platformsandbox.SandboxProvider, sandboxID string, force bool, st *dshUIState) (string, error) {
 	st.mu.Lock()
 	if st.token != "" && !force {
 		tok := st.token
@@ -227,15 +225,10 @@ func (m *dshProxyManager) fetchLaunchToken(ctx context.Context, provider platfor
 
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	res, err := provider.Exec(cctx, sandboxID, []string{"sh", "-c", "tail -c 131072 /tmp/harness-dsh.log 2>/dev/null || true"})
+	tok, err := webUI.FetchLaunchToken(cctx, provider, sandboxID)
 	if err != nil {
-		return "", fmt.Errorf("读取沙箱 DSH 日志失败: %w", err)
+		return "", err
 	}
-	matches := dshLaunchTokenRe.FindAllStringSubmatch(res.Stdout, -1)
-	if len(matches) == 0 {
-		return "", fmt.Errorf("沙箱 DSH 尚未输出 Web 启动 token（容器仍在启动中）")
-	}
-	tok := matches[len(matches)-1][1]
 	st.mu.Lock()
 	st.token = tok
 	st.mu.Unlock()
@@ -243,8 +236,8 @@ func (m *dshProxyManager) fetchLaunchToken(ctx context.Context, provider platfor
 }
 
 // bootstrapBrowserCookie 用启动 token 换取 DSH 浏览器会话 Cookie，写入服务端 Jar。
-func (m *dshProxyManager) bootstrapBrowserCookie(ctx context.Context, provider platformsandbox.SandboxProvider, sandboxID string, st *dshUIState, forceToken bool) error {
-	token, err := m.fetchLaunchToken(ctx, provider, sandboxID, forceToken, st)
+func (m *dshProxyManager) bootstrapBrowserCookie(ctx context.Context, webUI platformbackend.WebUIAccessor, provider platformsandbox.SandboxProvider, sandboxID string, st *dshUIState, forceToken bool) error {
+	token, err := m.fetchLaunchToken(ctx, webUI, provider, sandboxID, forceToken, st)
 	if err != nil {
 		return err
 	}
@@ -294,6 +287,7 @@ type dshRoundTripper struct {
 	mgr       *dshProxyManager
 	st        *dshUIState
 	provider  platformsandbox.SandboxProvider
+	webUI     platformbackend.WebUIAccessor
 	sandboxID string
 	base      http.RoundTripper
 }
@@ -310,7 +304,7 @@ func (rt *dshRoundTripper) roundTrip(req *http.Request, retried bool) (*http.Res
 	jarReady := st.jarReady
 	st.mu.Unlock()
 	if !jarReady {
-		if err := rt.mgr.bootstrapBrowserCookie(ctx, rt.provider, rt.sandboxID, st, false); err != nil {
+		if err := rt.mgr.bootstrapBrowserCookie(ctx, rt.webUI, rt.provider, rt.sandboxID, st, false); err != nil {
 			return nil, err
 		}
 	}
@@ -631,10 +625,15 @@ func (m *dshProxyManager) handleProxyHTTP(c *gin.Context) {
 		m.writeProxyUnavailable(c, fmt.Sprintf("当前平台后端（%s）不支持沙箱内 DSH 网页代理", name), 501, false)
 		return
 	}
+	webUI := be.WebUI()
+	if webUI == nil {
+		m.writeProxyUnavailable(c, "当前平台后端未提供 WebUI 访问实现", 501, false)
+		return
+	}
 
 	// 3) 构建反代（Director 剥离 /harness-ui/<sid> 前缀；Transport 注入服务端 Cookie；ModifyResponse 固定 <base href>）。
 	uiState := m.stateFor(sid)
-	baseURLStr, err := m.resolveEndpoint(c.Request.Context(), be, uiState, sandboxID)
+	baseURLStr, err := m.resolveEndpoint(c.Request.Context(), be, webUI.Port(), uiState, sandboxID)
 	if err != nil {
 		m.writeProxyUnavailable(c, "获取沙箱 DSH 端口代理失败: "+err.Error(), 503, true)
 		return
@@ -669,7 +668,7 @@ func (m *dshProxyManager) handleProxyHTTP(c *gin.Context) {
 			req.Host = dshBackendHostPort
 		},
 		Transport: &dshRoundTripper{
-			mgr: m, st: uiState, provider: be, sandboxID: sandboxID, base: m.transport,
+			mgr: m, st: uiState, provider: be, webUI: webUI, sandboxID: sandboxID, base: m.transport,
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") && !strings.HasPrefix(loc, "/harness-ui/") {

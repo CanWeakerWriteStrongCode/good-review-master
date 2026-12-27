@@ -99,8 +99,8 @@ func (s *platformSection) Validate() error {
 	if !validPlatformIdentifier(s.DefaultApp) {
 		return fmt.Errorf("platform.default_app 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.DefaultApp)
 	}
-	if s.Runtime != "local" && s.Runtime != "opensandbox" {
-		return fmt.Errorf("platform.runtime 只能是 local 或 opensandbox（当前 %q）", s.Runtime)
+	if !validPlatformIdentifier(s.Runtime) {
+		return fmt.Errorf("platform.runtime 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.Runtime)
 	}
 	if strings.ContainsAny(s.OpenSandboxDomain, " \t\r\n") || s.OpenSandboxDomain == "" {
 		return fmt.Errorf("platform.opensandbox_domain 应为 host 或 host:port（当前 %q）", s.OpenSandboxDomain)
@@ -114,9 +114,8 @@ func (s *platformSection) Validate() error {
 		if !s.Enabled {
 			return fmt.Errorf("platform.qq_task_enabled=true 需要同时开启 platform.enabled=true")
 		}
-		if s.Runtime != "opensandbox" {
-			return fmt.Errorf("platform.qq_task_enabled 当前要求 platform.runtime=opensandbox（远程沙箱）")
-		}
+		// runtime 是否为已注册的沙箱后端、是否具备 MultiSession+PullMode 能力由 app 层启动校验
+		// （validatePlatformRuntime），避免 config 包反向依赖 platform/backend。
 		if strings.TrimSpace(s.PublicBaseURL) == "" {
 			return fmt.Errorf("platform.qq_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
 		}

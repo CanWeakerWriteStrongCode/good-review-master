@@ -56,6 +56,10 @@ type Server struct {
 	platformQuotaSvc    *platformquota.Service
 	platformBroker      *platformsecret.Broker
 
+	// localHarnessMu 保护本地 harness 在线保障器（local 模式 LocalBackend.Start 调用）。
+	localHarnessMu      sync.RWMutex
+	localHarnessEnsurer platformbackend.LocalHarnessEnsurer
+
 	// 沙箱内 DSH Web UI 反向代理（/harness-ui/*，管理员 JWT/票据鉴权）。
 	dshMgrOnce sync.Once
 	dshMgr     *dshProxyManager

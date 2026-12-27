@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"good-review-master/internal/testutil"
 	"good-review-master/llm"
 	"good-review-master/logutil"
+	platformbackend "good-review-master/platform/backend"
 	"good-review-master/telemetry"
 )
 
@@ -52,6 +54,9 @@ func New(opts Options) (*App, error) {
 	loaded, err := config.Load(sources)
 	if err != nil {
 		return nil, fmt.Errorf("加载配置失败：%w", err)
+	}
+	if err := validatePlatformRuntime(loaded); err != nil {
+		return nil, err
 	}
 
 	llmClient, fakeLLM, err := buildLLMClient(opts, loaded)
@@ -117,6 +122,10 @@ func New(opts Options) (*App, error) {
 			SandboxMode:     loaded.Harness.SandboxMode,
 			SessionDir:      workspaceRoot,
 		})
+		if application.Web != nil {
+			// 平台 local 模式：LocalBackend.Start 会通过它确保本地 DSH 真正在线（与后台 Run 共用同一 Manager，幂等）。
+			application.Web.SetLocalHarnessEnsurer(application.harness)
+		}
 	}
 
 	// 可观测性：注册表随依赖图一起建好了，追踪是全局状态（otel.SetTracerProvider），
@@ -239,4 +248,23 @@ func deriveConfig(base *config.Config, addr builtinImageAddr) *config.Config {
 	})
 	base.MCPConfig.Servers = servers
 	return base
+}
+
+// validatePlatformRuntime 在启动期校验 platform.runtime 已注册，并确认后端具备所需能力。
+// 放在 app 层是因为 config 包不能依赖 platform/backend（会经由 state 形成 import cycle）。
+func validatePlatformRuntime(cfg *config.Config) error {
+	if !cfg.Platform.Enabled {
+		return nil
+	}
+	name := strings.TrimSpace(cfg.Platform.Runtime)
+	if !platformbackend.Known(name) {
+		return fmt.Errorf("platform.runtime %q 未注册（已注册：%s）", name, strings.Join(platformbackend.Names(), ", "))
+	}
+	if cfg.Platform.QQTaskEnabled {
+		caps, _ := platformbackend.StaticCapabilities(name)
+		if !caps.MultiSession || !caps.PullMode {
+			return fmt.Errorf("platform.qq_task_enabled=true 需要支持远程沙箱（多会话隔离 + 拉取模式）的 runtime，当前 %q 不支持", name)
+		}
+	}
+	return nil
 }
