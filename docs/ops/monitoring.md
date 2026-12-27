@@ -69,7 +69,7 @@
 | `workspace_resolve_total{result}` | 入站事件的工作空间归属结果 |
 | `mcp_tool_calls_total{server,tool,result}` / `mcp_sessions_up{server}` | MCP 工具调用与服务在线状态 |
 | `pool_tasks_running` / `pool_queue_len` / `pool_submit_rejected_total` | 协程池。`submit_rejected` 涨 = 一次锐评没能发出 |
-| `config_reload_total{source}` / `config_reload_errors_total` | 配置热重载。失败时沿用旧快照继续跑，只有这个指标看得见 |
+| `config_reload_total{source}` / `config_reload_errors_total` | 配置热重载指标（由 `config/store.Informer` 上报）。主配置 `config.yaml`/`secret.yaml` 现已改为变更只提示重启、不热替换快照；提示词/i18n 热重载不经过这两个指标 |
 | `poll_cycle_duration_seconds` / `poll_lag_seconds` / `poll_fetch_errors_total` | 拉取群消息的耗时、滞后与失败 |
 
 ## 链路追踪

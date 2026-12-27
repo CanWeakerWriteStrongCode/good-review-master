@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -212,98 +211,14 @@ func logStartup(application *App) {
 	}
 }
 
-// warnRestartOnlyChanges 报告"改了但不会热生效"的配置项。
-//
-// 为什么需要这个告警：热更新一上线，用户会理所当然地以为改什么都能立刻生效。
-// 而下面这几项在启动时就固化了——端口已绑定、路由表与鉴权中间件已按当时的值装好、
-// MCP 客户端已按当时的服务列表构造、限速器与熔断器是有状态的。
-// 不提示的话，用户会以为改动生效了，然后花时间排查"为什么改端口没用"。
-func warnRestartOnlyChanges(previous, next *config.Config) {
-	if previous.WebPort != next.WebPort {
-		logutil.Warn("web_port 已变化，但需要重启才能生效（监听器在启动时已绑定）",
-			"原值", previous.WebPort, "新值", next.WebPort)
-	}
-	if previous.WebUsername != next.WebUsername || previous.WebPassword != next.WebPassword {
-		logutil.Warn("Web 登录账号或密码已变化，但需要重启才能生效（鉴权中间件在启动时已装好）")
-	}
-	if previous.JWTSecret != next.JWTSecret {
-		logutil.Warn("jwt_secret 已变化，但需要重启才能生效（已签发的 token 仍按旧密钥校验）")
-	}
-	if !sameMCPServers(previous.MCPConfig.Servers, next.MCPConfig.Servers) {
-		logutil.Warn("mcp.servers 已变化，但需要重启才能生效（MCP 客户端在启动时已按当时的列表构造）")
-	}
-	if previous.MetricsAddr != next.MetricsAddr {
-		logutil.Warn("metrics_addr 已变化，但需要重启才能生效（监听器在启动时已绑定）",
-			"原值", previous.MetricsAddr, "新值", next.MetricsAddr)
-	}
-	if previous.IMListenAddr != next.IMListenAddr {
-		logutil.Warn("runtime.im_listen_addr 已变化，但需要重启才能生效（IM 入口在启动时已绑定）",
-			"原值", previous.IMListenAddr, "新值", next.IMListenAddr)
-	}
-	if previous.OTLPEndpoint != next.OTLPEndpoint {
-		logutil.Warn("otlp_endpoint 已变化，但需要重启才能生效（追踪导出器在启动时已构造）",
-			"原值", previous.OTLPEndpoint, "新值", next.OTLPEndpoint)
-	}
-	// 限速器与熔断器是**有状态**的（令牌桶、连续失败计数），中途换数值会让计数含义漂移，
-	// 所以它们和监听端口一样属于启动期决定。用户同样会以为改了就生效，照样要提示。
-	if previous.LLMConfig.RateLimitPerSec != next.LLMConfig.RateLimitPerSec ||
-		previous.LLMConfig.RateLimitBurst != next.LLMConfig.RateLimitBurst ||
-		previous.LLMConfig.BreakerFailures != next.LLMConfig.BreakerFailures ||
-		previous.LLMConfig.BreakerCooldown != next.LLMConfig.BreakerCooldown {
-		logutil.Warn("llm 的限速或熔断参数已变化，但需要重启才能生效（限速器与熔断器在启动时已构造）")
-	}
-	if previous.MCPConfig.BreakerFailures != next.MCPConfig.BreakerFailures ||
-		previous.MCPConfig.BreakerCooldown != next.MCPConfig.BreakerCooldown {
-		logutil.Warn("mcp 的熔断参数已变化，但需要重启才能生效（熔断器在启动时已按服务构造）")
-	}
-	if previous.IMAPIBase != next.IMAPIBase || !sameIMAccounts(previous.IMAccounts, next.IMAccounts) {
-		logutil.Warn("im.api_base 或 im.accounts 已变化，但需要重启才能生效（OneBot 客户端在启动时已按当时的地址构造）")
-	}
-	if previous.Harness != next.Harness {
-		logutil.Warn("harness 配置已变化，但需要重启才能生效（harness 子进程在启动时拉起与注入）")
-	}
-}
-
-// sameIMAccounts 比较出站账号列表。地址变了需要重启；新增工作空间不需要
-// （账号的事件到达时会自动开通），但它的出站连接仍然来自启动期列表。
-func sameIMAccounts(previous, next []config.IMAccount) bool {
-	if len(previous) != len(next) {
-		return false
-	}
-	for i := range previous {
-		if previous[i] != next[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// sameMCPServers 比较两份服务列表是否等价。逐个字段比，不用 reflect.DeepEqual：
-// 后者会把 nil 与空切片判为不等，从而对同一份配置误报变化。
-func sameMCPServers(previous, next []config.MCPServerConf) bool {
-	if len(previous) != len(next) {
-		return false
-	}
-	for i := range previous {
-		left, right := previous[i], next[i]
-		if left.Name != right.Name || left.Transport != right.Transport ||
-			left.URL != right.URL || left.Token != right.Token ||
-			left.Command != right.Command || left.ShouldInject() != right.ShouldInject() ||
-			strings.Join(left.Args, "\x00") != strings.Join(right.Args, "\x00") {
-			return false
-		}
-	}
-	return true
-}
-
 // deriveConfig 把"只有本进程知道"的运行期值贴到一份刚加载出来的配置上，
 // 得到可以发布的快照内容。
 //
 // 内嵌看图地址不在任何文件里（它来自本次进程绑定的端口），但必须出现在快照里，
-// 否则 MCP 的工具注入看不到它。所以**每一次重新加载都要经过这里**，
-// 而不是只有启动时走一次。
+// 否则 MCP 的工具注入看不到它。主配置已不再运行时热替换（变更只提示重启），
+// 这里只在启动装配时调用一次。
 //
-// 本函数不改动入参之外的东西，也不打日志（重载会反复调用，日志会刷屏）。
+// 本函数不改动入参之外的东西，也不打日志。
 //
 // 写成自由函数而不是 App 的方法：配置监听器的 provider 需要它，
 // 而 App 需要监听器——方法值会把依赖变成环。

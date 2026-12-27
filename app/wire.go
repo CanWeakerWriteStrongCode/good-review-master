@@ -68,7 +68,7 @@ func initializeApp(inputs injectorInputs) (*App, error) {
 		telemetry.NewRegistry,
 		provideMetricsServer,
 
-		provideConfigInformer,
+		provideConfigWatcher,
 		providePromptObserver,
 		provideApp,
 	)

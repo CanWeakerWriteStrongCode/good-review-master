@@ -63,8 +63,8 @@ func initializeApp(inputs injectorInputs) (*App, error) {
 	registry := telemetry.NewRegistry()
 	metricsServer := provideMetricsServer(string2, registry)
 	sources := inputs.Sources
-	informer := provideConfigInformer(sources, store, appBuiltinImageAddr)
+	appConfigWatcher := provideConfigWatcher(sources)
 	observer := providePromptObserver(workspaceManager, appPromptPaths)
-	app := provideApp(snapshot, promptConfig, client, onebotClient, manager, server, workspaceManager, router, botBot, imServer, serverServer, metricsServer, informer, observer)
+	app := provideApp(snapshot, promptConfig, client, onebotClient, manager, server, workspaceManager, router, botBot, imServer, serverServer, metricsServer, appConfigWatcher, observer)
 	return app, nil
 }

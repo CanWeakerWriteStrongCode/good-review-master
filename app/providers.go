@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 
 	"good-review-master/bot"
 	"good-review-master/config"
@@ -229,23 +230,30 @@ func provideMetricsServer(addr string, registry *telemetry.Registry) *telemetry.
 	return telemetry.NewMetricsServer(addr, registry)
 }
 
-// provideConfigInformer 建配置监听器。
+// configWatcher 包装主配置监听器（与 promptObserver 同为 *store.Observer，但用独立类型
+// 让 Wire 能区分两个依赖）。
+type configWatcher struct{ *store.Observer }
+
+// provideConfigWatcher 建主配置变更监听器。
 //
-// list 里走的是 deriveConfig 而**不是**裸的 config.Load：内嵌看图地址
-// 不在任何文件里，每次重读磁盘都必须重新贴上去，否则一次热重载之后
-// view_image 会消失（不报错，只是悄悄没了）。
-func provideConfigInformer(sources config.Sources, target *store.Store[config.Config],
-	addr builtinImageAddr) *store.Informer[config.Config] {
-	informer := store.NewInformer(target, func() (*config.Config, error) {
-		reloaded, err := config.Load(sources)
-		if err != nil {
-			return nil, err
+// 只检测 config.yaml / secret.yaml 是否变化并提示重启，**不再替换运行时配置快照**。
+// 原因：主配置里大量字段在启动时就被各组件捕获（监听端口、鉴权中间件、MCP/OneBot 客户端、
+// 限速/熔断器、harness 子进程、平台 service 缓存等），只有部分组件每次调用动态读 cfg()；
+// 运行时替换快照会造成"半新半旧"的不一致状态且不易察觉。提示词与 i18n 的独立热重载
+// 不受影响（见 providePromptObserver / RunLocaleWatch）。
+func provideConfigWatcher(sources config.Sources) *configWatcher {
+	return &configWatcher{Observer: newConfigWatcher(sources, configWatchInterval)}
+}
+
+func newConfigWatcher(sources config.Sources, interval time.Duration) *store.Observer {
+	poller := store.NewFilePoller(interval, sources.Config, sources.Secret)
+	return store.NewObserver(poller, func() {
+		if _, err := config.Load(sources); err != nil {
+			logutil.Warn("配置文件已变更，但新配置解析失败，继续使用启动时的配置；请修正后重启主程序生效", "err", err)
+			return
 		}
-		return deriveConfig(reloaded, addr), nil
-	}, store.NewFilePoller(configWatchInterval, sources.Config, sources.Secret))
-	// AddEventHandler 是构造之后的一次方法调用，Wire 表达不了，所以在这个 provider 里做掉
-	informer.AddEventHandler(warnRestartOnlyChanges)
-	return informer
+		logutil.Warn("配置文件（config.yaml / secret.yaml）已变更；主程序不会热加载主配置，请重启主程序使新配置生效（提示词与 i18n 仍支持热重载）")
+	})
 }
 
 // providePromptObserver 建提示词监听器。
@@ -261,7 +269,7 @@ func providePromptObserver(manager *workspace.Manager, paths promptPaths) *store
 //
 // 这里用自定义 provider 而**不是** wire.Struct：
 //
-//   - wire.Struct 只能填导出字段，而 configInformer / promptObserver 是非导出的，
+//   - wire.Struct 只能填导出字段，而 configWatcher / promptObserver 是非导出的，
 //     它们又必须被 Start() 用到；
 //   - App 上有两类东西混在一起——"依赖图里的节点"与"生命周期状态"
 //     （ctx / stop / closeOnce）。后者由 build.go 在拿到 ctx 之后赋值，
@@ -281,7 +289,7 @@ func provideApp(
 	imServer *im.Server,
 	web *webserver.Server,
 	metrics *telemetry.MetricsServer,
-	configInformer *store.Informer[config.Config],
+	configWatcher *configWatcher,
 	promptObserver *store.Observer,
 ) *App {
 	return &App{
@@ -297,7 +305,7 @@ func provideApp(
 		IM:             imServer,
 		Web:            web,
 		Metrics:        metrics,
-		configInformer: configInformer,
+		configWatcher:  configWatcher,
 		promptObserver: promptObserver,
 		webURL:         fmt.Sprintf("http://localhost:%d", cfg().WebPort),
 	}

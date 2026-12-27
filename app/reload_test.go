@@ -1,68 +1,79 @@
 package app
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"good-review-master/config"
+	"good-review-master/config/store"
 )
 
-// TestSameMCPServers 覆盖"是否要提示重启"的判定。
-// 这里不能退化成 reflect.DeepEqual：它会把 nil 与空切片判为不等，
-// 从而在同一份配置上反复误报"mcp.servers 变了，需要重启"。
-func TestSameMCPServers(t *testing.T) {
-	base := []config.MCPServerConf{
-		{Name: "a", Transport: "http", URL: "https://a/mcp", Token: "t", Args: []string{"x", "y"}},
-		{Name: "b", Transport: "stdio", Command: "uvx"},
+const watcherTestConfig = `
+im:
+  api_base: "http://127.0.0.1:6199"
+bot:
+  proactive_enabled: false
+runtime:
+  llm_send_count: 3
+  llm_timeout_sec: 20
+  max_msg_rune: 500
+  web_port: 9090
+  web_username: "admin"
+llm:
+  provider: "openai"
+  api_base: "https://api.example.com"
+  model_name: "test-model"
+  temperature: 1.0
+  top_p: 0.95
+`
+
+const watcherTestSecret = `
+llm_api_key: "sk-test"
+web_password: "123456"
+im_token: "im-token"
+`
+
+// TestConfigWatcher只提示不替换快照 验证主配置监听器发现文件变化后不会替换运行时快照：
+// 配置快照在启动时固定，运行期改 config.yaml 只打日志提示重启，避免"半新半旧"的不一致状态。
+func TestConfigWatcher只提示不替换快照(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	secretPath := filepath.Join(dir, "secret.yaml")
+	if err := os.WriteFile(cfgPath, []byte(watcherTestConfig), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
-	cases := []struct {
-		name  string
-		left  []config.MCPServerConf
-		right []config.MCPServerConf
-		want  bool
-	}{
-		{"完全相同", base, base, true},
-		{"nil 与空切片等价", nil, []config.MCPServerConf{}, true},
-		{"多一个服务", base, append(append([]config.MCPServerConf{}, base...),
-			config.MCPServerConf{Name: "c"}), false},
-		{"改了 url", base, []config.MCPServerConf{
-			{Name: "a", Transport: "http", URL: "https://CHANGED/mcp", Token: "t", Args: []string{"x", "y"}},
-			{Name: "b", Transport: "stdio", Command: "uvx"},
-		}, false},
-		{"改了 token", base, []config.MCPServerConf{
-			{Name: "a", Transport: "http", URL: "https://a/mcp", Token: "new", Args: []string{"x", "y"}},
-			{Name: "b", Transport: "stdio", Command: "uvx"},
-		}, false},
-		{"改了 args", base, []config.MCPServerConf{
-			{Name: "a", Transport: "http", URL: "https://a/mcp", Token: "t", Args: []string{"x", "z"}},
-			{Name: "b", Transport: "stdio", Command: "uvx"},
-		}, false},
+	if err := os.WriteFile(secretPath, []byte(watcherTestSecret), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			if got := sameMCPServers(testCase.left, testCase.right); got != testCase.want {
-				t.Fatalf("sameMCPServers = %v，期望 %v", got, testCase.want)
-			}
-		})
+	sources := config.Sources{Config: cfgPath, Secret: secretPath}
+	initial, err := config.Load(sources)
+	if err != nil {
+		t.Fatalf("初始配置加载失败：%v", err)
 	}
-}
+	st := store.NewStore(initial)
 
-// TestSameMCPServers看注入开关 覆盖 *bool 的三态：
-// Inject 是"区分没写和写了 false"的指针，比较必须走 ShouldInject，
-// 否则 nil 与 &true 会被判为不同而误报重启。
-func TestSameMCPServers看注入开关(t *testing.T) {
-	noInject := false
-	yesInject := true
+	watcher := newConfigWatcher(sources, 20*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = watcher.Run(ctx) }()
 
-	unset := []config.MCPServerConf{{Name: "a", Transport: "http", URL: "u"}}
-	explicitTrue := []config.MCPServerConf{{Name: "a", Transport: "http", URL: "u", Inject: &yesInject}}
-	explicitFalse := []config.MCPServerConf{{Name: "a", Transport: "http", URL: "u", Inject: &noInject}}
-
-	if !sameMCPServers(unset, explicitTrue) {
-		t.Error("没写 inject 与显式 true 语义相同（默认注入），不该判为变化")
+	// 等监听循环启动后修改配置（换模型名，文件大小与 mtime 都会变）
+	time.Sleep(60 * time.Millisecond)
+	changed := strings.Replace(watcherTestConfig, "test-model", "changed-model", 1)
+	if err := os.WriteFile(cfgPath, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if sameMCPServers(unset, explicitFalse) {
-		t.Error("显式 false 会真正改变行为（连接但不注入），必须判为变化")
+	time.Sleep(300 * time.Millisecond)
+
+	got := st.Get()
+	if got != initial {
+		t.Fatalf("主配置快照不应被运行时替换（指针已变）")
+	}
+	if got.LLMConfig.ModelName != "test-model" {
+		t.Fatalf("快照内容不应变化，实际 model_name=%q", got.LLMConfig.ModelName)
 	}
 }

@@ -62,7 +62,8 @@ type App struct {
 
 	// 两个监听器：构造在依赖图里（见 providers.go），Start() 负责跑起来。
 	// 它们不进导出字段，因为除了本包没人该碰。
-	configInformer *store.Informer[config.Config]
+	// configWatcher 只检测主配置变更并提示重启（不替换快照）；promptObserver 仍负责提示词热重载。
+	configWatcher  *configWatcher
 	promptObserver *store.Observer
 
 	// harness 自动启动器：harness.enabled && auto_start 且非测试模式时由 build.go 装配。
@@ -132,9 +133,9 @@ func (a *App) Start() {
 		}
 	}
 
-	// 配置监听的 goroutine 必须挂在这个 ctx 上：它不退出就会拖住优雅关闭
+	// 主配置变更监听：只提示重启，不热替换运行时快照。
 	go func() {
-		if err := a.configInformer.Run(a.ctx); err != nil {
+		if err := a.configWatcher.Run(a.ctx); err != nil {
 			logutil.Error("配置监听退出", "err", err)
 		}
 	}()
