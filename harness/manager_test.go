@@ -74,7 +74,7 @@ func TestRun复用已在线插件(t *testing.T) {
 	setupCurrentProfile(t, dshHome, "web", pluginDir)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/qq/health" {
+		if r.URL.Path == "/channel/health" {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"ok":true,"plugin":"superagent","build":"` + fingerprint + `"}`))
 			return
@@ -125,9 +125,9 @@ func TestRun旧版在线插件直接复用不重启(t *testing.T) {
 	shutdownCalled := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/qq/health":
+		case "/channel/health":
 			_, _ = w.Write([]byte(`{"ok":true,"plugin":"superagent","build":"old-build"}`))
-		case "/qq/shutdown":
+		case "/channel/shutdown":
 			select {
 			case shutdownCalled <- struct{}{}:
 			default:

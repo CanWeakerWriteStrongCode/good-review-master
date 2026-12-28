@@ -21,7 +21,7 @@ func (s *Store) GetGroupSettingsByID(ctx context.Context, id int64) (GroupSettin
 	return row, true, nil
 }
 
-// FindLatestActivePlatformSessionByExternalRef 查找某外部引用（如 qq:<ws>:<group>）最近一个仍活跃的会话。
+// FindLatestActivePlatformSessionByExternalRef 查找某外部引用（如 <channel>:<ws>:<group>）最近一个仍活跃的会话。
 // stopped / stopping / failed 视为非活跃，由调用方重建新会话。
 func (s *Store) FindLatestActivePlatformSessionByExternalRef(ctx context.Context, tenantID, externalRef string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(

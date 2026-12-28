@@ -334,7 +334,7 @@ func (m *Manager) Stop(ctx context.Context) {
 	}
 }
 
-// pluginHealth 是插件 /qq/health 的响应。build 是启动时注入的插件内容指纹（旧版插件没有该字段）。
+// pluginHealth 是插件 /channel/health 的响应。build 是启动时注入的插件内容指纹（旧版插件没有该字段）。
 type pluginHealth struct {
 	OK     bool   `json:"ok"`
 	Plugin string `json:"plugin"`
@@ -343,7 +343,7 @@ type pluginHealth struct {
 
 // probeHealth 探测插件 HTTP 健康接口并解析响应；200 且是合法 JSON 才算在线。
 func (m *Manager) probeHealth(ctx context.Context) (pluginHealth, bool) {
-	url := strings.TrimRight(m.opts.PluginURL, "/") + "/qq/health"
+	url := strings.TrimRight(m.opts.PluginURL, "/") + "/channel/health"
 	reqCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
@@ -366,7 +366,7 @@ func (m *Manager) probeHealth(ctx context.Context) (pluginHealth, bool) {
 	return health, true
 }
 
-// pluginOnline 探测插件 HTTP 健康接口（GET <plugin_url>/qq/health）。
+// pluginOnline 探测插件 HTTP 健康接口（GET <plugin_url>/channel/health）。
 func (m *Manager) pluginOnline(ctx context.Context) bool {
 	_, ok := m.probeHealth(ctx)
 	return ok

@@ -20,7 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func TestQQ平台短期令牌群窗口隔离与资料按需拉取(t *testing.T) {
+func TestChannel平台短期令牌群窗口隔离与资料按需拉取(t *testing.T) {
 	env := newAdminTestEnv(t)
 	st := env.mgr.StateStore()
 	wsRoot := t.TempDir()
@@ -117,9 +117,9 @@ func TestQQ平台短期令牌群窗口隔离与资料按需拉取(t *testing.T) 
 		}
 		return row
 	}
-	sessA := mkSession("sess_qq_a", `{"qq_workspace_id":"ws1","qq_group_id":"g1","qq_project_id":"proj_a"}`)
+	sessA := mkSession("sess_qq_a", `{"channel":"qq","channel_workspace_id":"ws1","channel_group_id":"g1","channel_project_id":"proj_a"}`)
 	sessPlain := mkSession("sess_plain_no_qq", `{"foo":"bar"}`)
-	sessStopped := mkSession("sess_qq_stopped", `{"qq_workspace_id":"ws1","qq_group_id":"g1"}`)
+	sessStopped := mkSession("sess_qq_stopped", `{"channel":"qq","channel_workspace_id":"ws1","channel_group_id":"g1"}`)
 	if _, err := st.UpdatePlatformSessionFields(ctx, sessStopped.ID, map[string]any{"status": state.PlatformSessionStopped}); err != nil {
 		t.Fatal(err)
 	}
@@ -165,23 +165,23 @@ func TestQQ平台短期令牌群窗口隔离与资料按需拉取(t *testing.T) 
 
 	// 1) 认证层：无 token / 篡改 / 过期 / 已停止 / 非 QQ 平台令牌均 401
 	for name, tok := range map[string]string{"empty": "", "tampered": tampered, "expired": tokExpired, "stopped": tokStopped, "plain": tokPlain} {
-		wantCode(call("GET", "/internal/qq/health", tok, nil), http.StatusUnauthorized, "拒绝 "+name)
+		wantCode(call("GET", "/internal/channel/health", tok, nil), http.StatusUnauthorized, "拒绝 "+name)
 	}
-	wantCode(call("GET", "/internal/qq/health", tokA, nil), http.StatusOK, "tokA health")
-	wantCode(call("GET", "/internal/qq/health", "global-harness-token", nil), http.StatusOK, "全局 token health")
+	wantCode(call("GET", "/internal/channel/health", tokA, nil), http.StatusOK, "tokA health")
+	wantCode(call("GET", "/internal/channel/health", "global-harness-token", nil), http.StatusOK, "全局 token health")
 
 	// 2) 群配置与根会话映射隔离
-	ownSettings := call("GET", "/internal/qq/settings?workspace_id=ws1&group_id=g1", tokA, nil)
+	ownSettings := call("GET", "/internal/channel/settings?workspace_id=ws1&group_id=g1", tokA, nil)
 	wantCode(ownSettings, http.StatusOK, "本群 settings")
 	rootScope := state.RootRef(gsA.ID)
 	if !bytes.Contains([]byte(ownSettings.body), []byte(`"root_id":"`+rootScope+`"`)) {
 		t.Fatalf("本群 settings 应含 root_id %s：%s", rootScope, ownSettings.body)
 	}
-	wantCode(call("GET", "/internal/qq/settings?workspace_id=ws1&group_id=g2", tokA, nil), http.StatusForbidden, "跨群 settings 403")
-	wantCode(call("GET", "/internal/qq/settings?workspace_id=ws1&group_id=g1", "global-harness-token", nil), http.StatusOK, "全局 token 访问本群")
-	wantCode(call("GET", "/internal/qq/settings?workspace_id=ws1&group_id=g2", "global-harness-token", nil), http.StatusOK, "全局 token 访问别群不受限")
+	wantCode(call("GET", "/internal/channel/settings?workspace_id=ws1&group_id=g2", tokA, nil), http.StatusForbidden, "跨群 settings 403")
+	wantCode(call("GET", "/internal/channel/settings?workspace_id=ws1&group_id=g1", "global-harness-token", nil), http.StatusOK, "全局 token 访问本群")
+	wantCode(call("GET", "/internal/channel/settings?workspace_id=ws1&group_id=g2", "global-harness-token", nil), http.StatusOK, "全局 token 访问别群不受限")
 
-	sessList := call("GET", "/internal/qq/sessions", tokA, nil)
+	sessList := call("GET", "/internal/channel/sessions", tokA, nil)
 	wantCode(sessList, http.StatusOK, "sessions 列表")
 	var listed struct {
 		Sessions []internalSessionRow `json:"sessions"`
@@ -189,9 +189,9 @@ func TestQQ平台短期令牌群窗口隔离与资料按需拉取(t *testing.T) 
 	if err := json.Unmarshal([]byte(sessList.body), &listed); err != nil || len(listed.Sessions) != 1 || listed.Sessions[0].GroupID != "g1" {
 		t.Fatalf("平台令牌只能看到本群会话映射：%+v err=%v", listed, err)
 	}
-	wantCode(call("POST", "/internal/qq/session", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g2", "session_id": "hijack"}), http.StatusForbidden, "跨群写 session 403")
-	wantCode(call("POST", "/internal/qq/session", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g1", "session_id": "dsh-root-a-new"}), http.StatusOK, "本群写 session 200")
-	wantCode(call("POST", "/internal/qq/send", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g2", "text": "越界消息"}), http.StatusForbidden, "跨群发消息 403（先于 obClient 判空）")
+	wantCode(call("POST", "/internal/channel/session", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g2", "session_id": "hijack"}), http.StatusForbidden, "跨群写 session 403")
+	wantCode(call("POST", "/internal/channel/session", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g1", "session_id": "dsh-root-a-new"}), http.StatusOK, "本群写 session 200")
+	wantCode(call("POST", "/internal/channel/send", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g2", "text": "越界消息"}), http.StatusForbidden, "跨群发消息 403（先于 obClient 判空）")
 
 	// 3) 任务读写隔离（业务 task_id、短号 t<id> 均覆盖）
 	otherTaskGet := call("GET", "/internal/tasks/get?task_id="+taskB.TaskID, tokA, nil)

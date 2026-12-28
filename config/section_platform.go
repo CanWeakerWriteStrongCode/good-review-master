@@ -22,19 +22,19 @@ type platformSection struct {
 	SandboxImage      string `yaml:"sandbox_image"`       // 未指定模板时的默认沙箱镜像
 	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
 	// PreviousSecretKeys 历史凭据加密口令（轮换 credential_encryption_key 后保留旧口令用于解密旧密文，轮换完成后清空）。
-	PreviousSecretKeys []string `yaml:"previous_secret_keys"`
-	QQTaskEnabled      bool     `yaml:"qq_task_enabled"`
-	QQTaskTemplateID   string   `yaml:"qq_task_template_id"`
-	QQTaskImage        string   `yaml:"qq_task_image"`
+	PreviousSecretKeys    []string `yaml:"previous_secret_keys"`
+	ChannelTaskEnabled    bool     `yaml:"channel_task_enabled"`
+	ChannelTaskTemplateID string   `yaml:"channel_task_template_id"`
+	ChannelTaskImage      string   `yaml:"channel_task_image"`
 }
 
 const (
-	defaultPlatformBasePath     = "/v1"
-	defaultPlatformTenant       = "default"
-	defaultPlatformApp          = "good-review"
-	defaultPlatformSandboxImage = "alpine:latest"
-	defaultPlatformTTLSeconds   = 1800
-	defaultPlatformQQTaskImage  = "good-review/harness-sandbox:latest"
+	defaultPlatformBasePath         = "/v1"
+	defaultPlatformTenant           = "default"
+	defaultPlatformApp              = "good-review"
+	defaultPlatformSandboxImage     = "alpine:latest"
+	defaultPlatformTTLSeconds       = 1800
+	defaultPlatformChannelTaskImage = "good-review/harness-sandbox:latest"
 )
 
 // platformReservedPrefixes 平台 API base_path 不能占用的顶层前缀。
@@ -77,10 +77,10 @@ func (s *platformSection) SetDefaults() {
 	if s.SandboxTTLSeconds <= 0 {
 		s.SandboxTTLSeconds = defaultPlatformTTLSeconds
 	}
-	s.QQTaskTemplateID = strings.TrimSpace(s.QQTaskTemplateID)
-	s.QQTaskImage = strings.TrimSpace(s.QQTaskImage)
-	if s.QQTaskImage == "" {
-		s.QQTaskImage = defaultPlatformQQTaskImage
+	s.ChannelTaskTemplateID = strings.TrimSpace(s.ChannelTaskTemplateID)
+	s.ChannelTaskImage = strings.TrimSpace(s.ChannelTaskImage)
+	if s.ChannelTaskImage == "" {
+		s.ChannelTaskImage = defaultPlatformChannelTaskImage
 	}
 }
 
@@ -110,14 +110,14 @@ func (s *platformSection) Validate() error {
 			return err
 		}
 	}
-	if s.QQTaskEnabled {
+	if s.ChannelTaskEnabled {
 		if !s.Enabled {
-			return fmt.Errorf("platform.qq_task_enabled=true 需要同时开启 platform.enabled=true")
+			return fmt.Errorf("platform.channel_task_enabled=true 需要同时开启 platform.enabled=true")
 		}
 		// runtime 是否为已注册的沙箱后端、是否具备 MultiSession+PullMode 能力由 app 层启动校验
 		// （validatePlatformRuntime），避免 config 包反向依赖 platform/backend。
 		if strings.TrimSpace(s.PublicBaseURL) == "" {
-			return fmt.Errorf("platform.qq_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
+			return fmt.Errorf("platform.channel_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
 		}
 	}
 	return nil
@@ -138,20 +138,20 @@ func validPlatformIdentifier(v string) bool {
 
 func (s *platformSection) convert() PlatformConf {
 	return PlatformConf{
-		Enabled:            s.Enabled,
-		BasePath:           s.BasePath,
-		DefaultTenant:      s.DefaultTenant,
-		DefaultApp:         s.DefaultApp,
-		PublicBaseURL:      s.PublicBaseURL,
-		Runtime:            s.Runtime,
-		OpenSandboxDomain:  s.OpenSandboxDomain,
-		OpenSandboxAPIKey:  s.OpenSandboxAPIKey,
-		SandboxImage:       s.SandboxImage,
-		SandboxTTLSeconds:  s.SandboxTTLSeconds,
-		PreviousSecretKeys: cleanPlatformStringList(s.PreviousSecretKeys),
-		QQTaskEnabled:      s.QQTaskEnabled,
-		QQTaskTemplateID:   s.QQTaskTemplateID,
-		QQTaskImage:        s.QQTaskImage,
+		Enabled:               s.Enabled,
+		BasePath:              s.BasePath,
+		DefaultTenant:         s.DefaultTenant,
+		DefaultApp:            s.DefaultApp,
+		PublicBaseURL:         s.PublicBaseURL,
+		Runtime:               s.Runtime,
+		OpenSandboxDomain:     s.OpenSandboxDomain,
+		OpenSandboxAPIKey:     s.OpenSandboxAPIKey,
+		SandboxImage:          s.SandboxImage,
+		SandboxTTLSeconds:     s.SandboxTTLSeconds,
+		PreviousSecretKeys:    cleanPlatformStringList(s.PreviousSecretKeys),
+		ChannelTaskEnabled:    s.ChannelTaskEnabled,
+		ChannelTaskTemplateID: s.ChannelTaskTemplateID,
+		ChannelTaskImage:      s.ChannelTaskImage,
 	}
 }
 

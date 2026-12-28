@@ -29,7 +29,7 @@ type recentChatAttachment struct {
 	Name string `json:"name,omitempty"`
 }
 
-// recentChatMessage 随 /qq/inbound 发给 super agent 的一条群聊上文。
+// recentChatMessage 随 /channel/inbound 发给 super agent 的一条群聊上文。
 // 字段与插件 index.js 的 formatRecentMessages 对应；只含短号，不带平台长 ID。
 type recentChatMessage struct {
 	MsgID       string                 `json:"msg_id"`
@@ -137,12 +137,12 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 		if !cfg().Harness.Enabled {
 			return fmt.Errorf("harness 对接未启用（config.yaml harness.enabled）")
 		}
-		payload, err := buildQQTaskPayload(workspaces, workspaceID, event, groupID, command, text)
+		payload, err := buildQQChannelPayload(workspaces, workspaceID, event, groupID, command, text)
 		if err != nil {
 			return err
 		}
 		body, _ := json.Marshal(payload)
-		url := strings.TrimRight(cfg().Harness.PluginURL, "/") + "/qq/inbound"
+		url := strings.TrimRight(cfg().Harness.PluginURL, "/") + "/channel/inbound"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			return err
@@ -170,9 +170,9 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 	}
 }
 
-// buildQQTaskPayload 构造 QQ 任务指令的插件入参（/qq/inbound 与平台 qq_task Run 共用），
+// buildQQChannelPayload 构造 QQ 渠道任务指令的插件入参（/channel/inbound 与平台 channel_task Run 共用），
 // 集中做群 task_enabled、项目映射与派活管理员权限校验，并附上模型短引用与最近群聊上下文。
-func buildQQTaskPayload(workspaces *workspace.Manager, workspaceID string, event onebot.Event, groupID, command, text string) (map[string]any, error) {
+func buildQQChannelPayload(workspaces *workspace.Manager, workspaceID string, event onebot.Event, groupID, command, text string) (map[string]any, error) {
 	st := workspaces.StateStore()
 	if st == nil {
 		return nil, fmt.Errorf("state.db 不可用")
@@ -216,6 +216,7 @@ func buildQQTaskPayload(workspaces *workspace.Manager, workspaceID string, event
 	// 把本条任务指令之前的最近 20 条群聊一并带给 super agent，供它理解语境后再派子 Agent。
 	recentMessages := recentGroupChat(st, pg.ProjectID, workspaceID, groupID, msgRef)
 	payload := map[string]any{
+		"channel":           qqChannelName,
 		"workspace_id":      workspaceID,
 		"group_id":          groupID,
 		"project_id":        pg.ProjectID,

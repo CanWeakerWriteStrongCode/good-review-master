@@ -30,7 +30,7 @@ type harnessSection struct {
 	// MCPListenAddr 内嵌 MCP 固定监听地址（harness 需要稳定地址配置 mcp-client）。
 	// 空 = 仅本机随机端口（只给 Go 自己的聊天 agent 用）。
 	MCPListenAddr string `yaml:"mcp_listen_addr"`
-	// PluginURL harness 插件（superagent）的回环 HTTP 入口，Go 通过 /qq/inbound 投递任务指令。
+	// PluginURL harness 插件（superagent）的回环 HTTP 入口，Go 通过 /channel/inbound 投递任务指令。
 	PluginURL string `yaml:"plugin_url"`
 	// SandboxMode 注入 DSH_PERMISSION_MODE 的会话沙箱模式（read-only/workspace-write/danger-full-access），
 	// 按运行平台分别配置：

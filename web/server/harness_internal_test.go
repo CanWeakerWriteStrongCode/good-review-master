@@ -17,7 +17,7 @@ import (
 )
 
 // TestInternalQQSend按工作空间绑定出站地址 覆盖冒烟中暴露的问题：
-// 根 Client 的 base 为空，/internal/qq/send 直接用它发送必然返回 502「该账号没有配置出站地址」。
+// 根 Client 的 base 为空，/internal/channel/send 直接用它发送必然返回 502「该账号没有配置出站地址」。
 func TestInternalQQSend按工作空间绑定出站地址(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var mu sync.Mutex
@@ -48,12 +48,12 @@ func TestInternalQQSend按工作空间绑定出站地址(t *testing.T) {
 	root := onebot.NewClient(fake.URL, []onebot.Account{{ID: "qq_bot_b", APIBase: override.URL}}, "tok")
 	engine := gin.New()
 	s := &Server{obClient: root}
-	engine.POST("/internal/qq/send", s.handleInternalQQSend)
+	engine.POST("/internal/channel/send", s.handleInternalChannelSend)
 
 	post := func(body map[string]any) int {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		req := httptest.NewRequest(http.MethodPost, "/internal/qq/send", bytes.NewReader(raw))
+		req := httptest.NewRequest(http.MethodPost, "/internal/channel/send", bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
@@ -99,9 +99,9 @@ func TestInternalQQSend按工作空间绑定出站地址(t *testing.T) {
 	empty := onebot.NewClient("", nil, "tok")
 	engine2 := gin.New()
 	s2 := &Server{obClient: empty}
-	engine2.POST("/internal/qq/send", s2.handleInternalQQSend)
+	engine2.POST("/internal/channel/send", s2.handleInternalChannelSend)
 	raw, _ := json.Marshal(map[string]any{"workspace_id": "qq_bot_a", "group_id": "g1", "text": "x"})
-	req := httptest.NewRequest(http.MethodPost, "/internal/qq/send", bytes.NewReader(raw))
+	req := httptest.NewRequest(http.MethodPost, "/internal/channel/send", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	engine2.ServeHTTP(rec, req)
@@ -294,11 +294,11 @@ func TestInternalQQSend短号引用解析(t *testing.T) {
 
 	env.server.obClient = onebot.NewClient(fake.URL, nil, "tok")
 	engine := gin.New()
-	engine.POST("/internal/qq/send", env.server.handleInternalQQSend)
+	engine.POST("/internal/channel/send", env.server.handleInternalChannelSend)
 	post := func(body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		req := httptest.NewRequest(http.MethodPost, "/internal/qq/send", bytes.NewReader(raw))
+		req := httptest.NewRequest(http.MethodPost, "/internal/channel/send", bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
@@ -356,8 +356,8 @@ func TestInternalQQSettings返回短引用(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	engine.GET("/internal/qq/settings", env.server.handleInternalQQSettings)
-	req := httptest.NewRequest(http.MethodGet, "/internal/qq/settings?workspace_id="+ws+"&group_id="+group, nil)
+	engine.GET("/internal/channel/settings", env.server.handleInternalChannelSettings)
+	req := httptest.NewRequest(http.MethodGet, "/internal/channel/settings?workspace_id="+ws+"&group_id="+group, nil)
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

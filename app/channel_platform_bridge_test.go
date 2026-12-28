@@ -2,7 +2,7 @@ package app
 
 import "testing"
 
-func TestQQ平台沙箱回连地址改写(t *testing.T) {
+func TestPlatform沙箱回连地址改写(t *testing.T) {
 	publicBase := "http://172.17.0.1:17090"
 	cases := []struct{ in, want string }{
 		{"http://127.0.0.1:9070/v1", "http://172.17.0.1:9070/v1"},

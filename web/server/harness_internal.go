@@ -12,7 +12,8 @@ import (
 )
 
 // registerHarnessInternalRoutes 注册供 harness 插件回调的内部接口（/internal/*）。
-// 只接受回环 + Bearer harness_token；token 为空时拒绝所有请求，避免裸奔。
+// /internal/channel/* 是通讯平台渠道业务接口（当前对应 QQ 群窗口：会话映射、群配置、发群消息）；
+// 其余接口只接受回环 + Bearer harness_token 或绑定会话的 pst_ 短期令牌；token 为空时拒绝所有请求，避免裸奔。
 func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 	g := engine.Group("/internal")
 	g.Use(func(c *gin.Context) {
@@ -34,11 +35,11 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 		}
 		c.Next()
 	})
-	g.GET("/qq/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
-	g.GET("/qq/sessions", s.handleInternalQQSessions)
-	g.POST("/qq/session", s.handleInternalQQSessionSave)
-	g.GET("/qq/settings", s.handleInternalQQSettings)
-	g.POST("/qq/send", s.handleInternalQQSend)
+	g.GET("/channel/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	g.GET("/channel/sessions", s.handleInternalChannelSessions)
+	g.POST("/channel/session", s.handleInternalChannelSessionSave)
+	g.GET("/channel/settings", s.handleInternalChannelSettings)
+	g.POST("/channel/send", s.handleInternalChannelSend)
 	g.POST("/tasks/sync", s.handleInternalTaskSync)
 	g.POST("/tasks/event", s.handleInternalTaskEvent)
 	g.GET("/tasks/get", s.handleInternalTaskGet)
@@ -74,7 +75,7 @@ type internalSessionRow struct {
 	ProjectRef   string `json:"project_ref,omitempty"`
 }
 
-func (s *Server) handleInternalQQSessions(c *gin.Context) {
+func (s *Server) handleInternalChannelSessions(c *gin.Context) {
 	st := s.harnessStore()
 	if st == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state 未初始化"})
@@ -116,7 +117,7 @@ func (s *Server) handleInternalQQSessions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"sessions": out})
 }
 
-func (s *Server) handleInternalQQSessionSave(c *gin.Context) {
+func (s *Server) handleInternalChannelSessionSave(c *gin.Context) {
 	st := s.harnessStore()
 	if st == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state 未初始化"})
@@ -141,7 +142,7 @@ func (s *Server) handleInternalQQSessionSave(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-func (s *Server) handleInternalQQSettings(c *gin.Context) {
+func (s *Server) handleInternalChannelSettings(c *gin.Context) {
 	st := s.harnessStore()
 	if st == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state 未初始化"})
@@ -201,7 +202,7 @@ func (s *Server) handleInternalQQSettings(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
-func (s *Server) handleInternalQQSend(c *gin.Context) {
+func (s *Server) handleInternalChannelSend(c *gin.Context) {
 	var req struct {
 		WorkspaceID string `json:"workspace_id"`
 		GroupID     string `json:"group_id"`

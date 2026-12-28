@@ -10,7 +10,7 @@ import (
 	"good-review-master/state"
 )
 
-func TestQQ平台会话参数覆盖与串行领取(t *testing.T) {
+func TestChannel平台会话参数覆盖与串行领取(t *testing.T) {
 	ctx := context.Background()
 	st, err := state.Open(testutil.Database(t))
 	if err != nil {
@@ -30,7 +30,7 @@ func TestQQ平台会话参数覆盖与串行领取(t *testing.T) {
 		ExternalRef: "qq:w1:g1",
 		Image:       "custom/harness:latest",
 		Entrypoint:  []string{"/usr/local/bin/harness-entrypoint.sh"},
-		Metadata:    map[string]any{"qq_workspace_id": "w1", "qq_group_id": "g1"},
+		Metadata:    map[string]any{"channel": "qq", "channel_workspace_id": "w1", "channel_group_id": "g1"},
 		ExtraEnvFunc: func(sessionID string) map[string]string {
 			return map[string]string{"EXTRA_TOKEN": "tok-" + sessionID, "MCP": "1"}
 		},
@@ -56,7 +56,7 @@ func TestQQ平台会话参数覆盖与串行领取(t *testing.T) {
 
 	for _, p := range []string{"#新建任务 第一个", "#新建任务 第二个"} {
 		if _, _, err := svc.CreateRun(ctx, "default", sess.ID, map[string]any{
-			"kind": "qq_task", "prompt": p, "qq": map[string]any{"text": p},
+			"kind": "channel_task", "prompt": p, "channel": "qq", "channel_payload": map[string]any{"text": p},
 		}, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestQQ平台会话参数覆盖与串行领取(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("第一次领取应成功：%v %v", ok, err)
 	}
-	if c1.Kind != "qq_task" || c1.Input["qq"] == nil || c1.Prompt != "#新建任务 第一个" {
+	if c1.Kind != "channel_task" || c1.Input["channel"] != "qq" || c1.Input["channel_payload"] == nil || c1.Prompt != "#新建任务 第一个" {
 		t.Fatalf("ClaimResult 应携带 Kind/Input：%+v", c1)
 	}
 	if _, ok, err := svc.ClaimNextRun(ctx, sess.ID); err != nil || ok {

@@ -229,7 +229,7 @@ projects.knowledge.storage (object_storage) ─► S3 List/Get 增量同步（�
   - 非 Windows 平台（Linux/macOS）：默认 `workspace-write`（取 `sandbox_mode.linux`）；
   - Windows：默认 `danger-full-access`（取 `sandbox_mode.windows`）；`workspace-write` 给工作区写 ACL 完整性标签需要 `SeSecurityPrivilege`，未提权进程拉起 DSH 会导致 pwsh 等工具 `SANDBOX_PREPARATION_FAILED`，需先实测当前部署账号是否具备权限（提权/授予策略），否则保留 `danger-full-access` 并依赖 `knowledge/` 只读约定与提示词约束；
   - 修改 `sandbox_mode` 后需**重启 harness 进程**（环境变量在拉起时注入，在线实例复用不会热更新）；
-  - 主程序启动时不再按插件指纹自动重启在线 DSH（在线直接复用）；更新插件并重启用手动脚本 `restart_harness.bat`（等价 `scripts/start_harness.ps1 -Restart`）：先请求 `/qq/shutdown`（失败按端口结束进程树），再更新 profile 插件并拉起；重启后会话按持久化 `harness_session_id` 恢复、cwd 仍是原项目目录，保持工作区亲和性；
+  - 主程序启动时不再按插件指纹自动重启在线 DSH（在线直接复用）；更新插件并重启用手动脚本 `restart_harness.bat`（等价 `scripts/start_harness.ps1 -Restart`）：先请求 `/channel/shutdown`（失败按端口结束进程树），再更新 profile 插件并拉起；重启后会话按持久化 `harness_session_id` 恢复、cwd 仍是原项目目录，保持工作区亲和性；
   - 后续可将计划/查询子代理设为 `read-only`，执行子代理 `workspace-write`（插件已有 `permissionPresets.setPreset` 能力）；
   - 上沙箱前验证：MCP 回环调用、本地文件读写、pwsh 执行、任务产物写入项目 workspace 均正常。
 

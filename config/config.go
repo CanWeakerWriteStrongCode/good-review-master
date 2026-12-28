@@ -71,13 +71,14 @@ type PlatformConf struct {
 	SandboxTTLSeconds int    // 沙箱默认存活秒数
 	// PreviousSecretKeys 历史加密口令列表（仅用于解密与轮换，新加密仍用主口令 credential_encryption_key/jwt_secret）。
 	PreviousSecretKeys []string
-	// QQTaskEnabled 为 true 时 QQ 群任务指令（#新建任务 等）投递到平台 Session（远程沙箱内的完整 Super Agent），
-	// 不再投递本地 DSH 插件，主程序也不再自动拉起本地 DSH（要求 platform.enabled=true 且 runtime=opensandbox）。
-	QQTaskEnabled bool
-	// QQTaskTemplateID 可选：QQ 平台任务默认使用的模板 ID；空则按 QQTaskImage + 内置 entrypoint 创建。
-	QQTaskTemplateID string
-	// QQTaskImage QQ 平台任务默认镜像（未指定模板时使用，需内置 DSH 与 superagent 插件）。
-	QQTaskImage string
+	// ChannelTaskEnabled 为 true 时通讯平台任务指令（#新建任务 等，当前渠道为 QQ）投递到平台 Session
+	//（远程沙箱内的完整 Super Agent），不再投递本地 DSH 插件，主程序也不再自动拉起本地 DSH
+	//（要求 platform.enabled=true 且 runtime 具备 MultiSession+PullMode 能力，如 opensandbox）。
+	ChannelTaskEnabled bool
+	// ChannelTaskTemplateID 可选：通讯平台任务默认使用的模板 ID；空则按 ChannelTaskImage + 内置 entrypoint 创建。
+	ChannelTaskTemplateID string
+	// ChannelTaskImage 通讯平台任务默认镜像（未指定模板时使用，需内置 DSH 与 superagent 插件）。
+	ChannelTaskImage string
 }
 
 // DatabaseConf PostgreSQL 连接信息（密码来自 secret.yaml / 环境变量）。

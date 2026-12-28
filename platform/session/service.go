@@ -707,7 +707,7 @@ type ClaimResult struct {
 	Prompt           string `json:"prompt"`
 	Cwd              string `json:"cwd,omitempty"`
 	HarnessSessionID string `json:"harness_session_id,omitempty"`
-	// Kind / Input 透传 Run input（如 kind="qq_task" 时携带 input.qq 原始群任务载荷）。
+	// Kind / Input 透传 Run input（如 kind="channel_task" 时携带 input.channel 与 input.channel_payload 原始渠道任务载荷）。
 	Kind  string         `json:"kind,omitempty"`
 	Input map[string]any `json:"input,omitempty"`
 }

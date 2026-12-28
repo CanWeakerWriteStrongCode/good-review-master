@@ -342,7 +342,7 @@ harness:
   # 本地 harness 默认 127.0.0.1 即可；云 harness / 跨机访问需改为可达地址（如 0.0.0.0:19100），
   # 同时务必配置下方非空 mcp_builtin_token 启用 Bearer 鉴权，公网环境建议经反向代理走 HTTPS。
   mcp_listen_addr: "127.0.0.1:19100"
-  # harness 插件（superagent）的回环入口，Go 通过 POST /qq/inbound 投递任务指令
+  # harness 插件（superagent）的回环入口，Go 通过 POST /channel/inbound 投递任务指令
   plugin_url: "http://127.0.0.1:19300"
   # 注入 DSH_PERMISSION_MODE 的会话沙箱模式：read-only / workspace-write / danger-full-access。
   # 按平台分别配置；Linux 默认 workspace-write（macOS 等非 Windows 也取 linux 配置），
@@ -383,14 +383,14 @@ platform:
   # 历史凭据加密口令列表（仅当轮换 secret.yaml 的 credential_encryption_key 后需要解密/重加密旧密文时填写，轮换完成后清空）：
   # 通过 POST /api/platform/secrets/rotate 可将存量密文重加密为新主口令。
   previous_secret_keys: []
-  # QQ 群任务桥接到平台远程沙箱：开启后 QQ 群 #新建任务 / #项目查询 等指令不再投递本机 DSH，
+  # 通讯平台任务桥接到平台远程沙箱（当前接入渠道：QQ）：开启后群 #新建任务 / #项目查询 等指令不再投递本机 DSH，
   # 而是按「每群窗口一个平台 Session」在 OpenSandbox 沙箱内跑完整 Super Agent（含子代理/任务状态机/群回复/按需拉资料）；
-  # 同时主程序不再自动拉起本地 DSH。要求 enabled=true、runtime=opensandbox，且 public_base_url 沙箱可达。
-  qq_task_enabled: false
-  # 可选：QQ 平台任务使用的模板 ID（指定后用模板的镜像/entrypoint/env）；留空则用下面的 qq_task_image + 内置入口脚本。
-  qq_task_template_id: ""
-  # 未指定模板时的 QQ 沙箱镜像（必须内置 DSH 与 superagent 插件）
-  qq_task_image: "good-review/harness-sandbox:latest"
+  # 同时主程序不再自动拉起本地 DSH。要求 enabled=true、runtime 支持多会话隔离+拉取模式（如 opensandbox），且 public_base_url 沙箱可达。
+  channel_task_enabled: false
+  # 可选：通讯平台任务使用的模板 ID（指定后用模板的镜像/entrypoint/env）；留空则用下面的 channel_task_image + 内置入口脚本。
+  channel_task_template_id: ""
+  # 未指定模板时的通讯平台沙箱镜像（必须内置 DSH 与 superagent 插件）
+  channel_task_image: "good-review/harness-sandbox:latest"
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。

@@ -133,7 +133,7 @@ func provideIMServer(cfg config.Snapshot, consumer im.EventConsumer) *im.Server 
 // 地址会被 derive 写进快照，不经过图就只能靠全局变量传递。
 // 启动失败不致命（与改造前一致）：只记日志、返回 nil，本会话没有 view_image 工具。
 func provideBuiltinImageMCP(loaded loadedConfig) *mcpserver.Server {
-	if loaded.LLMConfig.ImageMax <= 0 && !loaded.Harness.Enabled && !loaded.Platform.QQTaskEnabled {
+	if loaded.LLMConfig.ImageMax <= 0 && !loaded.Harness.Enabled && !loaded.Platform.ChannelTaskEnabled {
 		return nil
 	}
 
@@ -143,8 +143,8 @@ func provideBuiltinImageMCP(loaded loadedConfig) *mcpserver.Server {
 	)
 	var addr string
 	var err error
-	if loaded.Platform.QQTaskEnabled {
-		// QQ 任务跑在远程沙箱时，沙箱里的插件也要访问本内嵌 MCP（查群消息、云文档、看图）：
+	if loaded.Platform.ChannelTaskEnabled {
+		// 通讯平台任务跑在远程沙箱时，沙箱里的插件也要访问本内嵌 MCP（查群消息、云文档、看图）：
 		// 监听通配地址供沙箱访问（鉴权为 McpBuiltinToken 或平台会话短期 pst_ 令牌）。
 		addr, err = builtinServer.StartAt(wildcardListenAddr(loaded.Harness.MCPListenAddr))
 	} else if loaded.Harness.Enabled {

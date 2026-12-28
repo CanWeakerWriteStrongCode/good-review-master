@@ -16,7 +16,7 @@ const SuperagentName = "dsh-good-review-superagent"
 // LegacySuperagentNames 是插件用过但已淘汰的包名：升级时从 dsh profile 里移除，避免新旧插件同时挂载。
 var LegacySuperagentNames = []string{"dsh-qq-superagent", "dsh-superagent"}
 
-// SuperagentPlugin 是插件运行时名（cordis 插件 id / index.js 的 name / /qq/health 的 plugin 字段）。
+// SuperagentPlugin 是插件运行时名（cordis 插件 id / index.js 的 name / /channel/health 的 plugin 字段）。
 const SuperagentPlugin = "superagent"
 
 // SuperagentFS 内嵌 plugins/superagent 下的插件文件（package.json / cordis.patch.yml / index.js）。

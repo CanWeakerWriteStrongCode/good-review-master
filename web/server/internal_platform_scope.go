@@ -12,11 +12,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 平台沙箱短期令牌（pst_）访问 /internal/* 时绑定的群窗口范围。
-// 全局 harness_token 访问时不设置该键，表示全量权限；pst_ 访问则只能操作绑定群窗口的资源。
-const ctxKeyPlatformQQBinding = "internal_platform_qq_binding"
+// 平台沙箱短期令牌（pst_）访问 /internal/* 时绑定的渠道窗口范围。
+// 全局 harness_token 访问时不设置该键，表示全量权限；pst_ 访问则只能操作绑定渠道窗口的资源。
+const ctxKeyPlatformChannelBinding = "internal_platform_channel_binding"
 
-type platformQQBinding struct {
+type platformChannelBinding struct {
+	Channel     string
 	SessionID   string
 	WorkspaceID string
 	GroupID     string
@@ -24,7 +25,7 @@ type platformQQBinding struct {
 }
 
 // authorizeHarnessInternal 校验 /internal/* 的 Bearer 凭证：
-// 全局 harness_token 全权限；pst_ 会话短期令牌要求绑定 QQ 群窗口元数据，通过后在 gin context 记录其群窗口范围。
+// 全局 harness_token 全权限；pst_ 会话短期令牌要求绑定渠道窗口元数据，通过后在 gin context 记录其窗口范围。
 func (s *Server) authorizeHarnessInternal(c *gin.Context) bool {
 	raw := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
 	if raw == "" {
@@ -33,43 +34,44 @@ func (s *Server) authorizeHarnessInternal(c *gin.Context) bool {
 	if expected := strings.TrimSpace(s.cfg().HarnessToken); expected != "" && raw == expected {
 		return true
 	}
-	b, ok := s.platformQQBindingForToken(c.Request.Context(), raw)
+	b, ok := s.platformChannelBindingForToken(c.Request.Context(), raw)
 	if !ok {
 		return false
 	}
-	c.Set(ctxKeyPlatformQQBinding, b)
+	c.Set(ctxKeyPlatformChannelBinding, b)
 	return true
 }
 
-// platformQQBindingForToken 校验会话短期 pst_ 令牌签名、会话状态与 QQ 群窗口绑定元数据。
-func (s *Server) platformQQBindingForToken(ctx context.Context, raw string) (platformQQBinding, bool) {
+// platformChannelBindingForToken 校验会话短期 pst_ 令牌签名、会话状态与渠道窗口绑定元数据。
+func (s *Server) platformChannelBindingForToken(ctx context.Context, raw string) (platformChannelBinding, bool) {
 	if !strings.HasPrefix(raw, "pst_") || !s.cfg().Platform.Enabled {
-		return platformQQBinding{}, false
+		return platformChannelBinding{}, false
 	}
 	st := s.platformStoreRef()
 	if st == nil {
-		return platformQQBinding{}, false
+		return platformChannelBinding{}, false
 	}
 	svc := s.getPlatformService(st)
 	sid, ok := svc.SessionIDFromInternalToken(raw)
 	if !ok || !svc.VerifyInternalToken(raw, sid) {
-		return platformQQBinding{}, false
+		return platformChannelBinding{}, false
 	}
 	sess, ok, err := st.GetPlatformSession(ctx, sid)
 	if err != nil || !ok || sess.Status == state.PlatformSessionStopped {
-		return platformQQBinding{}, false
+		return platformChannelBinding{}, false
 	}
 	var meta map[string]any
 	_ = json.Unmarshal([]byte(sess.MetadataJSON), &meta)
-	b := platformQQBinding{
+	b := platformChannelBinding{
+		Channel:     strings.TrimSpace(asString(meta["channel"])),
 		SessionID:   sid,
-		WorkspaceID: strings.TrimSpace(asString(meta["qq_workspace_id"])),
-		GroupID:     strings.TrimSpace(asString(meta["qq_group_id"])),
-		ProjectID:   strings.TrimSpace(asString(meta["qq_project_id"])),
+		WorkspaceID: strings.TrimSpace(asString(meta["channel_workspace_id"])),
+		GroupID:     strings.TrimSpace(asString(meta["channel_group_id"])),
+		ProjectID:   strings.TrimSpace(asString(meta["channel_project_id"])),
 	}
 	if b.WorkspaceID == "" || b.GroupID == "" {
-		// 非 QQ 绑定的普通平台会话不开放群资源与群知识接口。
-		return platformQQBinding{}, false
+		// 非渠道绑定的普通平台会话不开放群资源与群知识接口。
+		return platformChannelBinding{}, false
 	}
 	return b, true
 }
@@ -85,12 +87,12 @@ func asString(v any) string {
 	}
 }
 
-func (s *Server) platformBindingFromCtx(c *gin.Context) (platformQQBinding, bool) {
-	v, ok := c.Get(ctxKeyPlatformQQBinding)
+func (s *Server) platformBindingFromCtx(c *gin.Context) (platformChannelBinding, bool) {
+	v, ok := c.Get(ctxKeyPlatformChannelBinding)
 	if !ok {
-		return platformQQBinding{}, false
+		return platformChannelBinding{}, false
 	}
-	b, ok := v.(platformQQBinding)
+	b, ok := v.(platformChannelBinding)
 	return b, ok
 }
 
@@ -128,7 +130,7 @@ func (s *Server) scopeMatchesPlatformBinding(c *gin.Context, st *state.Store, sc
 	return scopeAllowedForBinding(c.Request.Context(), st, b, scope)
 }
 
-func scopeAllowedForBinding(ctx context.Context, st *state.Store, b platformQQBinding, scope string) bool {
+func scopeAllowedForBinding(ctx context.Context, st *state.Store, b platformChannelBinding, scope string) bool {
 	if st == nil {
 		return false
 	}

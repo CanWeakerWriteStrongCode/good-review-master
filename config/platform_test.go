@@ -52,28 +52,28 @@ func TestPlatformSectionValidate(t *testing.T) {
 	}
 }
 
-func TestPlatformQQTaskEnabled校验(t *testing.T) {
+func TestPlatformChannelTaskEnabled校验(t *testing.T) {
 	invalid := []platformSection{
-		{Enabled: false, Runtime: "opensandbox", PublicBaseURL: "http://172.17.0.1:17090", QQTaskEnabled: true},
-		{Enabled: true, Runtime: "opensandbox", PublicBaseURL: "", QQTaskEnabled: true},
+		{Enabled: false, Runtime: "opensandbox", PublicBaseURL: "http://172.17.0.1:17090", ChannelTaskEnabled: true},
+		{Enabled: true, Runtime: "opensandbox", PublicBaseURL: "", ChannelTaskEnabled: true},
 	}
 	for i, c := range invalid {
 		s := c
 		s.BasePath = "/v1"
 		s.SetDefaults()
 		if err := s.Validate(); err == nil {
-			t.Fatalf("case %d qq_task_enabled 配置不合法应报错：%+v", i, c)
+			t.Fatalf("case %d channel_task_enabled 配置不合法应报错：%+v", i, c)
 		}
 	}
-	ok := platformSection{Enabled: true, Runtime: "opensandbox", PublicBaseURL: "http://172.17.0.1:17090", QQTaskEnabled: true}
+	ok := platformSection{Enabled: true, Runtime: "opensandbox", PublicBaseURL: "http://172.17.0.1:17090", ChannelTaskEnabled: true}
 	ok.SetDefaults()
 	if err := ok.Validate(); err != nil {
-		t.Fatalf("合法 qq_task_enabled 配置未通过：%v", err)
+		t.Fatalf("合法 channel_task_enabled 配置未通过：%v", err)
 	}
-	if ok.QQTaskImage != defaultPlatformQQTaskImage {
-		t.Fatalf("qq_task_image 默认值不符：%q", ok.QQTaskImage)
+	if ok.ChannelTaskImage != defaultPlatformChannelTaskImage {
+		t.Fatalf("channel_task_image 默认值不符：%q", ok.ChannelTaskImage)
 	}
-	if got := ok.convert().QQTaskImage; got != defaultPlatformQQTaskImage {
-		t.Fatalf("convert 未透传 QQTaskImage：%q", got)
+	if got := ok.convert().ChannelTaskImage; got != defaultPlatformChannelTaskImage {
+		t.Fatalf("convert 未透传 ChannelTaskImage：%q", got)
 	}
 }

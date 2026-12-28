@@ -74,8 +74,8 @@ try {
   $PluginUri = [Uri]$PluginURL
   if ($PluginUri.Port -gt 0) { $PluginPort = $PluginUri.Port }
 } catch {}
-$HealthURL = "$PluginURL/qq/health"
-$ShutdownURL = "$PluginURL/qq/shutdown"
+$HealthURL = "$PluginURL/channel/health"
+$ShutdownURL = "$PluginURL/channel/shutdown"
 
 if ([string]::IsNullOrWhiteSpace($Harness)) {
   $Harness = [guid]::NewGuid().ToString("N")
@@ -165,7 +165,7 @@ function Wait-HarnessOffline([int]$TimeoutSec = 10) {
   return (-not (Test-HarnessOnline))
 }
 
-# 手动重启：先停掉在线 DSH（优先 /qq/shutdown，超时则按监听端口结束进程树），
+# 手动重启：先停掉在线 DSH（优先 /channel/shutdown，超时则按监听端口结束进程树），
 # 然后继续走更新 profile 插件 + 拉起的流程。
 function Stop-RunningHarness {
   if (-not (Test-HarnessOnline)) {
@@ -178,7 +178,7 @@ function Stop-RunningHarness {
     if (-not [string]::IsNullOrWhiteSpace($Harness)) { $headers["Authorization"] = "Bearer $Harness" }
     Invoke-WebRequest -UseBasicParsing -Uri $ShutdownURL -Method Post -Headers $headers -TimeoutSec 3 | Out-Null
   } catch {
-    Write-Host "[start_harness] /qq/shutdown 调用失败：$($_.Exception.Message)" -ForegroundColor Yellow
+    Write-Host "[start_harness] /channel/shutdown 调用失败：$($_.Exception.Message)" -ForegroundColor Yellow
   }
   if (Wait-HarnessOffline 10) { return }
 

@@ -57,7 +57,7 @@
 
 **good-review 以后作为外接租户插件的映射方式**
 - 标签：`tenant_id = "gr:<project_id>"`（项目维度）或 `"gr:ws:<workspace_id>"`（群窗口维度）。
-- `external_ref`：沿用 `"qq:<ws>:<group>"` 或业务任务 ID，与现有 `qq_task_enabled` 桥接天然衔接；`pst_` 群级 scope 已证明「业务侧绑定标签 + 最小权限工具集」可行。
+- `external_ref`：沿用 `"qq:<ws>:<group>"` 或业务任务 ID，与现有 `channel_task_enabled` 桥接天然衔接；`pst_` 群级 scope 已证明「业务侧绑定标签 + 最小权限工具集」可行。
 - 接入链路：good-review 后端作为网关持有网关级 API Key（或使用方每个业务线发一把标签受限 Key）→ 校验本系统用户对某项目/群的权限 → 调 `/v1/sessions`、`/v1/sessions/{id}/runs`、`/v1/sessions/{id}/dsh-ticket` → 将短期聊天 URL 或 SSE 流转发给自己的终端用户。
 
 ## 2. 分期总览
@@ -113,7 +113,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 **目标**：外部调用方用 API 创建一个 Session、发一个 Run、通过 SSE 收到事件并结束，底层跑在现有本地 harness 上。
 
 **关键设计（P1 spike 已验证可行）**
-- **Run 投递通道（结论：可行，无需降级）**：DSH 插件上下文已支持 `ctx.agents.create({sessionId, meta})`、`ctx.agents.resume({resumeSessionId})`、`ctx.agents.get(id)`，向会话投递用户消息用 `agent.followup(createUserMessage({content, source:{kind:'user'}}))`（现有 `plugins/superagent` 的 `/qq/inbound` 就是这么做的，见 `index.js`）。P1 只需在插件侧增加平台 Run 桥接（插件 HTTP 入口新增 `/platform/inbound` 供控制面投递 Run，或插件轮询 `/internal/platform/runs/pending`），再监听 DSH 会话消息/轮次结束事件把 `message.delta`、`run.completed` 回传控制面 `/internal/platform/runs/{id}/events`。
+- **Run 投递通道（结论：可行，无需降级）**：DSH 插件上下文已支持 `ctx.agents.create({sessionId, meta})`、`ctx.agents.resume({resumeSessionId})`、`ctx.agents.get(id)`，向会话投递用户消息用 `agent.followup(createUserMessage({content, source:{kind:'user'}}))`（现有 `plugins/superagent` 的 `/channel/inbound` 就是这么做的，见 `index.js`）。P1 只需在插件侧增加平台 Run 桥接（插件 HTTP 入口新增 `/platform/inbound` 供控制面投递 Run，或插件轮询 `/internal/platform/runs/pending`），再监听 DSH 会话消息/轮次结束事件把 `message.delta`、`run.completed` 回传控制面 `/internal/platform/runs/{id}/events`。
 - **本地模式边界**：`LocalProcessProvider` 包装现有单 DSH 进程（`harness.Manager`），Session 在平台侧有独立记录与工作目录映射，但计算资源共享；真正的每会话隔离在 P4。
 
 **任务清单**
@@ -299,7 +299,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 
 | 风险/决策 | 影响期 | 应对 |
 |---|---|---|
-| DSH 插件 API 能否被平台侧驱动投递 Run | P1 | ✅ spike 已确认可行：`ctx.agents.create/resume/get` + `agent.followup`（现有 `/qq/inbound` 已使用） |
+| DSH 插件 API 能否被平台侧驱动投递 Run | P1 | ✅ spike 已确认可行：`ctx.agents.create/resume/get` + `agent.followup`（现有 `/channel/inbound` 已使用） |
 | 本地单 DSH 进程多 Session 共享 | P1-P3 | 文档明确为本地模式限制；隔离靠 P4 远程沙箱 |
 | 首个远程沙箱后端选型与 Docker/K8s 现状 | P4 | 先用 OpenSandbox Docker runtime（无需 K8s）快速验证；规模化再切 K8s runtime / agent-sandbox；Provider 抽象隔离 |
 | 沙箱出网与模型 API key 放置 | P4 | 默认只放短期/受限 key 或走 LLM Gateway；出站白名单 |

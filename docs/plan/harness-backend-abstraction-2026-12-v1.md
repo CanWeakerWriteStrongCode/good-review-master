@@ -103,8 +103,8 @@ b, err := backend.New(backend.Options{Name: cfg.Platform.Runtime, ...})
   - `WebUIAccessor` 提供 `Port() int`（DSH Web 端口，当前 3080）与 `FetchLaunchToken(ctx, provider, id)`（Exec 读取 `/tmp/harness-dsh.log` 尾部并用正则提取最后一个 token）。`SandboxBackend` 在 `Capabilities().WebUI` 为真时返回 `dshWebUI{}`，`LocalBackend` 返回 nil。
   - `platform_dsh_ui.go` 不再硬编码端口与 token 日志提取，统一通过 `webUI := be.WebUI()` 获取；票据/Cookie 会话保持、`<base>` 重写、Host/Origin 重写等 HTTP 反代协议逻辑仍留在 `platform_dsh_ui.go`（属于浏览器↔DSH Web 协议适配，不属于后端生命周期）。
 - [x] runtime 校验去硬编码：
-  - `config/section_platform.go` 不再写死 `local|opensandbox`，只校验 `platform.runtime` 是合法标识符（字母/数字/下划线/连字符）；`qq_task_enabled` 只校验 `enabled` 与 `public_base_url` 非空。
-  - `app/build.go` 启动时执行 `validatePlatformRuntime`：当 `platform.enabled=true` 时，校验 `platformbackend.Known(runtime)`（已注册后端），且 `qq_task_enabled=true` 时校验 `StaticCapabilities` 具备 `MultiSession && PullMode`。之所以放在 app 层而非 config 包，是因为 `config` 若 import `platform/backend` 会经 `session → state → config` 形成循环依赖。
+  - `config/section_platform.go` 不再写死 `local|opensandbox`，只校验 `platform.runtime` 是合法标识符（字母/数字/下划线/连字符）；`channel_task_enabled` 只校验 `enabled` 与 `public_base_url` 非空。
+  - `app/build.go` 启动时执行 `validatePlatformRuntime`：当 `platform.enabled=true` 时，校验 `platformbackend.Known(runtime)`（已注册后端），且 `channel_task_enabled=true` 时校验 `StaticCapabilities` 具备 `MultiSession && PullMode`。之所以放在 app 层而非 config 包，是因为 `config` 若 import `platform/backend` 会经 `session → state → config` 形成循环依赖。
   - 注册表升级为 `Register(name, staticCaps, builder)` 并新增 `StaticCapabilities(name)` 与 `Names()`（排序返回已注册后端名）。
 
 ### 后续扩展指引（原「第三期」，新增后端时再做，非排期任务）

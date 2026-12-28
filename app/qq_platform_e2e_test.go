@@ -256,7 +256,7 @@ func TestQQ平台真实OpenSandbox群任务全链路(t *testing.T) {
 			PublicBaseURL: fmt.Sprintf("http://172.17.0.1:%d", webPort),
 			Runtime:       "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: osbKey,
 			SandboxImage: "good-review/harness-sandbox:latest", SandboxTTLSeconds: 600,
-			QQTaskEnabled: true, QQTaskImage: "good-review/harness-sandbox:latest",
+			ChannelTaskEnabled: true, ChannelTaskImage: "good-review/harness-sandbox:latest",
 		},
 	}
 	cfg.Database = testutil.Database(t)
@@ -390,7 +390,7 @@ func TestQQ平台真实OpenSandbox群任务全链路(t *testing.T) {
 	if !probeOK {
 		t.Fatalf("SSH 反向隧道未就绪：stdout=%s stderr=%s", tunStdout.String(), tunStderr.String())
 	}
-	bridge := newPlatformQQTaskBridge(cfgSnap, mgr, webSrv.PlatformSessionServiceForApp)
+	bridge := newQQChannelTaskBridge(cfgSnap, mgr, webSrv.PlatformSessionServiceForApp)
 	externalRef := "qq:" + wsID + ":" + groupID
 
 	runOnce := func(msgID string, timeout time.Duration) (state.PlatformRun, string) {

@@ -4,8 +4,8 @@
  * 职责（MVP）：
  *   1. 每个 (workspace_id, group_id) 对应一个长期根 Session（harness 里的一个窗口），
  *      sessionId 回写 Go 的 group_settings.harness_session_id；启动时从 Go 拉回映射。
- *   2. HTTP 回环入口：/qq/inbound 把任务指令投进根会话（followup），/qq/cancel 取消子代理，
- *      /qq/health 返回映射状态。
+ *   2. HTTP 回环入口：/channel/inbound 把任务指令投进根会话（followup），/channel/cancel 取消子代理，
+ *      /channel/health 返回映射状态。
  *   3. super agent 工具：send_group_message / dispatch_task / revise_task / approve_task /
  *      cancel_task / list_tasks / get_task；子代理通过内嵌 MCP（good-review）读项目知识文件。
  *
@@ -15,11 +15,11 @@
  *   GOOD_REVIEW_PLUGIN_PORT     插件 HTTP 回环端口（默认 19300）
  *   GOOD_REVIEW_SESSION_CWD     根会话工作目录（默认 process.cwd()）
  *   GOOD_REVIEW_OUTBOX_FILE     离线结果队列文件（默认 <SESSION_CWD>/superagent-outbox.json）
- *   GOOD_REVIEW_PLUGIN_BUILD    启动时注入的插件内容指纹（/qq/health 返回，供主程序判断在线实例是否最新）
+ *   GOOD_REVIEW_PLUGIN_BUILD    启动时注入的插件内容指纹（/channel/health 返回，供主程序判断在线实例是否最新）
  *
  * 断线与补发：good-review 项目关闭期间，插件把需要回调项目的写请求（发群消息、任务台账同步、
  * 任务事件、会话映射）落到本地 outbox 队列并持久化；子代理完成的结果照常记录。项目重新启动后，
- * 插件探测到 /internal/qq/health 恢复即按顺序补发，同时刷新群窗口映射。
+ * 插件探测到 /internal/channel/health 恢复即按顺序补发，同时刷新群窗口映射。
  */
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -214,7 +214,7 @@ function formatClock(ts) {
   }
 }
 
-// 把 Go 随 /qq/inbound 带来的前 N 条群聊整理成纯文本上下文，只给 super agent 根会话看。
+// 把 Go 随 /channel/inbound 带来的前 N 条群聊整理成纯文本上下文，只给 super agent 根会话看。
 // 每条一行：[消息短号] 时间 发送人(成员短号)：正文（回复 m<id>；图片/文件摘要）。
 function formatRecentMessages(items) {
   if (!Array.isArray(items)) return ''
@@ -262,8 +262,8 @@ export function apply(ctx) {
   const platformSessions = new Map()
   /** 平台 dshSessionId → platformSessionId（供 session/event 全局钩子路由） */
   const platformByHarnessId = new Map()
-  /** QQ 根会话 dshSessionId → { platformSessionId, runId }（QQ 平台模式：根会话首轮结束回写平台 Run 终态） */
-  const qqPlatformRuns = new Map()
+  /** 渠道根会话 dshSessionId → { platformSessionId, runId }（渠道平台模式：根会话首轮结束回写平台 Run 终态） */
+  const channelPlatformRuns = new Map()
   /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
   const taskCache = new Map()
   const sessionCwd = path.resolve(envString('GOOD_REVIEW_SESSION_CWD', process.cwd()))
@@ -346,7 +346,7 @@ export function apply(ctx) {
   // 发群消息特有的业务失败：Go 在线但 OneBot 出站失败返回 502，明确报错给模型，
   // 不入离线队列（否则会一直重试并挡住后面的会话映射/任务结果补发）。
   function isSendBusinessFailure(pathName, error) {
-    return pathName === '/internal/qq/send' && error?.goStatus === 502
+    return pathName === '/internal/channel/send' && error?.goStatus === 502
   }
 
   /** 统一出口：记录 good-review 是否离线；瞬时错误带 goTransient 标记供上层决定是否入队。 */
@@ -475,7 +475,7 @@ export function apply(ctx) {
   async function probeAndFlush() {
     if (flushing || closing) return
     try {
-      await rawGoRequest('/internal/qq/health', { signal: timeoutSignal(3000) })
+      await rawGoRequest('/internal/channel/health', { signal: timeoutSignal(3000) })
     } catch {
       goOffline = true
       return
@@ -561,7 +561,7 @@ export function apply(ctx) {
 
   async function goSettings(workspaceId, groupId) {
     const settings = await goRequest(
-      `/internal/qq/settings?workspace_id=${encodeURIComponent(workspaceId)}&group_id=${encodeURIComponent(groupId)}`,
+      `/internal/channel/settings?workspace_id=${encodeURIComponent(workspaceId)}&group_id=${encodeURIComponent(groupId)}`,
     )
     return settings
   }
@@ -841,7 +841,7 @@ export function apply(ctx) {
     if (ws !== undefined) await attachSessionToWorkspace(ws, sessionId, '根会话')
     setTitle(handle.agent, mapping)
     try {
-      const saved = await goWrite('/internal/qq/session', {
+      const saved = await goWrite('/internal/channel/session', {
         body: { workspace_id: workspaceId, group_id: groupId, session_id: sessionId },
         dedupeKey: `session:${workspaceId}:${groupId}`,
         label: '会话映射',
@@ -857,7 +857,7 @@ export function apply(ctx) {
 
   async function restoreMappings() {
     try {
-      const data = await goRequest('/internal/qq/sessions')
+      const data = await goRequest('/internal/channel/sessions')
       for (const row of data.sessions ?? []) {
         const key = groupKey(row.workspace_id, row.group_id)
         const prev = byGroup.get(key)
@@ -936,7 +936,7 @@ export function apply(ctx) {
       } else {
         mentionRef = memberRefArg(mentionRaw)
       }
-      const sent = await goWrite('/internal/qq/send', {
+      const sent = await goWrite('/internal/channel/send', {
         method: 'POST',
         body: {
           workspace_id: mapping.workspace_id,
@@ -1979,8 +1979,20 @@ export function apply(ctx) {
     writeFileAtomicLocal(path.join(windowDir, 'knowledge', 'manifest.json'), JSON.stringify(data, null, 2) + '\n')
   }
 
-  /** QQ 群任务投递共用处理：HTTP /qq/inbound 与平台轮询（kind=qq_task）共用，保留完整 Super Agent 逻辑。 */
-  async function handleQQInboundBody(body, platformRun = null) {
+  /**
+   * 通用渠道任务投递入口：HTTP /channel/inbound 与平台轮询（kind=channel_task）共用。
+   * 按渠道名分发到具体渠道适配器；当前已接入 qq。
+   */
+  async function handleChannelInboundBody(body, platformRun = null, channel = '') {
+    const channelName = String(channel || body?.channel || '').trim()
+    if (channelName === 'qq') {
+      return await handleQQChannelInboundBody(body, platformRun)
+    }
+    return { status: 400, body: { accepted: false, error: `不支持的渠道：${channelName || '(空)'}` } }
+  }
+
+  /** QQ 渠道群任务投递处理：由通用 /channel/inbound 与平台轮询（kind=channel_task, channel=qq）分发而来。 */
+  async function handleQQChannelInboundBody(body, platformRun = null) {
     const workspaceId = String(body.workspace_id ?? '').trim()
     const groupId = String(body.group_id ?? '').trim()
     const text = String(body.text ?? '').trim()
@@ -2012,7 +2024,7 @@ export function apply(ctx) {
       return { status: 500, body: { accepted: false, error: '根会话不可用' } }
     }
     if (platformRun !== null) {
-      const existing = qqPlatformRuns.get(mapping.session_id)
+      const existing = channelPlatformRuns.get(mapping.session_id)
       if (existing !== undefined && existing.runId !== platformRun.runId) {
         return { status: 409, body: { accepted: false, error: '群根会话上一轮平台任务尚未结束' } }
       }
@@ -2022,7 +2034,7 @@ export function apply(ctx) {
         ctx.logger?.warn?.(`superagent: 同步群资料索引到沙箱失败（不阻断任务）：${String(error?.message ?? error)}`)
       }
       // 先登记映射再 followup：避免极快结束的 turn 在映射建立前触发 turn/end 漏报平台 Run 终态。
-      qqPlatformRuns.set(mapping.session_id, {
+      channelPlatformRuns.set(mapping.session_id, {
         platformSessionId: platformRun.platformSessionId,
         runId: platformRun.runId,
       })
@@ -2075,7 +2087,7 @@ export function apply(ctx) {
         source: { kind: 'user' },
       }))
     } catch (error) {
-      if (platformRun !== null) qqPlatformRuns.delete(mapping.session_id)
+      if (platformRun !== null) channelPlatformRuns.delete(mapping.session_id)
       throw error
     }
     return { status: 200, body: { accepted: true, session_id: mapping.session_id } }
@@ -2134,17 +2146,20 @@ export function apply(ctx) {
       })
       if (data?.claimed && data?.run_id) {
         try {
-          if (data.kind === 'qq_task') {
+          if (data.kind === 'channel_task') {
             const inputObj = data.input && typeof data.input === 'object' ? data.input : {}
-            const qqBody = inputObj.qq && typeof inputObj.qq === 'object' ? inputObj.qq : {}
-            const out = await handleQQInboundBody(qqBody, { platformSessionId, runId: data.run_id })
+            const channel = String(inputObj.channel ?? '').trim()
+            const channelBody = inputObj.channel_payload && typeof inputObj.channel_payload === 'object'
+              ? inputObj.channel_payload
+              : {}
+            const out = await handleChannelInboundBody(channelBody, { platformSessionId, runId: data.run_id }, channel)
             if (out.status !== 200) {
               await goWrite('/internal/platform/events', {
                 body: {
                   session_id: platformSessionId, run_id: data.run_id,
-                  type: 'run.failed', error: out.body?.error ?? 'QQ 任务投递失败',
+                  type: 'run.failed', error: out.body?.error ?? '渠道任务投递失败',
                 },
-                label: 'QQ 平台任务领取投递失败',
+                label: '渠道平台任务领取投递失败',
               }).catch(() => {})
             }
             return
@@ -2185,7 +2200,7 @@ export function apply(ctx) {
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-      if (req.method === 'GET' && url.pathname === '/qq/health') {
+      if (req.method === 'GET' && url.pathname === '/channel/health') {
         sendJson(res, 200, {
           ok: true,
           plugin: name,
@@ -2205,19 +2220,19 @@ export function apply(ctx) {
         sendJson(res, 401, { error: 'unauthorized' })
         return
       }
-      if (req.method === 'POST' && url.pathname === '/qq/shutdown') {
+      if (req.method === 'POST' && url.pathname === '/channel/shutdown') {
         // 供手动重启脚本（scripts/start_harness.ps1 -Restart）停掉当前实例后再更新插件并拉起。
         sendJson(res, 200, { ok: true, shuttingDown: true, build: pluginBuild })
         setTimeout(() => process.exit(0), 100)
         return
       }
-      if (req.method === 'POST' && url.pathname === '/qq/inbound') {
+      if (req.method === 'POST' && url.pathname === '/channel/inbound') {
         const body = await readBody(req)
-        const out = await handleQQInboundBody(body)
+        const out = await handleChannelInboundBody(body)
         sendJson(res, out.status, out.body)
         return
       }
-      if (req.method === 'POST' && url.pathname === '/qq/cancel') {
+      if (req.method === 'POST' && url.pathname === '/channel/cancel') {
         const body = await readBody(req)
         const taskId = String(body.task_id ?? '').trim()
         const record = activations.get(taskId)
@@ -2304,7 +2319,7 @@ export function apply(ctx) {
       const mapping = bySession.get(sessionId)
       if (state !== undefined && !state.calledSend && state.text !== '' && mapping !== undefined) {
         ctx.logger?.info?.(`superagent: 根会话 ${sessionId} 本轮没有调用 send_group_message，自动把结论发回群`)
-        void goWrite('/internal/qq/send', {
+        void goWrite('/internal/channel/send', {
           method: 'POST',
           body: {
             workspace_id: mapping.workspace_id,
@@ -2317,18 +2332,18 @@ export function apply(ctx) {
           ctx.logger?.warn?.(`superagent: 群回复兜底失败：${String(error?.message ?? error)}`)
         })
       }
-      // QQ 平台模式：根会话首轮 turn 结束即把对应平台 Run 置为终态（后续由子代理回调触发的轮次继续走 QQ 工具/群消息汇报）。
-      const qqRun = qqPlatformRuns.get(sessionId)
-      if (qqRun !== undefined) {
-        qqPlatformRuns.delete(sessionId)
+      // 渠道平台模式：根会话首轮 turn 结束即把对应平台 Run 置为终态（后续由子代理回调触发的轮次继续走渠道工具/群消息汇报）。
+      const channelRun = channelPlatformRuns.get(sessionId)
+      if (channelRun !== undefined) {
+        channelPlatformRuns.delete(sessionId)
         const turnError = event.data?.error ? String(event.data?.error?.message ?? event.data?.error) : ''
         void goWrite('/internal/platform/events', {
           body: turnError !== ''
-            ? { session_id: qqRun.platformSessionId, run_id: qqRun.runId, type: 'run.failed', error: turnError, harness_session_id: sessionId }
-            : { session_id: qqRun.platformSessionId, run_id: qqRun.runId, type: 'run.completed', text: state?.text ?? '', harness_session_id: sessionId },
-          dedupeKey: `qq-platform-end:${qqRun.runId}`,
-          label: turnError !== '' ? 'QQ 平台任务失败事件' : 'QQ 平台任务完成事件',
-        }).catch(error => ctx.logger?.warn?.(`superagent: QQ 平台任务终态回传失败：${String(error?.message ?? error)}`))
+            ? { session_id: channelRun.platformSessionId, run_id: channelRun.runId, type: 'run.failed', error: turnError, harness_session_id: sessionId }
+            : { session_id: channelRun.platformSessionId, run_id: channelRun.runId, type: 'run.completed', text: state?.text ?? '', harness_session_id: sessionId },
+          dedupeKey: `channel-platform-end:${channelRun.runId}`,
+          label: turnError !== '' ? '渠道平台任务失败事件' : '渠道平台任务完成事件',
+        }).catch(error => ctx.logger?.warn?.(`superagent: 渠道平台任务终态回传失败：${String(error?.message ?? error)}`))
       }
     }
   }

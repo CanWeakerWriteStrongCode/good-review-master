@@ -21,7 +21,7 @@ type EnvOptions struct {
 	MCPToken     string // 内嵌 MCP Bearer token
 	AgentPreset  string // 根会话/子代理使用的 agent preset 名
 	OutboxFile   string // 插件离线队列持久化文件（项目关闭期间暂存待补发结果）
-	PluginBuild  string // 插件源码内容指纹（在线实例 /qq/health 返回该值，供启动时判断是否需要更新）
+	PluginBuild  string // 插件源码内容指纹（在线实例 /channel/health 返回该值，供启动时判断是否需要更新）
 	SandboxMode  string // DSH 会话沙箱模式（DSH_PERMISSION_MODE：read-only/workspace-write/danger-full-access）
 }
 

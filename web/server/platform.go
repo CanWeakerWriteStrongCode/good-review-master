@@ -339,7 +339,7 @@ func (s *Server) handleInternalPlatformClaimRun(c *gin.Context) {
 	})
 }
 
-// PlatformSessionServiceForApp 供 app 层（如 QQ 任务平台桥接）获取共享的平台会话服务。
+// PlatformSessionServiceForApp 供 app 层（如通讯平台渠道任务桥接）获取共享的平台会话服务。
 func (s *Server) PlatformSessionServiceForApp() (*platformsession.Service, error) {
 	st := s.platformStoreRef()
 	if st == nil || !s.cfg().Platform.Enabled {
@@ -348,16 +348,16 @@ func (s *Server) PlatformSessionServiceForApp() (*platformsession.Service, error
 	return s.getPlatformService(st), nil
 }
 
-// VerifyPlatformMCPToken 校验平台会话短期 pst_ 令牌（用于内嵌 MCP 允许 QQ 群沙箱访问）。
-// 仅开放绑定了 QQ 群窗口元数据且未停止的平台会话令牌；普通平台会话没有群窗口知识权限。
+// VerifyPlatformMCPToken 校验平台会话短期 pst_ 令牌（用于内嵌 MCP 允许渠道群沙箱访问）。
+// 仅开放绑定了渠道群窗口元数据且未停止的平台会话令牌；普通平台会话没有群窗口知识权限。
 func (s *Server) VerifyPlatformMCPToken(rawToken string) bool {
-	_, ok := s.platformQQBindingForToken(context.Background(), strings.TrimSpace(rawToken))
+	_, ok := s.platformChannelBindingForToken(context.Background(), strings.TrimSpace(rawToken))
 	return ok
 }
 
 // VerifyPlatformMCPScope 供内嵌 MCP 校验 pst_ 令牌调用工具时传入的 scope（r<id>/t<id>）属于其绑定群窗口。
 func (s *Server) VerifyPlatformMCPScope(rawToken, scope string) bool {
-	b, ok := s.platformQQBindingForToken(context.Background(), strings.TrimSpace(rawToken))
+	b, ok := s.platformChannelBindingForToken(context.Background(), strings.TrimSpace(rawToken))
 	if !ok {
 		return false
 	}
