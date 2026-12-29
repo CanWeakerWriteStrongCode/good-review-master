@@ -323,46 +323,8 @@ mcp:
         DEFAULT_SEARCH_ENGINE: "bing"
         MCP_TOOL_FETCH_WEB_NAME: "<disabled>"
 
-# ===== DeepSeek harness 对接 =====
-# 启用后，主程序启动时会自动把 plugins/superagent 装进 harness 的 web profile，
-# 同步项目 API key / 内嵌 MCP 地址与 token / 内部回调 token，并拉起 DeepSeek harness；
-# 主程序退出时保留 harness 继续运行（下次启动直接复用）。harness_token 在 secret.yaml。
-harness:
-  enabled: true
-  # 启动主程序时是否自动拉起 harness（false = 只启用内部接口与 MCP，需自己手动启动）
-  # 启动主程序时自动拉起 DeepSeek harness：已有在线实例直接复用（不自动比较插件指纹、不重启，避免打断长期会话/工作区）；
-  # 不在线时才按需安装/更新 profile 插件并拉起。主程序退出时保留 harness 继续运行，下次启动继续复用。
-  # 需要更新插件并重启 DSH 时手动运行 restart_harness.bat（或 scripts/start_harness.ps1 -Restart）。
-  auto_start: true
-  # 启动的 dsh profile 名（默认 web）
-  profile: "web"
-  # 根会话/子代理使用的 agent preset（minimal 工具少、上下文占用小；默认 minimal）
-  agent_preset: "minimal"
-  # 内嵌 MCP 固定监听地址（harness 的 mcp-client 指向 http://<addr>/mcp）
-  # 本地 harness 默认 127.0.0.1 即可；云 harness / 跨机访问需改为可达地址（如 0.0.0.0:19100），
-  # 同时务必配置下方非空 mcp_builtin_token 启用 Bearer 鉴权，公网环境建议经反向代理走 HTTPS。
-  mcp_listen_addr: "127.0.0.1:19100"
-  # harness 插件（superagent）的回环入口，Go 通过 POST /channel/inbound 投递任务指令
-  plugin_url: "http://127.0.0.1:19300"
-  # 注入 DSH_PERMISSION_MODE 的会话沙箱模式：read-only / workspace-write / danger-full-access。
-  # 按平台分别配置；Linux 默认 workspace-write（macOS 等非 Windows 也取 linux 配置），
-  # Windows 上 workspace-write 要给工作区目录写 ACL（含完整性标签），需要 SeSecurityPrivilege——
-  # 未提权的主程序拉起 DSH 时必然失败，pwsh 等执行工具全部不可用，因此 Windows 默认 danger-full-access。
-  # 也兼容旧的单值写法 sandbox_mode: "danger-full-access"（同时作用于两个平台）。
-  sandbox_mode:
-    windows: "danger-full-access"
-    linux: "workspace-write"
-  # harness 项目工作区根目录（默认 data/superagent-sessions，相对路径按程序工作目录解析）：
-  #   projects/<workspace_id>/<project_id>/<group_id>/  群窗口会话 cwd（workspace-write 可写区）
-  #     code/      repo_url 的 git 工作副本（按窗口独立同步）
-  #     output/    任务产物
-  #     knowledge/ Go 同步的资料区（files/ images/ docs/ manifest.json .sync.json，只读约定）
-  #   同一项目的不同群/机器人窗口完全隔离；未关联项目的群按 groups/<workspace_id>_<group_id>/ 兜底。
-  #   插件环境变量 HARNESS_HUB_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
-  workspace_root: "data/superagent-sessions"
-
-# ===== 云 Harness 平台 API（实验） =====
-# 默认关闭：不挂载 /v1 路由，不影响现有机器人与本地 harness。
+# ===== 云 Harness 平台 API（/v1）、OpenSandbox 远程沙箱与 Harness (DSH) 对接 =====
+# 默认 platform.enabled=false：不挂载 /v1 路由，不影响现有机器人与本地 harness。
 # 开启后挂载 /v1（默认 JWT 鉴权与面板同源 JWT_SECRET），并 seed 默认租户/默认 App。
 platform:
   enabled: false
@@ -370,7 +332,8 @@ platform:
   base_path: "/v1"
   default_tenant: "default"
   default_app: "good-review"
-  # 沙箱/外部接入方访问控制面的公开基地址（可选，如 https://harness.example.com）
+  # 沙箱/外部接入方访问控制面的公开基地址（可选，如 https://harness.example.com；
+  # 沙箱内插件回连控制面用；channel_task_enabled=true 时必填且沙箱可达）
   public_base_url: ""
   # 计算面运行时：local（本地单 DSH 进程 + 目录，默认）| opensandbox（OpenSandbox 远程沙箱）
   runtime: "local"
@@ -379,6 +342,7 @@ platform:
   opensandbox_api_key: ""
   # 未指定模板时的默认沙箱镜像；生产应换成内置 DSH + 插件的 harness 镜像（alpine 仅适合 Provider 冒烟）
   sandbox_image: "alpine:latest"
+  # 沙箱默认存活时间（秒）；到期由 OpenSandbox server 自动回收
   sandbox_ttl_seconds: 1800
   # 历史凭据加密口令列表（仅当轮换 secret.yaml 的 credential_encryption_key 后需要解密/重加密旧密文时填写，轮换完成后清空）：
   # 通过 POST /api/platform/secrets/rotate 可将存量密文重加密为新主口令。
@@ -391,6 +355,43 @@ platform:
   channel_task_template_id: ""
   # 未指定模板时的通讯平台沙箱镜像（必须内置 DSH 与 superagent 插件）
   channel_task_image: "good-review/harness-sandbox:latest"
+
+  # ===== DeepSeek Harness (DSH) 对接配置 =====
+  # 规范位置为 platform.harness（旧顶层 harness 段已废弃，仅作兼容读取）。
+  # runtime: local / opensandbox 两种模式共用这段配置；harness_token 放 secret.yaml。
+  harness:
+    enabled: true
+    # 根会话/子代理使用的 agent preset：DSH 内置 standard/chat/ptc/minimal/cordis；
+    # minimal 工具少、上下文占用小（默认 minimal）。
+    agent_preset: "minimal"
+    # 内嵌 MCP 固定监听地址（harness 的 mcp-client 指向 http://<addr>/mcp）
+    # 本地 harness 默认 127.0.0.1 即可；跨机沙箱需可达地址（channel_task_enabled=true 时会自动按此端口监听 0.0.0.0，
+    # 并务必配置 secret.yaml 的非空 mcp_builtin_token 启用 Bearer 鉴权）。
+    mcp_listen_addr: "127.0.0.1:19100"
+    # harness 项目工作区根目录（默认 data/superagent-sessions，相对路径按程序工作目录解析）：
+    #   projects/<workspace_id>/<project_id>/<group_ref>/  群窗口会话 cwd（group_ref 为群短号 g<id>）
+    #     code/      repo_url 的 git 工作副本（按窗口独立同步）
+    #     output/    任务产物
+    #     knowledge/ Go 同步的资料区（files/ images/ manifest.json，只读约定）
+    #   插件环境变量 HARNESS_HUB_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
+    workspace_root: "data/superagent-sessions"
+
+    # 仅 runtime=local（本机单 DSH 进程）生效；runtime=opensandbox 时以下项不生效。
+    local:
+      # 启动主程序时是否自动拉起本地 DSH（false = 只启用内部接口与 MCP，需自己手动启动）
+      # 已有在线实例直接复用（不自动比较插件指纹、不重启）；不在线时才按需安装/更新 profile 插件并拉起；
+      # 主程序退出时保留本地 DSH 继续运行。需要更新插件并重启本地 DSH 时手动运行 restart_harness.bat。
+      auto_start: true
+      # 启动的 dsh profile 名（默认 web）
+      profile: "web"
+      # harness 插件（superagent）的回环入口，Go 通过 POST /channel/inbound 投递任务指令
+      plugin_url: "http://127.0.0.1:19300"
+      # 注入 DSH_PERMISSION_MODE 的会话沙箱模式：read-only / workspace-write / danger-full-access。
+      # Windows 上 workspace-write 需要 SeSecurityPrivilege（未提权会启动失败），默认 danger-full-access；
+      # Linux 默认 workspace-write。也兼容旧的单值写法 sandbox_mode: "danger-full-access"。
+      sandbox_mode:
+        windows: "danger-full-access"
+        linux: "workspace-write"
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。
