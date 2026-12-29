@@ -68,15 +68,7 @@ func Test真实OpenSandbox沙箱DSH网页代理全链路(t *testing.T) {
 	}
 	engine := gin.New()
 	srv.registerPlatformRoutes(engine)
-	api := engine.Group("/api")
-	api.Use(func(c *gin.Context) {
-		c.Next()
-		if len(c.Errors) > 0 && !c.Writer.Written() {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		}
-	})
-	api.Use(AuthMiddleware(jwtSecret))
-	srv.registerPlatformAdminRoutes(api)
+	srv.registerPlatformAPIRoutes(engine)
 
 	ts := httptest.NewServer(engine)
 	defer ts.Close()

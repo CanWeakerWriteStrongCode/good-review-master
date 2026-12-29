@@ -17,6 +17,9 @@
 
     <view class="header-right">
       <text class="header-title" v-if="title">{{ title }}</text>
+      <view class="platform-btn" @click="openPlatformConsole">
+        <text class="platform-text">{{ t('nav.cloudHarness') }}</text>
+      </view>
       <!-- 按钮显示的是「点下去会变成哪种语言」，当前语言从副标题就能看出来 -->
       <view class="locale-btn" @click="toggle">
         <text class="locale-text">{{ isZh ? 'EN' : '中文' }}</text>
@@ -45,6 +48,31 @@ function goBack() {
     // 直接打开这一页时栈里只有它自己，退回监控页兜底
     fail: () => uni.reLaunch({ url: '/pages/monitor/index' }),
   })
+}
+
+// 云 Harness 平台管理台是独立的 H5 页面（/platform-console/）。
+// 作用域必须由服务端签发：这里先用当前登录令牌换取固定 default / good-review 的一次性入口票据，
+// 再跳转到平台页，不在 URL 中携带可由客户端修改的 tenant_id / app_id。
+function openPlatformConsole() {
+  // #ifdef H5
+  const token = localStorage.getItem('good_review_token') || ''
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  fetch('/api/platform/console-ticket', { method: 'POST', headers, body: '{}' })
+    .then(async (resp) => {
+      const body = await resp.json().catch(() => null)
+      if (!resp.ok || !body || !body.url) {
+        const msg = (body && (body.error || body.message)) || `HTTP ${resp.status}`
+        throw new Error(msg)
+      }
+      window.location.href = body.url
+    })
+    .catch((e: unknown) => {
+      const fallback = t('nav.cloudHarnessOpenFail')
+      const msg = e instanceof Error && e.message ? `${fallback}: ${e.message}` : fallback
+      uni.showToast({ title: msg, icon: 'none' })
+    })
+  // #endif
 }
 </script>
 
@@ -156,6 +184,26 @@ function goBack() {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.platform-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.platform-btn:active {
+  background: rgba(255, 255, 255, 0.2);
+}
+.platform-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: #dbe7f2;
+  white-space: nowrap;
 }
 .locale-btn {
   min-width: 30px;

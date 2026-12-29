@@ -59,6 +59,8 @@ export default {
     projects: 'Projects',
     groups: 'Chats',
     messages: 'Messages',
+    cloudHarness: 'Cloud Harness',
+    cloudHarnessOpenFail: 'Failed to open Cloud Harness, please retry',
     brandSub: 'Dolphin Mind · Dashboard',
   },
 

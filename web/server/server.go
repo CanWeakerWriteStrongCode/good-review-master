@@ -68,6 +68,10 @@ type Server struct {
 	// 沙箱内 DSH Web UI 反向代理（/harness-ui/*，管理员 JWT/票据鉴权）。
 	dshMgrOnce sync.Once
 	dshMgr     *dshProxyManager
+
+	// 平台管理台应用作用域凭证（一次性票据 + scoped Cookie 签名密钥）。
+	platformConsoleAuthOnce sync.Once
+	platformConsoleAuthInst *platformConsoleAuth
 }
 
 // New 创建 Web 服务器实例。
@@ -123,6 +127,8 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 	s.registerGitProxyRoute(engine)
 	// 云 Harness 平台 API（/v1，随主程序始终挂载）
 	s.registerPlatformRoutes(engine)
+	// 平台管理端 API（/api/platform/*，独立鉴权：管理员 JWT 或应用作用域 Cookie）
+	s.registerPlatformAPIRoutes(engine)
 
 	// API 路由
 	apiGroup := engine.Group("/api")
@@ -161,8 +167,6 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 		apiGroup.GET("/groups", s.handleAPIGroups())
 		apiGroup.GET("/groups/:id", s.handleAPIMessages())
 		apiGroup.POST("/logout", handleLogout())
-		// 云 Harness 平台管理端接口（/api/platform/*，始终挂载，复用上方 AuthMiddleware）
-		s.registerPlatformAdminRoutes(apiGroup)
 
 		// 运行时诊断：恒定可用，不受 enable_pprof 影响。
 		// goroutine 概览走 runtime.Stack 自取，没有采样式开销，没必要跟着 pprof 一起关。

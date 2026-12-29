@@ -41,15 +41,8 @@ func TestP5管理端API配额限流停用与内嵌控制台(t *testing.T) {
 	srv.registerPlatformRoutes(srv.engine)
 	srv.registerHarnessInternalRoutes(srv.engine)
 
-	// 与 server.go 一致的 /api + AuthMiddleware 挂载方式（附带错误转 401 便于无 Locales 测试断言）
-	apiGroup := srv.engine.Group("/api", func(c *gin.Context) {
-		c.Next()
-		if len(c.Errors) > 0 {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		}
-	})
-	apiGroup.Use(AuthMiddleware(jwtSecret))
-	srv.registerPlatformAdminRoutes(apiGroup)
+	// 平台管理端接口使用独立鉴权分组（管理员 JWT 或应用作用域 Cookie）。
+	srv.registerPlatformAPIRoutes(srv.engine)
 
 	goSrv := httptest.NewServer(srv.engine)
 	defer goSrv.Close()

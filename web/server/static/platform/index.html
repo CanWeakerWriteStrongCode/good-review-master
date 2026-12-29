@@ -76,8 +76,9 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
 </head>
 <body>
 <header>
-  <h1>云 Harness 平台管理台 <span id="runtimeBadge" class="badge blue">加载中</span></h1>
+  <h1>云 Harness 平台管理台 <span id="runtimeBadge" class="badge blue">加载中</span> <span id="scopeBadge" class="badge amber hidden"></span></h1>
   <div class="auth-box">
+    <a id="backMainLink" href="/" style="color:var(--primary);text-decoration:none;font-weight:600;margin-right:6px">← 返回主管理面板</a>
     <button id="btnLoginToggle" class="sm">账号密码登录</button>
     <input id="tokenInput" type="password" placeholder="粘贴面板 JWT 或在此填入 Token" />
     <button id="btnSaveToken" class="primary">保存 Token</button>
@@ -109,10 +110,23 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
 
 <script>
 (function () {
-  const TOKEN_KEY = 'harness_admin_token';
-  let currentTab = 'overview';
+  // 与主管理面板共用同一份本地 JWT；兼容旧版平台管理台单独保存的 token。
+  // 该 token 仅在管理员全局模式（直接打开 /platform-console/）使用；
+  // 应用作用域（scoped）模式由服务端票据兑换的 HttpOnly Cookie 鉴权，绝不读取/上送本地管理员令牌。
+  const TOKEN_KEY = 'good_review_token';
+  const LEGACY_TOKEN_KEY = 'harness_admin_token';
+  const SCOPED_FLAG_KEY = 'platform_console_scoped_mode';
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialTab = (urlParams.get('tab') || '').trim();
+  let authMode = 'admin'; // admin | scoped | expired
+  let scopedScope = { tenant_id: '', app_id: '', expires_at: 0 };
   let auditCursor = 0;
   let selectedTenant = '';
+  let currentTab = viewsTabAllowed(initialTab) ? initialTab : 'overview';
+
+  function viewsTabAllowed(tab) {
+    return ['overview', 'tenants', 'keys', 'templates', 'quotas', 'sessions', 'webhooks', 'audit', 'usage'].indexOf(tab) >= 0;
+  }
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const esc = (v) => String(v === null || v === undefined ? '' : v)
@@ -120,7 +134,8 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
   const fmtTime = (sec) => sec ? new Date(sec * 1000).toLocaleString('zh-CN', { hour12: false }) : '-';
 
   function getToken() {
-    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || '';
+    return sessionStorage.getItem(LEGACY_TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) ||
+      localStorage.getItem(LEGACY_TOKEN_KEY) || '';
   }
   function setToken(t) {
     localStorage.setItem(TOKEN_KEY, t);
@@ -137,17 +152,29 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
 
   async function api(path, opts) {
     opts = opts || {};
-    const headers = { 'Authorization': 'Bearer ' + getToken() };
+    const headers = {};
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    // scoped 模式只靠浏览器自动携带的 HttpOnly Cookie，不附带本地管理员 JWT。
+    if (authMode === 'admin') {
+      const token = getToken();
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+    }
     const resp = await fetch('/api/platform' + path, {
       method: opts.method || 'GET',
       headers,
+      credentials: 'same-origin',
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
     const text = await resp.text();
     let data = null;
     try { data = JSON.parse(text); } catch (e) { /* non-JSON */ }
     if (!resp.ok) {
+      if (resp.status === 401 && authMode === 'scoped') {
+        showScopedExpired('应用作用域访问凭证已过期，请从主面板重新进入云 Harness');
+        const err = new Error('应用作用域访问凭证已过期，请从主面板重新进入云 Harness');
+        err.code = 'CONSOLE_SESSION_EXPIRED';
+        throw err;
+      }
       const msg = (data && (data.error || data.message)) || (text.slice(0, 200)) || ('HTTP ' + resp.status);
       throw new Error(resp.status + ' ' + msg);
     }
@@ -343,10 +370,13 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
     async sessions() {
       cleanupWorkbench();
       const qs = new URLSearchParams({ limit: '50', offset: '0' });
-      if ($('#sTenantFilter') && $('#sTenantFilter').value) qs.set('tenant_id', $('#sTenantFilter').value.trim());
-      if ($('#sStatusFilter') && $('#sStatusFilter').value) qs.set('status', $('#sStatusFilter').value);
-      const keepTenant = $('#sTenantFilter') ? $('#sTenantFilter').value : '';
+      const isScoped = authMode === 'scoped';
+      const keepTenant = isScoped ? scopedScope.tenant_id : ($('#sTenantFilter') ? $('#sTenantFilter').value.trim() : '');
+      const keepApp = isScoped ? scopedScope.app_id : ($('#sAppFilter') ? $('#sAppFilter').value.trim() : '');
       const keepStatus = $('#sStatusFilter') ? $('#sStatusFilter').value : '';
+      if (keepTenant) qs.set('tenant_id', keepTenant);
+      if (keepApp) qs.set('app_id', keepApp);
+      if (keepStatus) qs.set('status', keepStatus);
       const res = await api('/sessions?' + qs.toString());
       const items = res.items || [];
       const root = $('#content');
@@ -358,9 +388,16 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
         }
         return '<span class="badge">API/SDK</span> <span class="mono" title="' + esc(s.session_key || '') + '">' + esc(s.session_key || '-') + '</span>';
       };
+      const scopeNote = isScoped
+        ? '<span class="badge amber">固定范围：' + esc(scopedScope.tenant_id) + ' / ' + esc(scopedScope.app_id) + '</span> '
+        : '';
+      const tenantAttrs = isScoped ? ' readonly title="由服务端凭证固定"' : '';
+      const appAttrs = isScoped ? ' readonly title="由服务端凭证固定"' : '';
       root.innerHTML =
         '<div class="panel"><h3>云 Harness 列表（共 ' + (res.total || 0) + ' 个，显示最近 50 个）<span><button id="btnSRefresh" class="sm">刷新列表</button></span></h3>' +
-        '<div class="form-row"><label>tenant_id <input id="sTenantFilter" value="' + esc(keepTenant) + '" placeholder="全部"/></label>' +
+        '<div class="form-row">' + scopeNote +
+        '<label>tenant_id <input id="sTenantFilter" value="' + esc(keepTenant) + '" placeholder="全部"' + tenantAttrs + '/></label>' +
+        '<label>app_id <input id="sAppFilter" value="' + esc(keepApp) + '" placeholder="全部"' + appAttrs + '/></label>' +
         '<label>状态 <select id="sStatusFilter"><option value="">全部</option><option value="ready">ready</option><option value="idle">idle</option><option value="running">running</option><option value="stopped">stopped</option><option value="failed">failed</option></select></label>' +
         '<button id="btnSQuery" class="primary">查询</button>' +
         '<span class="muted">点击「进入聊天」直接打开该 Harness 沙箱内的 DSH 原生聊天界面（内嵌工作台，也可新窗口全屏打开）。</span></div>' +
@@ -469,7 +506,10 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
   }
   function wrap(fn) {
     return async function () {
-      try { await fn(); } catch (e) { toast(e.message, true); }
+      try { await fn(); } catch (e) {
+        if (e && e.code === 'CONSOLE_SESSION_EXPIRED') return;
+        toast(e.message, true);
+      }
     };
   }
 
@@ -647,7 +687,11 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
   }
   async function renderTab() {
     try { await views[currentTab](); } catch (e) {
-      $('#content').innerHTML = '<div class="panel"><h3>加载失败</h3><p>' + esc(e.message) + '</p><p class="muted">请先在右上角输入有效的面板 JWT（或点击「账号密码登录」获取）。</p></div>';
+      if (authMode === 'expired' || (e && e.code === 'CONSOLE_SESSION_EXPIRED')) return;
+      const hint = authMode === 'scoped'
+        ? '请稍后重试；如凭证已过期，请返回主面板重新进入云 Harness。'
+        : '请先在右上角输入有效的面板 JWT（或点击「账号密码登录」获取）。';
+      $('#content').innerHTML = '<div class="panel"><h3>加载失败</h3><p>' + esc(e.message) + '</p><p class="muted">' + hint + '</p></div>';
     }
   }
 
@@ -660,7 +704,76 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
       renderTab();
     };
   });
-  $('#tokenInput').value = getToken();
+
+  function hideAdminControls() {
+    ['btnLoginToggle', 'tokenInput', 'btnSaveToken'].forEach(id => {
+      const el = $('#' + id);
+      if (el) el.classList.add('hidden');
+    });
+    const lp = $('#loginPanel');
+    if (lp) lp.classList.add('hidden');
+  }
+
+  function applyScopedMode(data) {
+    authMode = 'scoped';
+    scopedScope = {
+      tenant_id: (data && data.tenant_id) || '',
+      app_id: (data && data.app_id) || '',
+      expires_at: (data && data.expires_at) || 0,
+    };
+    sessionStorage.setItem(SCOPED_FLAG_KEY, '1');
+    hideAdminControls();
+    const runtimeBadge = $('#runtimeBadge');
+    if (runtimeBadge) {
+      runtimeBadge.textContent = '应用作用域';
+      runtimeBadge.className = 'badge green';
+    }
+    const scopeBadge = $('#scopeBadge');
+    if (scopeBadge) {
+      scopeBadge.textContent = '范围：' + scopedScope.tenant_id + ' / ' + scopedScope.app_id;
+      scopeBadge.className = 'badge amber';
+      scopeBadge.classList.remove('hidden');
+    }
+    document.querySelectorAll('nav.side button').forEach(btn => {
+      const tab = btn.getAttribute('data-tab');
+      if (tab !== 'sessions') {
+        btn.classList.add('hidden');
+      } else {
+        btn.classList.remove('hidden');
+        btn.classList.add('active');
+      }
+    });
+    currentTab = 'sessions';
+    renderTab();
+  }
+
+  function showScopedExpired(message) {
+    if (authMode === 'expired') return;
+    authMode = 'expired';
+    cleanupWorkbench();
+    hideAdminControls();
+    document.querySelectorAll('nav.side button').forEach(btn => btn.classList.add('hidden'));
+    const scopeBadge = $('#scopeBadge');
+    if (scopeBadge) {
+      scopeBadge.textContent = '凭证已过期';
+      scopeBadge.className = 'badge red';
+      scopeBadge.classList.remove('hidden');
+    }
+    const runtimeBadge = $('#runtimeBadge');
+    if (runtimeBadge) runtimeBadge.classList.add('hidden');
+    const root = $('#content');
+    root.className = '';
+    root.innerHTML = '<div class="panel"><h3>应用作用域访问凭证已失效</h3>' +
+      '<p>' + esc(message || '请从主面板重新进入云 Harness。') + '</p>' +
+      '<p><a href="/" id="btnReenterMain" style="color:var(--primary);font-weight:600">返回主面板重新进入云 Harness</a></p>' +
+      '<p class="muted">安全隔离模式下不会自动使用浏览器中已保存的管理员令牌，必须从主面板重新签发入口票据。</p></div>';
+    const reenter = $('#btnReenterMain');
+    if (reenter) reenter.onclick = () => { sessionStorage.removeItem(SCOPED_FLAG_KEY); };
+  }
+
+  const backMainLink = $('#backMainLink');
+  if (backMainLink) backMainLink.onclick = () => { sessionStorage.removeItem(SCOPED_FLAG_KEY); };
+
   $('#btnSaveToken').onclick = () => { setToken($('#tokenInput').value.trim()); toast('Token 已保存到 localStorage'); renderTab(); };
   $('#btnLoginToggle').onclick = () => $('#loginPanel').classList.toggle('hidden');
   $('#btnDoLogin').onclick = wrap(async () => {
@@ -675,7 +788,68 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
     renderTab();
   });
 
-  renderTab();
+  async function boot() {
+    const params = new URLSearchParams(window.location.search);
+    const ticket = (params.get('ticket') || '').trim();
+    if (ticket) {
+      // 只要带票据进入就锁定为应用作用域流程，兑换失败也不回落到管理员全局 UI。
+      // 在兑换完成前先隐藏管理员控件，且不读取 localStorage 中的管理员 JWT。
+      sessionStorage.setItem(SCOPED_FLAG_KEY, '1');
+      hideAdminControls();
+      document.querySelectorAll('nav.side button').forEach(btn => btn.classList.add('hidden'));
+      try {
+        const resp = await fetch('/api/platform/console-exchange', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ ticket }),
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data) {
+          throw new Error((data && (data.error || data.message)) || ('HTTP ' + resp.status));
+        }
+        // 兑换成功后立刻去掉 URL 中的一次性票据。
+        params.delete('ticket');
+        const cleanUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+        applyScopedMode(data);
+      } catch (e) {
+        params.delete('ticket');
+        const cleanUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+        showScopedExpired('入口票据无效、已过期或已被使用：' + (e && e.message ? e.message : e));
+      }
+      return;
+    }
+    if (sessionStorage.getItem(SCOPED_FLAG_KEY) === '1') {
+      // 刷新页面时用 HttpOnly Cookie 恢复 scoped 会话，不读取本地管理员 JWT。
+      hideAdminControls();
+      document.querySelectorAll('nav.side button').forEach(btn => btn.classList.add('hidden'));
+      try {
+        const resp = await fetch('/api/platform/console-session', { credentials: 'same-origin' });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data && data.mode === 'scoped') {
+          applyScopedMode(data);
+          return;
+        }
+        showScopedExpired('访问凭证已失效或已过期');
+      } catch (e) {
+        showScopedExpired('无法验证访问凭证：' + (e && e.message ? e.message : e));
+      }
+      return;
+    }
+    // 管理员全局模式（直接打开 /platform-console/）：保持原有行为。
+    authMode = 'admin';
+    $('#tokenInput').value = getToken();
+    if (currentTab !== 'overview') {
+      document.querySelectorAll('nav.side button').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-tab') === currentTab);
+      });
+    }
+    renderTab();
+  }
+
+  boot();
 })();
 </script>
 </body>

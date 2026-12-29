@@ -60,6 +60,8 @@ export default {
     projects: '项目',
     groups: '群列表',
     messages: '消息详情',
+    cloudHarness: '云 Harness',
+    cloudHarnessOpenFail: '打开云 Harness 失败，请重试',
     brandSub: '海豚智章 · 监控面板',
   },
 

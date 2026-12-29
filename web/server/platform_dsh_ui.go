@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"good-review-master/logutil"
+	platformadmin "good-review-master/platform/adminapi"
 	platformbackend "good-review-master/platform/backend"
 	platformsandbox "good-review-master/platform/sandbox"
 	"good-review-master/state"
@@ -388,7 +389,6 @@ func (m *dshProxyManager) IssueChatTicket(ctx context.Context, sessionID string)
 }
 
 func (m *dshProxyManager) registerAdminRoutes(group *gin.RouterGroup) {
-	group = group.Group("/platform")
 	group.POST("/sessions/:id/dsh-ticket", func(c *gin.Context) {
 		stStore := m.s.platformStoreRef()
 		if stStore == nil {
@@ -400,7 +400,7 @@ func (m *dshProxyManager) registerAdminRoutes(group *gin.RouterGroup) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		if !ok {
+		if !ok || !platformadmin.AccessScopeOf(c).AllowsSession(sess.TenantID, sess.AppID) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "会话不存在"})
 			return
 		}
@@ -419,7 +419,7 @@ func (m *dshProxyManager) registerAdminRoutes(group *gin.RouterGroup) {
 			return
 		}
 		sess, ok, err := stStore.GetPlatformSession(c.Request.Context(), c.Param("id"))
-		if err != nil || !ok {
+		if err != nil || !ok || !platformadmin.AccessScopeOf(c).AllowsSession(sess.TenantID, sess.AppID) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "会话不存在"})
 			return
 		}

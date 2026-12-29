@@ -127,7 +127,8 @@ type fakeDSHProvider struct {
 	pepURL    string
 }
 
-func (p *fakeDSHProvider) Name() string { return "fake" }
+func (p *fakeDSHProvider) Name() string                           { return "fake" }
+func (p *fakeDSHProvider) Stop(_ context.Context, _ string) error { return nil }
 func (p *fakeDSHProvider) Status(_ context.Context, id string) (platformsandbox.SandboxStatus, error) {
 	return platformsandbox.SandboxStatus{ID: id, State: "running"}, nil
 }
@@ -183,15 +184,7 @@ func TestPlatformDSHUI代理与票据鉴权单元测试(t *testing.T) {
 	}
 	srv.platformSessionSvc = platformsession.NewService(platformsession.Options{Store: st, Provider: multiProv})
 	engine := gin.New()
-	api := engine.Group("/api")
-	api.Use(func(c *gin.Context) {
-		c.Next()
-		if len(c.Errors) > 0 && !c.Writer.Written() {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-		}
-	})
-	api.Use(AuthMiddleware(jwtSecret))
-	srv.registerPlatformDSHAdminRoutes(api)
+	srv.registerPlatformAPIRoutes(engine)
 	srv.registerPlatformDSHProxyRoutes(engine)
 	ts := httptest.NewServer(engine)
 	defer ts.Close()

@@ -1,4 +1,5 @@
-// Package adminapi 实现云 Harness 平台管理端接口（挂载在 /api/platform，复用面板 JWT 鉴权）。
+// Package adminapi 实现云 Harness 平台管理端接口（挂载在 /api/platform，由平台独立鉴权中间件注入身份：
+// 管理员 JWT 拥有全局管理能力；应用作用域 Cookie 仅可访问绑定租户/App 的云 Harness 会话能力）。
 //
 // 与对外 /v1（面向外部接入方，使用 API Key scopes 隔离）区分：
 // 这里面向平台管理员，可跨租户查看/管理租户、App、API Key、模板、配额、会话、审计与用量，
@@ -45,7 +46,7 @@ type Options struct {
 	RuntimeLabel  string // 运行模式标签（local / opensandbox），用于概览展示
 }
 
-// RegisterRoutes 在给定 group（已挂面板 JWT 中间件）下注册 /platform/* 接口。
+// RegisterRoutes 在给定 group（已挂平台独立鉴权中间件，路径为 /api/platform）下注册管理端接口。
 func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 	if opts.DefaultTenant == "" {
 		opts.DefaultTenant = "default"
@@ -53,7 +54,10 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 	if opts.DefaultApp == "" {
 		opts.DefaultApp = "default"
 	}
-	g := group.Group("/platform")
+	// 管理接口只允许平台管理员 JWT；scoped 应用凭证一律 403。
+	g := group.Group("", RequireAdmin())
+	// 云 Harness 会话相关接口允许 scoped 凭证，但处理函数内强制校验归属/过滤。
+	harness := group
 
 	g.GET("/overview", func(c *gin.Context) {
 		overview(c, opts)
@@ -398,25 +402,26 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 		c.JSON(http.StatusOK, gin.H{"deleted": true})
 	})
 
-	// ---------- 会话与 Run ----------
-	g.GET("/sessions", func(c *gin.Context) {
+	// ---------- 会话与 Run（支持 scoped 身份，服务端强制过滤与归属校验） ----------
+	harness.GET("/sessions", func(c *gin.Context) {
 		limit, _ := strconv.Atoi(c.Query("limit"))
 		offset, _ := strconv.Atoi(c.Query("offset"))
-		rows, total, err := opts.Store.ListPlatformSessionsAdmin(c.Request.Context(), c.Query("tenant_id"), c.Query("app_id"), c.Query("status"), limit, offset)
+		tenantID, appID := AccessScopeOf(c).FilterScope(c.Query("tenant_id"), c.Query("app_id"))
+		rows, total, err := opts.Store.ListPlatformSessionsAdmin(c.Request.Context(), tenantID, appID, c.Query("status"), limit, offset)
 		if err != nil {
 			fail(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"items": rows, "total": total, "limit": limit, "offset": offset})
 	})
-	g.GET("/sessions/:id", func(c *gin.Context) {
+	harness.GET("/sessions/:id", func(c *gin.Context) {
 		sid := c.Param("id")
 		sess, ok, err := opts.Store.GetPlatformSession(c.Request.Context(), sid)
 		if err != nil {
 			fail(c, err)
 			return
 		}
-		if !ok {
+		if !ok || !AccessScopeOf(c).AllowsSession(sess.TenantID, sess.AppID) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "会话不存在"})
 			return
 		}
@@ -427,7 +432,7 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 			"session": sess, "sandboxes": sandboxes, "runs": runs, "events": events,
 		})
 	})
-	g.DELETE("/sessions/:id", func(c *gin.Context) {
+	harness.DELETE("/sessions/:id", func(c *gin.Context) {
 		if opts.Sessions == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "会话服务未初始化"})
 			return
@@ -438,7 +443,7 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 			fail(c, err)
 			return
 		}
-		if !ok {
+		if !ok || !AccessScopeOf(c).AllowsSession(sess.TenantID, sess.AppID) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "会话不存在"})
 			return
 		}
@@ -450,7 +455,7 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 		audit(c, opts, sess.TenantID, sid, "session.stop", map[string]any{"status": row.Status})
 		c.JSON(http.StatusOK, row)
 	})
-	g.POST("/runs/:id/cancel", func(c *gin.Context) {
+	harness.POST("/runs/:id/cancel", func(c *gin.Context) {
 		if opts.Sessions == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "会话服务未初始化"})
 			return
@@ -466,7 +471,7 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 			return
 		}
 		sess, ok, err := opts.Store.GetPlatformSession(c.Request.Context(), run.SessionID)
-		if err != nil || !ok {
+		if err != nil || !ok || !AccessScopeOf(c).AllowsSession(sess.TenantID, sess.AppID) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Run 所属会话不存在"})
 			return
 		}
