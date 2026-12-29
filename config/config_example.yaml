@@ -369,7 +369,7 @@ app_harness:
   # 应用接入平台时的租户/应用名由应用代码固定传入（good-review 固定传 tenant=default、app=good-review），不在此配置。
   mode: "local_dsh"
   # channel_task_template_id: ""        # platform_sandbox 模式可选：按平台模板创建会话；留空使用 channel_task_image + 内置 entrypoint
-  channel_task_image: "harness-hub/harness-sandbox:latest"
+  channel_task_image: "harness-hub/harness-sandbox:latest"   # 仅 platform_sandbox 模式用：渠道任务沙箱镜像
   # 应用层判断沙箱存活/创建沙箱使用的 TTL 秒数（与 platform.sandbox_ttl_seconds 相同）
   sandbox_ttl_seconds: 1800
   # 应用层根会话/子代理的 agent preset：DSH 内置 standard/chat/ptc/minimal/cordis；minimal 最精简（默认）。
@@ -378,9 +378,10 @@ app_harness:
   mcp_listen_addr: "127.0.0.1:19100"
   # 应用层工作区根目录：本地会话 cwd 与 projectworkspace 资料 worker 使用
   workspace_root: "data/superagent-sessions"
-  # 本机 DSH 内 superagent 插件的 HTTP 回环地址：仅 mode=local_dsh 时用来投递本地群任务（POST /channel/inbound）与查健康；platform_sandbox 模式不用
+  # 以下四项仅 mode=local_dsh 生效（plugin_url / auto_start / profile / sandbox_mode）：
+  # plugin_url：本机 DSH 内 superagent 插件的 HTTP 回环地址，Go 向它 POST /channel/inbound 投递群任务、查 /channel/health 健康状态；
+  # auto_start：主程序启动时是否自动拉起本地 DSH；profile：本地 dsh profile 名；sandbox_mode：本地 DSH 沙箱权限模式。
   plugin_url: "http://127.0.0.1:19300"
-  # 以下三项仅 mode=local_dsh 生效：本机自动拉起开关、dsh profile、DSH_PERMISSION_MODE
   auto_start: true
   profile: "web"
   sandbox_mode:
