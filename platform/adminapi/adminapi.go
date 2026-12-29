@@ -51,7 +51,7 @@ func RegisterRoutes(group *gin.RouterGroup, opts Options) {
 		opts.DefaultTenant = "default"
 	}
 	if opts.DefaultApp == "" {
-		opts.DefaultApp = "good-review"
+		opts.DefaultApp = "default"
 	}
 	g := group.Group("/platform")
 

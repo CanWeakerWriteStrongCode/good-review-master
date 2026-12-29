@@ -93,7 +93,7 @@ func NewService(opts Options) *Service {
 		opts.DefaultTenant = "default"
 	}
 	if opts.DefaultApp == "" {
-		opts.DefaultApp = "good-review"
+		opts.DefaultApp = "default"
 	}
 	if opts.Provider == nil {
 		opts.Provider = platformsandbox.NewLocalProcessProvider(opts.WorkspaceRoot)

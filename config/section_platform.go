@@ -31,10 +31,10 @@ type platformSection struct {
 const (
 	defaultPlatformBasePath         = "/v1"
 	defaultPlatformTenant           = "default"
-	defaultPlatformApp              = "good-review"
+	defaultPlatformApp              = "default"
 	defaultPlatformSandboxImage     = "alpine:latest"
 	defaultPlatformTTLSeconds       = 1800
-	defaultPlatformChannelTaskImage = "good-review/harness-sandbox:latest"
+	defaultPlatformChannelTaskImage = "harness-hub/harness-sandbox:latest"
 )
 
 // platformReservedPrefixes 平台 API base_path 不能占用的顶层前缀。

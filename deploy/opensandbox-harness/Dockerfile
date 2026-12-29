@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # 云 Harness 平台远程沙箱镜像：预装 Node 24 + DSH + superagent 插件。
 # 构建上下文必须是仓库根目录：
-#   docker build -f deploy/opensandbox-harness/Dockerfile -t good-review/harness-sandbox:latest .
+#   docker build -f deploy/opensandbox-harness/Dockerfile -t harness-hub/harness-sandbox:latest .
 #
 # OpenSandbox Docker runtime 会用其 bootstrap.sh 覆盖容器 entrypoint、启动 execd 后再运行
 # 本镜像 CMD（或 Template/Spec 传入的 entrypoint）。因此 CMD 常驻进程退出即代表沙箱结束。

@@ -60,7 +60,7 @@ func Test真实OpenSandbox沙箱DSH网页代理全链路(t *testing.T) {
 			Platform: config.PlatformConf{
 				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 				Runtime: "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: apiKey,
-				SandboxImage: "good-review/harness-sandbox:latest", SandboxTTLSeconds: 900,
+				SandboxImage: "harness-hub/harness-sandbox:latest", SandboxTTLSeconds: 900,
 			},
 			Harness: config.HarnessConf{WorkspaceRoot: t.TempDir(), PluginURL: "http://127.0.0.1:1"},
 		}),
@@ -89,7 +89,7 @@ func Test真实OpenSandbox沙箱DSH网页代理全链路(t *testing.T) {
 	ctx := context.Background()
 
 	sess, _, err := svc.CreateSession(ctx, "default", "good-review", "dsh-ui-e2e-"+fmt.Sprint(time.Now().UnixNano()), platformsession.CreateSessionOptions{
-		Image:      "good-review/harness-sandbox:latest",
+		Image:      "harness-hub/harness-sandbox:latest",
 		Entrypoint: []string{"/usr/local/bin/harness-entrypoint.sh"},
 		ExtraEnvFunc: func(_ string) map[string]string {
 			return map[string]string{

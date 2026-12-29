@@ -7,7 +7,7 @@
 #   DSH_SPEC       默认 @deepseek-ai/dsh@latest
 set -euo pipefail
 
-IMAGE="${1:-good-review/harness-sandbox:latest}"
+IMAGE="${1:-harness-hub/harness-sandbox:latest}"
 NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}"
 DSH_SPEC="${DSH_SPEC:-@deepseek-ai/dsh@latest}"
 

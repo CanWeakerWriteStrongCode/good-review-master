@@ -54,7 +54,7 @@ func Test平台外接租户标签隔离与网关Key测试(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	sessSvc := platformsession.NewService(platformsession.Options{
 		Store: st, Provider: &labelStubProvider{}, Bridge: platformsession.PullQueueBridge{},
-		DefaultImage: "good-review/harness-sandbox:latest", DefaultTTL: 600 * time.Second,
+		DefaultImage: "harness-hub/harness-sandbox:latest", DefaultTTL: 600 * time.Second,
 		DefaultTenant: "default", DefaultApp: "good-review", WorkspaceRoot: t.TempDir(),
 	})
 	srv := &Server{

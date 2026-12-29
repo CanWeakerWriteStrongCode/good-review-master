@@ -251,7 +251,7 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
       root.innerHTML =
         '<div id="secretBanner"><b>新 API Key（仅显示这一次，请立即复制保存）：</b><div style="margin:8px 0"><code id="plainKeyBox" style="font-size:14px"></code></div><button id="btnCopyKey" class="sm primary">复制 Key</button></div>' +
         '<div class="panel"><h3>签发 API Key</h3>' +
-        '<div class="form-row"><label>标签 <input id="kTenant" value="default" title="填 * 表示网关级 Key（可跨标签），填具体值则锁定该标签" style="width:110px"/></label><label>App <input id="kApp" value="good-review" placeholder="默认 app" style="width:120px"/></label>' +
+        '<div class="form-row"><label>标签 <input id="kTenant" value="default" title="填 * 表示网关级 Key（可跨标签），填具体值则锁定该标签" style="width:110px"/></label><label>App <input id="kApp" value="default" placeholder="默认 app" style="width:120px"/></label>' +
         '<label>名称 <input id="kName" value="console-key" style="width:140px"/></label><label>有效天数 <input id="kDays" value="90" style="width:64px"/></label></div>' +
         '<div class="muted" style="margin:4px 0 8px;font-size:12px">标签即不透明的隔离 namespace（无需预建租户）：填具体标签则 Key 锁定该标签；填 <code>*</code> 为网关级 Key（供使用方后端持有，可跨标签访问并用 X-Platform-Tenant 指定目标标签）。</div>' +
         '<div class="form-row"><label>Scopes：</label>' + scopeOpts.map(s => '<label><input type="checkbox" name="kScope" value="' + s + '"' + (s.indexOf('sessions') >= 0 || s.indexOf('runs') >= 0 || s === 'usage:read' ? ' checked' : '') + ' />' + s + '</label>').join('') + '</div>' +
@@ -286,7 +286,7 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
       root.innerHTML =
         '<div class="panel"><h3>新建模板版本（同名自动递增 version，历史版本不可变）</h3>' +
         '<div class="form-row"><label>租户（空=全局）<input id="tpTenant" placeholder="" style="width:100px"/></label><label>名称 <input id="tpName" value="dsh-llm-sandbox"/></label>' +
-        '<label>镜像 <input id="tpImage" value="good-review/harness-sandbox:latest" style="width:250px"/></label></div>' +
+        '<label>镜像 <input id="tpImage" value="harness-hub/harness-sandbox:latest" style="width:250px"/></label></div>' +
         '<div class="form-row"><label>entrypoint(JSON数组) <input id="tpEntry" value=\'["/usr/local/bin/harness-entrypoint.sh"]\' style="width:280px"/></label>' +
         '<label>工作目录 <input id="tpWd" value="/workspace" style="width:110px"/></label><label>TTL秒 <input id="tpTtl" value="1800" style="width:80px"/></label>' +
         '<label>CPU <input id="tpCpu" value="2" style="width:60px"/></label><label>内存 <input id="tpMem" value="4Gi" style="width:70px"/></label></div>' +

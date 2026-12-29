@@ -331,7 +331,7 @@ platform:
   # API 前缀（不能以 /api、/internal、/gitproxy 等开头）
   base_path: "/v1"
   default_tenant: "default"
-  default_app: "good-review"
+  default_app: "default"
   # 沙箱/外部接入方访问控制面的公开基地址（可选，如 https://harness.example.com；
   # 沙箱内插件回连控制面用；channel_task_enabled=true 时必填且沙箱可达）
   public_base_url: ""
@@ -354,7 +354,7 @@ platform:
   # 可选：通讯平台任务使用的模板 ID（指定后用模板的镜像/entrypoint/env）；留空则用下面的 channel_task_image + 内置入口脚本。
   channel_task_template_id: ""
   # 未指定模板时的通讯平台沙箱镜像（必须内置 DSH 与 superagent 插件）
-  channel_task_image: "good-review/harness-sandbox:latest"
+  channel_task_image: "harness-hub/harness-sandbox:latest"
 
   # ===== DeepSeek Harness (DSH) 对接配置 =====
   # 规范位置为 platform.harness（旧顶层 harness 段已废弃，仅作兼容读取）。

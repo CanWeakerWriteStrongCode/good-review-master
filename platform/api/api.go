@@ -101,7 +101,7 @@ func RegisterRoutes(engine *gin.Engine, opts Options) error {
 		opts.DefaultTenant = "default"
 	}
 	if opts.DefaultApp == "" {
-		opts.DefaultApp = "good-review"
+		opts.DefaultApp = "default"
 	}
 	if opts.Store != nil {
 		if err := opts.Store.EnsurePlatformDefaults(opts.DefaultTenant, opts.DefaultApp); err != nil {

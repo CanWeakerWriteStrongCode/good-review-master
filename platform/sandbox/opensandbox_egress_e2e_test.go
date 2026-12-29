@@ -9,7 +9,7 @@ import (
 )
 
 // TestP5OpenSandbox出站白名单 验证 OpenSandbox egress sidecar 对模板 EgressAllow 的执行效果。
-// 运行方式（需先构建好 good-review/harness-sandbox:latest 或指定含 curl 的镜像）：
+// 运行方式（需先构建好 harness-hub/harness-sandbox:latest 或指定含 curl 的镜像）：
 //
 //	OPENSANDBOX_E2E=1 OPENSANDBOX_DOMAIN=localhost:8080 OPENSANDBOX_PROTOCOL=http \
 //	OPENSANDBOX_API_KEY=<key> go test ./platform/sandbox -run TestP5OpenSandbox出站白名单 -v -count=1
@@ -19,7 +19,7 @@ func TestP5OpenSandbox出站白名单(t *testing.T) {
 	}
 	image := strings.TrimSpace(os.Getenv("OPENSANDBOX_EGRESS_IMAGE"))
 	if image == "" {
-		image = "good-review/harness-sandbox:latest"
+		image = "harness-hub/harness-sandbox:latest"
 	}
 
 	p := NewOpenSandboxProvider(OpenSandboxConfig{

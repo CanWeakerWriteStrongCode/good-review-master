@@ -8,7 +8,7 @@ func TestPlatformSectionDefaults(t *testing.T) {
 	if s.Enabled {
 		t.Fatal("platform 默认应为关闭")
 	}
-	if s.BasePath != "/v1" || s.DefaultTenant != "default" || s.DefaultApp != "good-review" {
+	if s.BasePath != "/v1" || s.DefaultTenant != "default" || s.DefaultApp != "default" {
 		t.Fatalf("defaults = %+v", s)
 	}
 	if err := s.Validate(); err != nil {

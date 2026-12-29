@@ -49,7 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description="OpenSandbox Harness LLM 端到端验证")
     parser.add_argument("--base-url", default=os.environ.get("HARNESS_BASE_URL", "http://127.0.0.1:17090/v1"))
     parser.add_argument("--token", default=os.environ.get("HARNESS_TOKEN") or os.environ.get("HARNESS_API_KEY", ""))
-    parser.add_argument("--image", default=os.environ.get("HARNESS_SANDBOX_IMAGE", "good-review/harness-sandbox:latest"))
+    parser.add_argument("--image", default=os.environ.get("HARNESS_SANDBOX_IMAGE", "harness-hub/harness-sandbox:latest"))
     parser.add_argument("--model-base", default=os.environ.get("HARNESS_MODEL_BASE", "http://172.17.0.1:19070/v1"))
     parser.add_argument("--model", default=os.environ.get("HARNESS_MODEL_NAME", "qwen3.5-4B"))
     parser.add_argument("--api-key", default=os.environ.get("HARNESS_MODEL_API_KEY", ""))
