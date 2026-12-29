@@ -2,10 +2,10 @@ package state
 
 // 模型侧短 ID（计划 5.8）：下发给 super agent / 子代理的记录引用与身份一律用本地表
 // 自增主键加单字母前缀（如 t12 / u45 / m1024 / g3 / p1 / w2 / r4），长平台 ID、harness
-// 会话 UUID 与 t_xxx / art_xxx 业务键只留在 Go 与插件内部；模型返回短号后由 Go 在这里
+// 会话 UUID 与 art_xxx 业务键只留在 Go 与插件内部；模型返回短号后由 Go 在这里
 // 换回真实记录。转换是无状态查表（WHERE id = ?），不维护会话级映射。
 //
-// 解析同时兼容：带前缀短号（t12）、纯数字（12）、旧业务键（t_xxx / art_xxx / 平台 ID）。
+// 解析同时兼容：带前缀短号（t12）、纯数字（12）。
 
 import (
 	"errors"
@@ -76,36 +76,21 @@ func HasRefPrefix(raw, prefix string) bool {
 
 // ---------- 任务 ----------
 
-// TaskRef 模型侧任务号：t<tasks.id>；没有自增 id 时退回业务键。
+// TaskRef 模型侧任务号：t<tasks.id>。
 func TaskRef(task Task) string {
-	if task.ID > 0 {
-		return FormatRef(RefTask, task.ID)
-	}
-	return task.TaskID
+	return FormatRef(RefTask, task.ID)
 }
 
-// ResolveTaskRef 按模型侧短号（t12 / 12）或业务键（t_xxx / q_xxx）读任务。
+// ResolveTaskRef 按模型侧短号（t12 / 12）读任务。
 func (s *Store) ResolveTaskRef(ref string) (Task, bool, error) {
 	if s == nil || s.closed.Load() {
 		return Task{}, false, nil
 	}
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
+	id, ok := ParseRef(strings.TrimSpace(ref), RefTask)
+	if !ok {
 		return Task{}, false, nil
 	}
-	if id, ok := ParseRef(ref, RefTask); ok {
-		var task Task
-		err := s.db.Where("id = ?", id).First(&task).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return Task{}, false, nil
-		}
-		if err != nil {
-			s.noteFailure("读取任务", err)
-			return Task{}, false, err
-		}
-		return task, true, nil
-	}
-	return s.GetTask(ref)
+	return s.GetTask(id)
 }
 
 // ArtifactRef 模型侧产物号：a<task_artifacts.id>；没有自增 id 时退回业务键。

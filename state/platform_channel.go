@@ -26,7 +26,7 @@ func (s *Store) GetGroupSettingsByID(ctx context.Context, id int64) (GroupSettin
 // stopped / stopping / failed 视为非活跃，由调用方重建新会话。
 func (s *Store) FindLatestActivePlatformSessionByExternalRef(ctx context.Context, tenantID, externalRef string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at
 		 FROM platform_sessions
 		 WHERE tenant_id = ? AND external_ref = ? AND status NOT IN (?, ?, ?)
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,
@@ -43,7 +43,7 @@ func (s *Store) ClaimNextQueuedPlatformRunIfIdle(ctx context.Context, sessionID 
 	var claimed []PlatformRun
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var ids []string
-		if err := tx.Raw(`SELECT id FROM platform_runs
+		if err := tx.Raw(`SELECT run_id FROM platform_runs
 			WHERE session_id = ? AND status = 'queued'
 			  AND NOT EXISTS (
 			    SELECT 1 FROM platform_runs r WHERE r.session_id = ? AND r.status IN ('running', 'waiting_input')
@@ -55,11 +55,11 @@ func (s *Store) ClaimNextQueuedPlatformRunIfIdle(ctx context.Context, sessionID 
 			return nil
 		}
 		now := time.Now().Unix()
-		if err := tx.Exec(`UPDATE platform_runs SET status = ?, started_at = ?, updated_at = ? WHERE id = ?`,
+		if err := tx.Exec(`UPDATE platform_runs SET status = ?, started_at = ?, updated_at = ? WHERE run_id = ?`,
 			PlatformRunRunning, now, now, ids[0]).Error; err != nil {
 			return err
 		}
-		return tx.Raw(`SELECT id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE id = ?`, ids[0]).Scan(&claimed).Error
+		return tx.Raw(`SELECT run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE run_id = ?`, ids[0]).Scan(&claimed).Error
 	})
 	if err != nil || len(claimed) == 0 {
 		return PlatformRun{}, false, err

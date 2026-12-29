@@ -32,7 +32,7 @@ const (
 
 // PlatformSession 平台会话。
 type PlatformSession struct {
-	ID               string `json:"id"`
+	ID               string `json:"id" gorm:"column:session_id"`
 	TenantID         string `json:"tenant_id"`
 	AppID            string `json:"app_id"`
 	SessionKey       string `json:"session_key"`
@@ -49,7 +49,7 @@ type PlatformSession struct {
 
 // PlatformRun 平台一次运行。
 type PlatformRun struct {
-	ID             string `json:"id"`
+	ID             string `json:"id" gorm:"column:run_id"`
 	SessionID      string `json:"session_id"`
 	Status         string `json:"status"`
 	InputJSON      string `json:"input_json"`
@@ -78,7 +78,7 @@ func (s *Store) CreatePlatformSession(ctx context.Context, row PlatformSession) 
 	now := time.Now().Unix()
 	row.CreatedAt, row.UpdatedAt = now, now
 	res := s.db.WithContext(ctx).Exec(`INSERT INTO platform_sessions
-		(id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at)
+		(session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		row.ID, row.TenantID, row.AppID, row.SessionKey, row.ExternalRef, row.TemplateID, row.Status,
 		row.SandboxID, row.WorkspaceDir, row.HarnessSessionID, defaultJSON(row.MetadataJSON), row.CreatedAt, row.UpdatedAt)
@@ -95,7 +95,7 @@ func (s *Store) CreatePlatformSession(ctx context.Context, row PlatformSession) 
 // GetPlatformSession 按 ID 查会话。
 func (s *Store) GetPlatformSession(ctx context.Context, id string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at FROM platform_sessions WHERE id = ?`, id))
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at FROM platform_sessions WHERE session_id = ?`, id))
 	if err != nil || len(rows) == 0 {
 		return PlatformSession{}, false, err
 	}
@@ -105,7 +105,7 @@ func (s *Store) GetPlatformSession(ctx context.Context, id string) (PlatformSess
 // GetPlatformSessionByKey 按租户/App/session_key 查会话。
 func (s *Store) GetPlatformSessionByKey(ctx context.Context, tenantID, appID, key string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at FROM platform_sessions WHERE tenant_id = ? AND app_id = ? AND session_key = ?`,
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at FROM platform_sessions WHERE tenant_id = ? AND app_id = ? AND session_key = ?`,
 		tenantID, appID, key))
 	if err != nil || len(rows) == 0 {
 		return PlatformSession{}, false, err
@@ -131,7 +131,7 @@ func (s *Store) UpdatePlatformSessionFields(ctx context.Context, id string, fiel
 			updates[k] = v
 		}
 	}
-	if err := s.db.WithContext(ctx).Table("platform_sessions").Where("id = ?", id).Updates(updates).Error; err != nil {
+	if err := s.db.WithContext(ctx).Table("platform_sessions").Where("session_id = ?", id).Updates(updates).Error; err != nil {
 		return PlatformSession{}, err
 	}
 	row, ok, err := s.GetPlatformSession(ctx, id)
@@ -149,7 +149,7 @@ func (s *Store) CreatePlatformRun(ctx context.Context, row PlatformRun) (Platfor
 	now := time.Now().Unix()
 	row.CreatedAt, row.UpdatedAt = now, now
 	res := s.db.WithContext(ctx).Exec(`INSERT INTO platform_runs
-		(id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at)
+		(run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		row.ID, row.SessionID, row.Status, defaultJSON(row.InputJSON), defaultJSON(row.ResultJSON), row.Error,
 		row.IdempotencyKey, row.StartedAt, row.FinishedAt, row.CreatedAt, row.UpdatedAt)
@@ -181,7 +181,7 @@ func (s *Store) CreatePlatformRun(ctx context.Context, row PlatformRun) (Platfor
 // GetPlatformRun 按 ID 查 Run。
 func (s *Store) GetPlatformRun(ctx context.Context, id string) (PlatformRun, bool, error) {
 	var rows []PlatformRun
-	err := s.db.WithContext(ctx).Raw(`SELECT id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE id = ?`, id).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE run_id = ?`, id).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return PlatformRun{}, false, err
 	}
@@ -191,7 +191,7 @@ func (s *Store) GetPlatformRun(ctx context.Context, id string) (PlatformRun, boo
 // GetPlatformRunByIdempotency 按幂等键查 Run。
 func (s *Store) GetPlatformRunByIdempotency(ctx context.Context, sessionID, key string) (PlatformRun, bool, error) {
 	var rows []PlatformRun
-	err := s.db.WithContext(ctx).Raw(`SELECT id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE session_id = ? AND idempotency_key = ?`, sessionID, key).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE session_id = ? AND idempotency_key = ?`, sessionID, key).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return PlatformRun{}, false, err
 	}
@@ -201,14 +201,14 @@ func (s *Store) GetPlatformRunByIdempotency(ctx context.Context, sessionID, key 
 // ListActivePlatformRuns 查某会话未完成（queued/running/waiting_input）的 Run。
 func (s *Store) ListActivePlatformRuns(ctx context.Context, sessionID string) ([]PlatformRun, error) {
 	var rows []PlatformRun
-	err := s.db.WithContext(ctx).Raw(`SELECT id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE session_id = ? AND status IN ('queued','running','waiting_input') ORDER BY queue_seq ASC`, sessionID).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE session_id = ? AND status IN ('queued','running','waiting_input') ORDER BY queue_seq ASC`, sessionID).Scan(&rows).Error
 	return rows, err
 }
 
 // ListNonTerminalPlatformRuns 查全库未完成的 Run（控制面重启恢复用）。
 func (s *Store) ListNonTerminalPlatformRuns(ctx context.Context) ([]PlatformRun, error) {
 	var rows []PlatformRun
-	err := s.db.WithContext(ctx).Raw(`SELECT id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE status IN ('queued','running','waiting_input')`).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE status IN ('queued','running','waiting_input')`).Scan(&rows).Error
 	return rows, err
 }
 
@@ -224,7 +224,7 @@ func (s *Store) UpdatePlatformRunFields(ctx context.Context, id string, fields m
 			updates[k] = v
 		}
 	}
-	if err := s.db.WithContext(ctx).Table("platform_runs").Where("id = ?", id).Updates(updates).Error; err != nil {
+	if err := s.db.WithContext(ctx).Table("platform_runs").Where("run_id = ?", id).Updates(updates).Error; err != nil {
 		return PlatformRun{}, err
 	}
 	row, ok, err := s.GetPlatformRun(ctx, id)
@@ -242,7 +242,7 @@ func (s *Store) AppendPlatformSessionEvent(ctx context.Context, sessionID, runID
 	var out PlatformSessionEvent
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var id string
-		if err := tx.Raw(`SELECT id FROM platform_sessions WHERE id = ? FOR UPDATE`, sessionID).Scan(&id).Error; err != nil {
+		if err := tx.Raw(`SELECT session_id FROM platform_sessions WHERE session_id = ? FOR UPDATE`, sessionID).Scan(&id).Error; err != nil {
 			return err
 		}
 		if strings.TrimSpace(id) == "" {

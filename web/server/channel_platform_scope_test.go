@@ -193,15 +193,15 @@ func TestChannel平台短期令牌群窗口隔离与资料按需拉取(t *testin
 	wantCode(call("POST", "/internal/channel/session", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g1", "session_id": "dsh-root-a-new"}), http.StatusOK, "本群写 session 200")
 	wantCode(call("POST", "/internal/channel/send", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g2", "text": "越界消息"}), http.StatusForbidden, "跨群发消息 403（先于 obClient 判空）")
 
-	// 3) 任务读写隔离（业务 task_id、短号 t<id> 均覆盖）
-	otherTaskGet := call("GET", "/internal/tasks/get?task_id="+taskB.TaskID, tokA, nil)
-	wantCode(otherTaskGet, http.StatusForbidden, "读别群 task_id 403")
+	// 3) 任务读写隔离（短号 t<id> 覆盖）
 	shortRefB := fmt.Sprintf("t%d", taskB.ID)
 	shortRefA := fmt.Sprintf("t%d", taskA.ID)
+	otherTaskGet := call("GET", "/internal/tasks/get?task_id="+shortRefB, tokA, nil)
+	wantCode(otherTaskGet, http.StatusForbidden, "读别群任务 403")
 	wantCode(call("GET", "/internal/tasks/get?task_id="+shortRefB, tokA, nil), http.StatusForbidden, "读别群短号 403")
 	wantCode(call("GET", "/internal/tasks/get?task_id="+shortRefA, tokA, nil), http.StatusOK, "读本群短号 200")
 	wantCode(call("GET", "/internal/tasks/list", tokA, nil), http.StatusOK, "不带过滤条件 list 默认本群")
-	if r := call("GET", "/internal/tasks/list", tokA, nil); bytes.Contains([]byte(r.body), []byte(taskB.TaskID)) {
+	if r := call("GET", "/internal/tasks/list", tokA, nil); bytes.Contains([]byte(r.body), []byte("B任务")) {
 		t.Fatalf("list 不应泄露别群任务：%s", r.body)
 	}
 	wantCode(call("GET", "/internal/tasks/list?group_id=g2", tokA, nil), http.StatusForbidden, "list 显式指定别群 403")
@@ -209,7 +209,7 @@ func TestChannel平台短期令牌群窗口隔离与资料按需拉取(t *testin
 	wantCode(call("POST", "/internal/tasks/sync", tokA, map[string]any{"workspace_id": "ws1", "group_id": "g2", "title": "越界建任务"}), http.StatusForbidden, "别群建任务 403")
 	wantCode(call("POST", "/internal/tasks/sync", tokA, map[string]any{"task_id": shortRefB, "status": "cancelled"}), http.StatusForbidden, "用短号更新别群任务 403")
 	// 验证 B 任务未被修改
-	if bAfter, _, _ := st.GetTask(taskB.TaskID); bAfter.Status != taskB.Status {
+	if bAfter, _, _ := st.GetTask(taskB.ID); bAfter.Status != taskB.Status {
 		t.Fatalf("别群任务状态不应被改：before=%s after=%s", taskB.Status, bAfter.Status)
 	}
 	wantCode(call("POST", "/internal/tasks/event", tokA, map[string]any{"task_id": shortRefB, "kind": "hack"}), http.StatusForbidden, "别群任务写事件 403")

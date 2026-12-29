@@ -9,7 +9,7 @@ import (
 
 // PlatformSandboxInstance 平台沙箱实例持久化记录（供重启恢复与孤儿回收使用）。
 type PlatformSandboxInstance struct {
-	ID          string `json:"id"`
+	ID          string `json:"id" gorm:"column:sandbox_id"`
 	SessionID   string `json:"session_id"`
 	Provider    string `json:"provider"`
 	ProviderRef string `json:"provider_ref"`
@@ -22,14 +22,14 @@ type PlatformSandboxInstance struct {
 	UpdatedAt   int64  `json:"updated_at"`
 }
 
-const platformSandboxCols = `id, session_id, provider, provider_ref, status, endpoint, image, started_at, stopped_at, reason, updated_at`
+const platformSandboxCols = `sandbox_id, session_id, provider, provider_ref, status, endpoint, image, started_at, stopped_at, reason, updated_at`
 
 // CreatePlatformSandboxInstance 记录一个已启动沙箱。
 func (s *Store) CreatePlatformSandboxInstance(ctx context.Context, row PlatformSandboxInstance) error {
 	now := time.Now().Unix()
 	row.StartedAt, row.UpdatedAt = now, now
 	return s.db.WithContext(ctx).Exec(`INSERT INTO platform_sandbox_instances (`+platformSandboxCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sandbox_id) DO UPDATE SET
 		status = EXCLUDED.status, provider_ref = EXCLUDED.provider_ref, endpoint = EXCLUDED.endpoint,
 		stopped_at = 0, reason = '', updated_at = EXCLUDED.updated_at`,
 		row.ID, row.SessionID, row.Provider, row.ProviderRef, defaultStr(row.Status, "running"), row.Endpoint, row.Image,
@@ -56,7 +56,7 @@ func (s *Store) ListRunningPlatformSandboxInstances(ctx context.Context) ([]Plat
 // MarkPlatformSandboxStopped 将实例标记为 stopped（幂等）。
 func (s *Store) MarkPlatformSandboxStopped(ctx context.Context, id, reason string) error {
 	now := time.Now().Unix()
-	return s.db.WithContext(ctx).Exec(`UPDATE platform_sandbox_instances SET status = 'stopped', stopped_at = ?, reason = ?, updated_at = ? WHERE id = ?`,
+	return s.db.WithContext(ctx).Exec(`UPDATE platform_sandbox_instances SET status = 'stopped', stopped_at = ?, reason = ?, updated_at = ? WHERE sandbox_id = ?`,
 		now, reason, now, id).Error
 }
 
@@ -65,18 +65,18 @@ func (s *Store) ClaimNextQueuedPlatformRun(ctx context.Context, sessionID string
 	var claimed []PlatformRun
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var ids []string
-		if err := tx.Raw(`SELECT id FROM platform_runs WHERE session_id = ? AND status = 'queued' ORDER BY queue_seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED`, sessionID).Scan(&ids).Error; err != nil {
+		if err := tx.Raw(`SELECT run_id FROM platform_runs WHERE session_id = ? AND status = 'queued' ORDER BY queue_seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED`, sessionID).Scan(&ids).Error; err != nil {
 			return err
 		}
 		if len(ids) == 0 {
 			return nil
 		}
 		now := time.Now().Unix()
-		if err := tx.Exec(`UPDATE platform_runs SET status = ?, started_at = ?, updated_at = ? WHERE id = ?`,
+		if err := tx.Exec(`UPDATE platform_runs SET status = ?, started_at = ?, updated_at = ? WHERE run_id = ?`,
 			PlatformRunRunning, now, now, ids[0]).Error; err != nil {
 			return err
 		}
-		return tx.Raw(`SELECT id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE id = ?`, ids[0]).Scan(&claimed).Error
+		return tx.Raw(`SELECT run_id, session_id, status, input_json, result_json, error, idempotency_key, started_at, finished_at, created_at, updated_at FROM platform_runs WHERE run_id = ?`, ids[0]).Scan(&claimed).Error
 	})
 	if err != nil || len(claimed) == 0 {
 		return PlatformRun{}, false, err

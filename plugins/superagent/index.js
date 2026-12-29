@@ -138,10 +138,10 @@ function sendJson(res, status, payload) {
   res.end(data)
 }
 
-// 模型侧短 ID（计划 5.8）：任务号 = t<tasks.id>；Go 内部接口同时接受短号与旧业务键。
+// 模型侧短 ID（计划 5.8）：任务号 = t<tasks.id>（tasks 表自增主键，没有单独业务键）。
 function taskRef(task) {
   if (task && Number.isInteger(task.id) && task.id > 0) return `t${task.id}`
-  return String(task?.task_id ?? '')
+  return ''
 }
 
 function artifactRef(artifact) {
@@ -928,10 +928,9 @@ export function apply(ctx) {
         ? (mapping.source_message_id || '')
         : messageRefArg(args.reply_to)
       const mentionRaw = String(args.mention ?? '').trim()
-      let mentionUserId = ''
       let mentionRef = ''
       if (mentionRaw === '' || mentionRaw.toLowerCase() === 'requester') {
-        mentionUserId = mapping.requester_id || ''
+        mentionRef = mapping.requester_ref || ''
       } else if (mentionRaw.toLowerCase() === 'none') {
         // 不 @ 任何人
       } else {
@@ -945,7 +944,6 @@ export function apply(ctx) {
           text: args.text,
           ...(replyTo ? { reply_to: replyTo } : {}),
           ...(mentionRef ? { mention: mentionRef } : {}),
-          ...(mentionUserId ? { mention_user_id: mentionUserId } : {}),
         },
         signal: exec.signal,
         label: '群消息',
@@ -979,7 +977,7 @@ export function apply(ctx) {
             workspace_id: mapping.workspace_id,
             group_id: mapping.group_id,
             source_message_id: mapping.source_message_id || '',
-            requester_id: mapping.requester_id || '',
+            requester_id: Number(mapping.requester_id) || 0,
             requester_name: mapping.requester_name || '',
             title: args.title,
             brief: args.brief,
@@ -992,7 +990,7 @@ export function apply(ctx) {
         throw new Error(`任务服务暂时不可用，无法创建任务：${String(error?.message ?? error)}`)
       }
       const task = created?.task
-      if (!task || !task.task_id) throw new Error('创建任务失败：good-review 未返回任务')
+      if (!task || !(Number(task.id) > 0)) throw new Error('创建任务失败：good-review 未返回任务')
       const ref = taskRef(task)
       rememberTask(task)
       // 2) 用短号与 scope 组装子代理 prompt（childId 仍是内部 UUID，只写 tasks.external_id，不进 prompt）。
@@ -1073,7 +1071,7 @@ export function apply(ctx) {
             workspace_id: mapping.workspace_id,
             group_id: mapping.group_id,
             source_message_id: mapping.source_message_id || '',
-            requester_id: mapping.requester_id || '',
+            requester_id: Number(mapping.requester_id) || 0,
             requester_name: mapping.requester_name || '',
             title: question.slice(0, 80),
             brief: question,
@@ -1086,7 +1084,7 @@ export function apply(ctx) {
         throw new Error(`任务服务暂时不可用，无法创建查询任务：${String(error?.message ?? error)}`)
       }
       const task = created?.task
-      if (!task || !task.task_id) throw new Error('创建查询任务失败：good-review 未返回任务')
+      if (!task || !(Number(task.id) > 0)) throw new Error('创建查询任务失败：good-review 未返回任务')
       const ref = taskRef(task)
       rememberTask(task)
       if (task.external_id || activations.has(ref) || ['succeeded', 'failed', 'cancelled'].includes(task.status)) {
@@ -1238,7 +1236,7 @@ export function apply(ctx) {
         // good-review 离线且本地任务缓存缺失：允许用参数直接落暂存异步（项目恢复后补发）
         if (isTransientGoError(error) && !exec.signal?.aborted) {
           task = {
-            task_id: args.task_id,
+            id: Number.parseInt(String(args.task_id).replace(/^[tT]/u, ''), 10) || 0,
             workspace_id: mapping.workspace_id,
             group_id: mapping.group_id,
             project_id: mapping.project_id || '',
@@ -1340,7 +1338,7 @@ export function apply(ctx) {
         body: {
           task_id: taskRef(task),
           status: 'executing',
-          approved_by: mapping.requester_id || '',
+          approved_by: Number(mapping.requester_id) || 0,
           approved_at: now,
           started_at: now,
         },
@@ -2012,7 +2010,7 @@ export function apply(ctx) {
     applySettingsToMapping(mapping, settings, fallbackProjectId)
     if (mapping.session_id) await bindSessionToWorkspace(mapping, mapping.session_id)
     if (body.dispatch_allowed !== undefined) mapping.dispatch_allowed = Boolean(body.dispatch_allowed)
-    mapping.requester_id = String(body.requester_id ?? mapping.requester_id ?? '')
+    mapping.requester_id = Number(body.requester_id ?? mapping.requester_id ?? 0) || 0
     mapping.requester_name = String(body.requester_name ?? mapping.requester_name ?? '')
     mapping.requester_ref = String(body.requester_ref ?? '')
     mapping.msg_ref = String(body.msg_ref ?? '')

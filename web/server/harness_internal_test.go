@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,7 +114,7 @@ func TestInternalQQSend按工作空间绑定出站地址(t *testing.T) {
 	}
 }
 
-// TestInternalTaskSync来源冲突破返回409 同一入站消息再派新 task_id 时 handler 返回 409 并带回已有任务，
+// TestInternalTaskSync来源冲突破返回409 同一入站消息被另一条任务占用时 handler 返回 409 并带回已有任务，
 // 插件收到 4xx 会直接报给模型而不是入离线队列无限重试（冒烟中曾 500 令队列被 133 次重试堵死）。
 func TestInternalTaskSync来源冲突破返回409(t *testing.T) {
 	env := newAdminTestEnv(t)
@@ -121,17 +122,22 @@ func TestInternalTaskSync来源冲突破返回409(t *testing.T) {
 	if st == nil {
 		t.Fatal("state 未初始化")
 	}
-	if _, err := st.UpsertTaskFromHarness(state.Task{
-		TaskID: "q_old", ProjectID: "proj_a", WorkspaceID: "w1", GroupID: "g1",
+	first, err := st.UpsertTaskFromHarness(state.Task{
+		ProjectID: "proj_a", WorkspaceID: "w1", GroupID: "g1",
 		SourceMessageID: "m1", Kind: state.TaskKindProjectQuery, Status: state.TaskStatusQuerying, Brief: "查进程",
-	}); err != nil {
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := st.UpsertTaskFromHarness(state.Task{Status: state.TaskStatusFailed})
+	if err != nil {
 		t.Fatal(err)
 	}
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	engine.POST("/internal/tasks/sync", env.server.handleInternalTaskSync)
 
-	raw := []byte(`{"task_id":"q_new","kind":"project_query","project_id":"proj_a","workspace_id":"w1","group_id":"g1","source_message_id":"m1","status":"querying","brief":"重复派发"}`)
+	raw := []byte(`{"task_id":"t` + fmt.Sprintf("%d", orphan.ID) + `","kind":"project_query","project_id":"proj_a","workspace_id":"w1","group_id":"g1","source_message_id":"m1","status":"querying","brief":"重复派发"}`)
 	req := httptest.NewRequest(http.MethodPost, "/internal/tasks/sync", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -146,8 +152,8 @@ func TestInternalTaskSync来源冲突破返回409(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("解析响应失败：%v", err)
 	}
-	if body.ExistingTask == nil || body.ExistingTask.TaskID != "q_old" {
-		t.Fatalf("409 应带回已存在任务 q_old，实际 %s", rec.Body.String())
+	if body.ExistingTask == nil || body.ExistingTask.ID != first.ID {
+		t.Fatalf("409 应带回已存在任务 t%d，实际 %s", first.ID, rec.Body.String())
 	}
 	if body.Error == "" {
 		t.Fatal("409 应带错误说明")
@@ -175,7 +181,7 @@ func TestInternalTaskSync先建任务与短号解析(t *testing.T) {
 	}
 	createBody := map[string]any{
 		"kind": "task", "project_id": "proj_a", "workspace_id": "w1", "group_id": "g1",
-		"source_message_id": "m1", "requester_id": "u1", "title": "写方案", "brief": "做点事", "status": "planning",
+		"source_message_id": "m1", "requester_id": 1, "title": "写方案", "brief": "做点事", "status": "planning",
 	}
 	rec := post("/internal/tasks/sync", createBody)
 	if rec.Code != http.StatusOK {
@@ -188,8 +194,8 @@ func TestInternalTaskSync先建任务与短号解析(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := created.Task
-	if task.ID <= 0 || !strings.HasPrefix(task.TaskID, "t_") {
-		t.Fatalf("应返回自增 id 与内部业务键：%+v", task)
+	if task.ID <= 0 {
+		t.Fatalf("应返回自增 id：%+v", task)
 	}
 	ref := state.TaskRef(task)
 
@@ -243,12 +249,12 @@ func TestInternalTaskSync先建任务与短号解析(t *testing.T) {
 		t.Fatalf("按短号读回的任务不对：%+v", got.Task)
 	}
 
-	// event 用短号追加到同一任务（task_events.task_id 存内部业务键）。
+	// event 用短号追加到同一任务（task_events.task_id 存 tasks.id）。
 	rec = post("/internal/tasks/event", map[string]any{"task_id": ref, "kind": "approved", "detail": "{}"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("短号追加事件应 200，实际 %d：%s", rec.Code, rec.Body.String())
 	}
-	events, err := env.server.harnessStore().ListTaskEvents(task.TaskID)
+	events, err := env.server.harnessStore().ListTaskEvents(task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +265,7 @@ func TestInternalTaskSync先建任务与短号解析(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("事件应落在任务 %s 上：%+v", task.TaskID, events)
+		t.Fatalf("事件应落在任务 t%d 上：%+v", task.ID, events)
 	}
 }
 

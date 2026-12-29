@@ -969,17 +969,19 @@ async function saveProject() {
 
   if (!editing) {
     const id = pfId.value.trim()
-    if (id) {
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
-        notify(t('projects.modal.errBadId'))
-        return
-      }
-      if (store.projectOf(id)) {
-        notify(t('projects.toast.idExists', { id }))
-        return
-      }
-      req.project_id = id
+    if (!id) {
+      notify(t('projects.modal.errIdRequired'))
+      return
     }
+    if (!/^[A-Za-z0-9_]{1,64}$/.test(id)) {
+      notify(t('projects.modal.errBadId'))
+      return
+    }
+    if (store.projectOf(id)) {
+      notify(t('projects.toast.idExists', { id }))
+      return
+    }
+    req.project_id = id
   }
 
   projectSaving.value = true

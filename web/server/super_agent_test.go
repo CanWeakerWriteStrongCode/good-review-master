@@ -121,9 +121,10 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	e := newAdminTestEnv(t)
 
 	env := e.do(t, http.MethodPost, "/api/projects", map[string]any{
-		"name":      "项目A",
-		"knowledge": map[string]any{"type": "object_storage", "storage": objectStorageFixture()},
-		"publish":   map[string]any{"folder_token": "fld-1"},
+		"project_id": "proj_a",
+		"name":       "项目A",
+		"knowledge":  map[string]any{"type": "object_storage", "storage": objectStorageFixture()},
+		"publish":    map[string]any{"folder_token": "fld-1"},
 	})
 	if env.Code != 200 {
 		t.Fatalf("创建项目失败：%+v", env)
@@ -131,7 +132,7 @@ func Test项目管理接口增改查归档(t *testing.T) {
 	created := decodeData[struct {
 		Project ProjectView `json:"project"`
 	}](t, env).Project
-	if created.ProjectID == "" || created.Name != "项目A" || created.Status != "active" {
+	if created.ProjectID != "proj_a" || created.Name != "项目A" || created.Status != "active" {
 		t.Fatalf("项目创建结果不对：%+v", created)
 	}
 	if created.Knowledge.Type != "object_storage" || created.Knowledge.Storage == nil ||
@@ -150,7 +151,10 @@ func Test项目管理接口增改查归档(t *testing.T) {
 		body map[string]any
 	}{
 		{"缺项目名", map[string]any{"project_id": "proj_x"}},
+		{"缺 project_id", map[string]any{"name": "X"}},
+		{"重复 project_id", map[string]any{"project_id": "proj_a", "name": "X"}},
 		{"非法 project_id", map[string]any{"project_id": "bad id!", "name": "X"}},
+		{"project_id 带短横线", map[string]any{"project_id": "proj-x", "name": "X"}},
 		{"local_docs 已弃用", map[string]any{"name": "X", "knowledge": map[string]any{"type": "local_docs", "path": "D:/docs"}}},
 		{"object_storage 缺 storage", map[string]any{"name": "X", "knowledge": map[string]any{"type": "object_storage"}}},
 		{"object_storage 带本地 path", map[string]any{"name": "X", "knowledge": map[string]any{"type": "object_storage", "path": "D:/docs", "storage": objectStorageFixture()}}},

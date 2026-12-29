@@ -13,8 +13,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +30,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var projectIDPattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
 // RepoCredentialView 项目级仓库凭据的脱敏视图：只告诉前端配了哪种鉴权、密钥是否已保存。
 type RepoCredentialView struct {
@@ -237,14 +235,6 @@ func normalizeList(items []string) []string {
 		out = append(out, item)
 	}
 	return out
-}
-
-func newProjectID() string {
-	buf := make([]byte, 4)
-	if _, err := rand.Read(buf); err != nil {
-		return "proj_" + hex.EncodeToString([]byte("fallback"))[:8]
-	}
-	return "proj_" + hex.EncodeToString(buf)
 }
 
 // canonicalJSONObject 解析请求里的 JSON 字段：既接受对象也接受内含 JSON 的字符串。
@@ -572,7 +562,7 @@ func (s *Server) handleAPIProjects() gin.HandlerFunc {
 	}
 }
 
-// handleAPICreateProject 新建项目；project_id 缺省自动生成，已存在则更新。
+// handleAPICreateProject 新建项目；project_id 必填（字母/数字/下划线），已存在则拒绝。
 func (s *Server) handleAPICreateProject() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		store := s.stateStore()
@@ -590,17 +580,12 @@ func (s *Server) handleAPICreateProject() gin.HandlerFunc {
 			projectID = strings.TrimSpace(*req.ProjectID)
 		}
 		if projectID == "" {
-			projectID = newProjectID()
-			for {
-				if _, exists, _ := store.GetProject(projectID); !exists {
-					break
-				}
-				projectID = newProjectID()
-			}
+			fail(c, CodeProjectInvalid, map[string]any{"Reason": "project_id 必填"})
+			return
 		}
 		if !projectIDPattern.MatchString(projectID) {
 			fail(c, CodeProjectInvalid, map[string]any{
-				"Reason": "project_id 只能包含字母、数字、下划线和短横线（最多 64 字符）",
+				"Reason": "project_id 只能包含字母、数字和下划线（最多 64 字符）",
 			})
 			return
 		}
@@ -609,10 +594,11 @@ func (s *Server) handleAPICreateProject() gin.HandlerFunc {
 			failWrap(c, CodeInternal, err, nil)
 			return
 		}
-		p := state.Project{ProjectID: projectID, Status: state.ProjectStatusActive}
 		if ok {
-			p = existing
+			fail(c, CodeProjectInvalid, map[string]any{"Reason": "project_id 已存在：" + existing.ProjectID})
+			return
 		}
+		p := state.Project{ProjectID: projectID, Status: state.ProjectStatusActive}
 		p, reason := s.mergeProjectRequest(p, req)
 		if reason != "" {
 			fail(c, CodeProjectInvalid, map[string]any{"Reason": reason})

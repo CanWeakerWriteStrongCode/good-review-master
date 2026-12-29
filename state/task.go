@@ -37,16 +37,15 @@ var ErrTaskSourceConflict = errors.New("该入站消息已存在任务")
 
 // Task 一条任务台账。
 //
-// ID 是自增主键，也是模型侧任务号（t<id>，见 5.8 短 ID）；task_id 是内部业务键（t_xxx）。
+// ID 是自增主键，也是模型侧任务号（t<id>，见 5.8 短 ID）；不再有单独的 task_id 业务键。
 type Task struct {
 	ID               int64  `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
-	TaskID           string `gorm:"column:task_id" json:"task_id"`
 	Kind             string `gorm:"column:kind" json:"kind"`
 	ProjectID        string `gorm:"column:project_id" json:"project_id"`
 	WorkspaceID      string `gorm:"column:workspace_id" json:"workspace_id"`
 	GroupID          string `gorm:"column:group_id" json:"group_id"`
 	SourceMessageID  string `gorm:"column:source_message_id" json:"source_message_id"`
-	RequesterID      string `gorm:"column:requester_id" json:"requester_id"`
+	RequesterID      int64  `gorm:"column:requester_id" json:"requester_id"`
 	RequesterName    string `gorm:"column:requester_name" json:"requester_name"`
 	Title            string `gorm:"column:title" json:"title"`
 	Brief            string `gorm:"column:brief" json:"brief"`
@@ -54,7 +53,7 @@ type Task struct {
 	Plan             string `gorm:"column:plan" json:"plan"`
 	PlanVersion      int    `gorm:"column:plan_version" json:"plan_version"`
 	DocName          string `gorm:"column:doc_name" json:"doc_name"`
-	ApprovedBy       string `gorm:"column:approved_by" json:"approved_by"`
+	ApprovedBy       int64  `gorm:"column:approved_by" json:"approved_by"`
 	ApprovedAt       int64  `gorm:"column:approved_at" json:"approved_at"`
 	ParentSessionID  string `gorm:"column:parent_session_id" json:"parent_session_id"`
 	ExternalID       string `gorm:"column:external_id" json:"external_id"`
@@ -73,10 +72,10 @@ type Task struct {
 
 func (Task) TableName() string { return "tasks" }
 
-// TaskEvent 任务事件。
+// TaskEvent 任务事件（task_id 指向 tasks.id）。
 type TaskEvent struct {
 	ID        int64  `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
-	TaskID    string `gorm:"column:task_id" json:"task_id"`
+	TaskID    int64  `gorm:"column:task_id" json:"task_id"`
 	Kind      string `gorm:"column:kind" json:"kind"`
 	Detail    string `gorm:"column:detail" json:"detail"`
 	CreatedAt int64  `gorm:"column:created_at" json:"created_at"`
@@ -94,9 +93,6 @@ type TaskFilter struct {
 	Limit       int
 }
 
-// NewTaskID 生成 t_<随机> 业务键。
-func NewTaskID() string { return "t_" + randomHex(8) }
-
 // NewArtifactID 生成 art_<随机> 业务键。
 func NewArtifactID() string { return "art_" + randomHex(8) }
 
@@ -108,13 +104,13 @@ func randomHex(n int) string {
 	return hex.EncodeToString(buf)
 }
 
-// GetTask 按 task_id 读任务。
-func (s *Store) GetTask(taskID string) (Task, bool, error) {
-	if s == nil || s.closed.Load() || taskID == "" {
+// GetTask 按自增主键读任务。
+func (s *Store) GetTask(id int64) (Task, bool, error) {
+	if s == nil || s.closed.Load() || id <= 0 {
 		return Task{}, false, nil
 	}
 	var task Task
-	err := s.db.Where("task_id = ?", taskID).First(&task).Error
+	err := s.db.Where("id = ?", id).First(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Task{}, false, nil
 	}
@@ -145,38 +141,47 @@ func (s *Store) TaskBySource(workspaceID, groupID, sourceMessageID string) (Task
 
 // UpsertTaskFromHarness 写入/更新 harness 镜像任务。
 //
-// 以 task_id 幂等；未携带的字段不覆盖已有值。source_message_id 唯一键保证同一条
-// 指令重复投递不会建出两条任务。
+// in.ID>0 时按主键幂等更新；in.ID==0 时按来源消息复用已有任务，否则新建。
+// 未携带的字段不覆盖已有值。source_message_id 唯一键保证同一条指令重复投递不会建出两条任务。
 func (s *Store) UpsertTaskFromHarness(in Task) (Task, error) {
 	if s == nil || s.closed.Load() {
 		return Task{}, errors.New("state 未初始化")
 	}
-	if in.TaskID == "" {
-		// 同一来源消息已经存在任务时复用，否则生成新任务号。
-		if existing, ok, err := s.TaskBySource(in.WorkspaceID, in.GroupID, in.SourceMessageID); err != nil {
-			return Task{}, err
-		} else if ok {
-			in.TaskID = existing.TaskID
-		} else {
-			in.TaskID = NewTaskID()
-		}
-	}
-	// 同一入站消息只绑定一条任务：显式 task_id 与已有来源任务不一致时直接返回冲突。
+	// 同一入站消息只绑定一条任务：显式 ID 与已有来源任务不一致时直接返回冲突。
 	// 必须先于 Create/Update 检查——孤儿任务的结束回调可能先插了一条空来源行，
 	// 之后带完整来源的同步走 Update 改 source_message_id 也会撞唯一键（不能冒成 500）。
-	if in.TaskID != "" && in.SourceMessageID != "" && in.WorkspaceID != "" && in.GroupID != "" {
+	if in.ID > 0 && in.SourceMessageID != "" && in.WorkspaceID != "" && in.GroupID != "" {
 		if existing, ok, err := s.TaskBySource(in.WorkspaceID, in.GroupID, in.SourceMessageID); err != nil {
 			return Task{}, err
-		} else if ok && existing.TaskID != in.TaskID {
-			return existing, fmt.Errorf("%w：%s（已存在任务 %s）", ErrTaskSourceConflict, in.SourceMessageID, existing.TaskID)
+		} else if ok && existing.ID != in.ID {
+			return existing, fmt.Errorf("%w：%s（已存在任务 %s）", ErrTaskSourceConflict, in.SourceMessageID, TaskRef(existing))
 		}
 	}
 	now := time.Now().Unix()
 	var existing Task
-	err := s.db.Where("task_id = ?", in.TaskID).First(&existing).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	found := false
+	if in.ID > 0 {
+		got, ok, err := s.GetTask(in.ID)
+		if err != nil {
+			return Task{}, err
+		}
+		if ok {
+			existing, found = got, true
+		}
+	} else if in.SourceMessageID != "" && in.WorkspaceID != "" && in.GroupID != "" {
+		got, ok, err := s.TaskBySource(in.WorkspaceID, in.GroupID, in.SourceMessageID)
+		if err != nil {
+			return Task{}, err
+		}
+		if ok {
+			existing, found = got, true
+			in.ID = got.ID
+		}
+	}
+	if !found {
 		// 默认值只给新建行；更新走 merge，未携带的字段不覆盖已有值
 		// （否则一次不带 status 的重复同步会把 plan_review 打回 planning）。
+		in.ID = 0
 		if in.Kind == "" {
 			in.Kind = TaskKindTask
 		}
@@ -199,27 +204,19 @@ func (s *Store) UpsertTaskFromHarness(in Task) (Task, error) {
 		in.UpdatedAt = now
 		if err := s.db.Create(&in).Error; err != nil {
 			// 并发下可能已被另一路写入：回读后递归更新一次。
-			if existing2, ok, getErr := s.GetTask(in.TaskID); getErr == nil && ok {
-				in = mergeTaskForUpsert(existing2, in)
-				return s.UpsertTaskFromHarness(in)
-			}
-			// 同一入站消息已绑定另一条任务（来源唯一键冲突）：明确报冲突，不要冒成 500 让插件无限重试。
 			if in.SourceMessageID != "" {
-				if existing2, ok, getErr := s.TaskBySource(in.WorkspaceID, in.GroupID, in.SourceMessageID); getErr == nil && ok && existing2.TaskID != in.TaskID {
-					return existing2, fmt.Errorf("%w：%s（已存在任务 %s）", ErrTaskSourceConflict, in.SourceMessageID, existing2.TaskID)
+				if existing2, ok, getErr := s.TaskBySource(in.WorkspaceID, in.GroupID, in.SourceMessageID); getErr == nil && ok {
+					in.ID = existing2.ID
+					return s.UpsertTaskFromHarness(in)
 				}
 			}
 			return Task{}, err
 		}
 		return in, nil
 	}
-	if err != nil {
-		s.noteFailure("读取任务", err)
-		return Task{}, err
-	}
 	merged := mergeTaskForUpsert(existing, in)
 	merged.UpdatedAt = now
-	res := s.db.Model(&Task{}).Where("task_id = ?", merged.TaskID).
+	res := s.db.Model(&Task{}).Where("id = ?", merged.ID).
 		Updates(map[string]any{
 			"kind": merged.Kind, "project_id": merged.ProjectID,
 			"workspace_id": merged.WorkspaceID, "group_id": merged.GroupID,
@@ -259,7 +256,7 @@ func mergeTaskForUpsert(existing, in Task) Task {
 	if in.SourceMessageID != "" {
 		out.SourceMessageID = in.SourceMessageID
 	}
-	if in.RequesterID != "" {
+	if in.RequesterID != 0 {
 		out.RequesterID = in.RequesterID
 	}
 	if in.RequesterName != "" {
@@ -283,7 +280,7 @@ func mergeTaskForUpsert(existing, in Task) Task {
 	if in.DocName != "" {
 		out.DocName = in.DocName
 	}
-	if in.ApprovedBy != "" {
+	if in.ApprovedBy != 0 {
 		out.ApprovedBy = in.ApprovedBy
 	}
 	if in.ApprovedAt != 0 {
@@ -332,9 +329,9 @@ func mergeTaskForUpsert(existing, in Task) Task {
 }
 
 // SetPlan 更新计划正文、版本、产物文档名；status 非空时一并更新状态。
-func (s *Store) SetPlan(taskID, plan string, planVersion int, docName, status string) error {
-	if s == nil || taskID == "" {
-		return errors.New("task_id 不能为空")
+func (s *Store) SetPlan(taskID int64, plan string, planVersion int, docName, status string) error {
+	if s == nil || taskID <= 0 {
+		return errors.New("task id 不能为空")
 	}
 	updates := map[string]any{
 		"plan": plan, "plan_version": planVersion, "doc_name": docName,
@@ -343,37 +340,37 @@ func (s *Store) SetPlan(taskID, plan string, planVersion int, docName, status st
 	if status != "" {
 		updates["status"] = status
 	}
-	res := s.db.Model(&Task{}).Where("task_id = ?", taskID).Updates(updates)
+	res := s.db.Model(&Task{}).Where("id = ?", taskID).Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return fmt.Errorf("任务 %s 不存在", taskID)
+		return fmt.Errorf("任务 t%d 不存在", taskID)
 	}
 	return nil
 }
 
 // ApproveTask 把 plan_review 任务翻到 executing，记录批准人和时间。幂等要求当前状态为 plan_review。
-func (s *Store) ApproveTask(taskID, approvedBy string) error {
-	if s == nil || taskID == "" {
-		return errors.New("task_id 不能为空")
+func (s *Store) ApproveTask(taskID int64, approvedBy int64) error {
+	if s == nil || taskID <= 0 {
+		return errors.New("task id 不能为空")
 	}
 	task, ok, err := s.GetTask(taskID)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("任务 %s 不存在", taskID)
+		return fmt.Errorf("任务 t%d 不存在", taskID)
 	}
 	if task.Status != TaskStatusPlanReview {
-		return fmt.Errorf("%w：任务 %s 当前状态 %s，只有 plan_review 才能批准", ErrTaskState, taskID, task.Status)
+		return fmt.Errorf("%w：任务 t%d 当前状态 %s，只有 plan_review 才能批准", ErrTaskState, taskID, task.Status)
 	}
 	if task.DocName == "" {
-		return fmt.Errorf("%w：任务 %s 没有产物文档名，不能批准", ErrTaskState, taskID)
+		return fmt.Errorf("%w：任务 t%d 没有产物文档名，不能批准", ErrTaskState, taskID)
 	}
 	now := time.Now().Unix()
 	res := s.db.Model(&Task{}).
-		Where("task_id = ? AND status = ?", taskID, TaskStatusPlanReview).
+		Where("id = ? AND status = ?", taskID, TaskStatusPlanReview).
 		Updates(map[string]any{
 			"status": TaskStatusExecuting, "approved_by": approvedBy,
 			"approved_at": now, "started_at": now, "updated_at": now,
@@ -382,15 +379,15 @@ func (s *Store) ApproveTask(taskID, approvedBy string) error {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return fmt.Errorf("%w：任务 %s 状态已变化", ErrTaskState, taskID)
+		return fmt.Errorf("%w：任务 t%d 状态已变化", ErrTaskState, taskID)
 	}
 	return nil
 }
 
 // FinishTask 结束任务（succeeded / failed / cancelled），记录摘要与错误。
-func (s *Store) FinishTask(taskID, status, resultSummary, errMsg string) error {
-	if s == nil || taskID == "" {
-		return errors.New("task_id 不能为空")
+func (s *Store) FinishTask(taskID int64, status, resultSummary, errMsg string) error {
+	if s == nil || taskID <= 0 {
+		return errors.New("task id 不能为空")
 	}
 	now := time.Now().Unix()
 	updates := map[string]any{
@@ -402,24 +399,24 @@ func (s *Store) FinishTask(taskID, status, resultSummary, errMsg string) error {
 	if errMsg != "" {
 		updates["error"] = errMsg
 	}
-	res := s.db.Model(&Task{}).Where("task_id = ?", taskID).Updates(updates)
+	res := s.db.Model(&Task{}).Where("id = ?", taskID).Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return fmt.Errorf("任务 %s 不存在", taskID)
+		return fmt.Errorf("任务 t%d 不存在", taskID)
 	}
 	return nil
 }
 
 // MarkReported 幂等回写终报/查询报告消息 ID；已汇报过时返回 false。
-func (s *Store) MarkReported(taskID, messageID string) (bool, error) {
-	if s == nil || taskID == "" || messageID == "" {
+func (s *Store) MarkReported(taskID int64, messageID string) (bool, error) {
+	if s == nil || taskID <= 0 || messageID == "" {
 		return false, nil
 	}
 	now := time.Now().Unix()
 	res := s.db.Model(&Task{}).
-		Where("task_id = ? AND report_message_id = ''", taskID).
+		Where("id = ? AND report_message_id = ''", taskID).
 		Updates(map[string]any{"report_message_id": messageID, "updated_at": now})
 	if res.Error != nil {
 		return false, res.Error
@@ -428,11 +425,11 @@ func (s *Store) MarkReported(taskID, messageID string) (bool, error) {
 }
 
 // SetTaskReceiptMessage 记录接单回执消息 ID。
-func (s *Store) SetTaskReceiptMessage(taskID, messageID string) error {
-	if s == nil || taskID == "" || messageID == "" {
+func (s *Store) SetTaskReceiptMessage(taskID int64, messageID string) error {
+	if s == nil || taskID <= 0 || messageID == "" {
 		return nil
 	}
-	return s.db.Model(&Task{}).Where("task_id = ?", taskID).
+	return s.db.Model(&Task{}).Where("id = ?", taskID).
 		Updates(map[string]any{"receipt_message_id": messageID, "updated_at": time.Now().Unix()}).Error
 }
 
@@ -479,8 +476,8 @@ func (s *Store) ListTasks(filter TaskFilter) ([]Task, error) {
 }
 
 // AppendTaskEvent 追加一条任务事件；detail 不是 JSON 时包装成 {"text":...}。
-func (s *Store) AppendTaskEvent(taskID, kind, detail string) error {
-	if s == nil || s.closed.Load() || taskID == "" || kind == "" {
+func (s *Store) AppendTaskEvent(taskID int64, kind, detail string) error {
+	if s == nil || s.closed.Load() || taskID <= 0 || kind == "" {
 		return nil
 	}
 	if strings.TrimSpace(detail) == "" {
@@ -498,8 +495,8 @@ func (s *Store) AppendTaskEvent(taskID, kind, detail string) error {
 }
 
 // ListTaskEvents 按时间顺序返回任务事件。
-func (s *Store) ListTaskEvents(taskID string) ([]TaskEvent, error) {
-	if s == nil || s.closed.Load() || taskID == "" {
+func (s *Store) ListTaskEvents(taskID int64) ([]TaskEvent, error) {
+	if s == nil || s.closed.Load() || taskID <= 0 {
 		return []TaskEvent{}, nil
 	}
 	var rows []TaskEvent

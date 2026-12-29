@@ -20,7 +20,7 @@ const (
 type TaskArtifact struct {
 	ID              int64  `gorm:"column:id;primaryKey;autoIncrement" json:"-"`
 	ArtifactID      string `gorm:"column:artifact_id" json:"artifact_id"`
-	TaskID          string `gorm:"column:task_id" json:"task_id"`
+	TaskID          int64  `gorm:"column:task_id" json:"task_id"`
 	ProjectID       string `gorm:"column:project_id" json:"project_id"`
 	DocName         string `gorm:"column:doc_name" json:"doc_name"`
 	FileName        string `gorm:"column:file_name" json:"file_name"`
@@ -47,7 +47,7 @@ func (s *Store) UpsertArtifact(in TaskArtifact) (TaskArtifact, error) {
 	if s == nil || s.closed.Load() {
 		return TaskArtifact{}, errors.New("state 未初始化")
 	}
-	if in.TaskID == "" || in.DocName == "" || in.LocalPath == "" {
+	if in.TaskID <= 0 || in.DocName == "" || in.LocalPath == "" {
 		return TaskArtifact{}, errors.New("task_id、doc_name、local_path 不能为空")
 	}
 	if in.ArtifactID == "" {
@@ -167,8 +167,8 @@ func (s *Store) MarkArtifactPublishFailed(artifactID, errMsg string) error {
 }
 
 // ListTaskArtifacts 列出某任务的全部产物（按创建顺序）。
-func (s *Store) ListTaskArtifacts(taskID string) ([]TaskArtifact, error) {
-	if s == nil || s.closed.Load() || taskID == "" {
+func (s *Store) ListTaskArtifacts(taskID int64) ([]TaskArtifact, error) {
+	if s == nil || s.closed.Load() || taskID <= 0 {
 		return []TaskArtifact{}, nil
 	}
 	var rows []TaskArtifact

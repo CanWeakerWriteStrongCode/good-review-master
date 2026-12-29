@@ -282,39 +282,40 @@ func (s *Server) handleInternalTaskSync(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "state 未初始化"})
 		return
 	}
-	var in state.Task
-	if err := c.ShouldBindJSON(&in); err != nil {
+	var req struct {
+		state.Task
+		TaskRef string `json:"task_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	in.TaskID = strings.TrimSpace(in.TaskID)
+	in := req.Task
 	// 不带 task_id = 先建任务（按来源幂等建行或返回已有任务），返回的 id / mcp_scope 给插件拼提示词。
-	// 带短号（t12 / 12）= 更新已有任务，先换成内部业务键；短号查不到直接 404，不新建。
-	if in.TaskID != "" {
-		if _, isRef := state.ParseRef(in.TaskID, state.RefTask); isRef {
-			existing, ok, err := st.ResolveTaskRef(in.TaskID)
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-			if !ok {
-				c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在：" + in.TaskID})
-				return
-			}
-			in.TaskID = existing.TaskID
+	// 带短号（t12 / 12）= 更新已有任务，先解析成 tasks.id；查不到直接 404，不新建。
+	ref := strings.TrimSpace(req.TaskRef)
+	if ref != "" {
+		id, ok := state.ParseRef(ref, state.RefTask)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "task_id 无效：" + ref})
+			return
+		}
+		in.ID = id
+		existing, found, err := st.GetTask(in.ID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在：" + ref})
+			return
+		}
+		if s.denyIfTaskOutsideBinding(c, existing) {
+			return
 		}
 	}
-	if _, isPlatform := s.platformBindingFromCtx(c); isPlatform {
-		if in.TaskID != "" {
-			existing, found, err := st.GetTask(in.TaskID)
-			if err != nil || !found {
-				c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
-				return
-			}
-			if s.denyIfTaskOutsideBinding(c, existing) {
-				return
-			}
-		} else if s.denyIfGroupOutsideBinding(c, in.WorkspaceID, in.GroupID) {
+	if _, isPlatform := s.platformBindingFromCtx(c); isPlatform && in.ID == 0 {
+		if s.denyIfGroupOutsideBinding(c, in.WorkspaceID, in.GroupID) {
 			return
 		}
 	}
@@ -332,7 +333,7 @@ func (s *Server) handleInternalTaskSync(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	_ = st.AppendTaskEvent(task.TaskID, "sync", `{"status":"`+task.Status+`"}`)
+	_ = st.AppendTaskEvent(task.ID, "sync", `{"status":"`+task.Status+`"}`)
 	c.JSON(http.StatusOK, gin.H{"task": task})
 }
 
@@ -351,28 +352,22 @@ func (s *Server) handleInternalTaskEvent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "task_id 与 kind 必填"})
 		return
 	}
-	taskID := strings.TrimSpace(req.TaskID)
-	if _, isRef := state.ParseRef(taskID, state.RefTask); isRef {
-		task, ok, err := st.ResolveTaskRef(taskID)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在：" + taskID})
-			return
-		}
-		taskID = task.TaskID
+	taskID, ok := state.ParseRef(strings.TrimSpace(req.TaskID), state.RefTask)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "task_id 无效：" + req.TaskID})
+		return
 	}
-	if _, isPlatform := s.platformBindingFromCtx(c); isPlatform {
-		t, found, err := st.GetTask(taskID)
-		if err != nil || !found {
-			c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在"})
-			return
-		}
-		if s.denyIfTaskOutsideBinding(c, t) {
-			return
-		}
+	t, found, err := st.GetTask(taskID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "任务不存在：" + req.TaskID})
+		return
+	}
+	if s.denyIfTaskOutsideBinding(c, t) {
+		return
 	}
 	if err := st.AppendTaskEvent(taskID, req.Kind, req.Detail); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -403,7 +398,7 @@ func (s *Server) handleInternalTaskGet(c *gin.Context) {
 	if s.denyIfTaskOutsideBinding(c, task) {
 		return
 	}
-	artifacts, _ := st.ListTaskArtifacts(task.TaskID)
+	artifacts, _ := st.ListTaskArtifacts(task.ID)
 	c.JSON(http.StatusOK, gin.H{"task": task, "artifacts": artifacts})
 }
 

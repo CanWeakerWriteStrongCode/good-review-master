@@ -13,7 +13,7 @@ import (
 
 // PlatformTemplate 平台模板版本（按 (tenant_id, name, version) 唯一，已发布版本不修改）。
 type PlatformTemplate struct {
-	ID             string `json:"id"`
+	ID             string `json:"id" gorm:"column:template_id"`
 	TenantID       string `json:"tenant_id"` // 空 = 平台全局模板
 	Name           string `json:"name"`
 	Version        int    `json:"version"`
@@ -27,7 +27,7 @@ type PlatformTemplate struct {
 	CreatedAt      int64  `json:"created_at"`
 }
 
-const platformTemplateCols = `id, tenant_id, name, version, image, entrypoint_json, presets_json, resources_json, playbook_json, sandbox_json, status, created_at`
+const platformTemplateCols = `template_id, tenant_id, name, version, image, entrypoint_json, presets_json, resources_json, playbook_json, sandbox_json, status, created_at`
 
 // CreatePlatformTemplateVersion 自动递增版本创建新模板版本。
 func (s *Store) CreatePlatformTemplateVersion(ctx context.Context, row PlatformTemplate) (PlatformTemplate, error) {
@@ -57,7 +57,7 @@ func (s *Store) CreatePlatformTemplateVersion(ctx context.Context, row PlatformT
 // GetPlatformTemplate 按 ID 查模板版本。
 func (s *Store) GetPlatformTemplate(ctx context.Context, id string) (PlatformTemplate, bool, error) {
 	var rows []PlatformTemplate
-	err := s.db.WithContext(ctx).Raw(`SELECT `+platformTemplateCols+` FROM platform_templates WHERE id = ?`, id).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT `+platformTemplateCols+` FROM platform_templates WHERE template_id = ?`, id).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return PlatformTemplate{}, false, err
 	}
@@ -94,7 +94,7 @@ func (s *Store) ListPlatformTemplatesLatest(ctx context.Context, tenantID string
 
 // PlatformKnowledgeSource 平台知识源（config_encrypted 为 AES-GCM 密文）。
 type PlatformKnowledgeSource struct {
-	ID              string `json:"id"`
+	ID              string `json:"id" gorm:"column:source_id"`
 	TenantID        string `json:"tenant_id"`
 	AppID           string `json:"app_id"`
 	Type            string `json:"type"` // git / object_storage / mcp
@@ -105,7 +105,7 @@ type PlatformKnowledgeSource struct {
 	UpdatedAt       int64  `json:"updated_at"`
 }
 
-const platformKnowledgeSourceCols = `id, tenant_id, app_id, type, name, config_encrypted, status, created_at, updated_at`
+const platformKnowledgeSourceCols = `source_id, tenant_id, app_id, type, name, config_encrypted, status, created_at, updated_at`
 
 // CreatePlatformKnowledgeSource 创建知识源。
 func (s *Store) CreatePlatformKnowledgeSource(ctx context.Context, row PlatformKnowledgeSource) (PlatformKnowledgeSource, error) {
@@ -123,7 +123,7 @@ func (s *Store) CreatePlatformKnowledgeSource(ctx context.Context, row PlatformK
 // GetPlatformKnowledgeSource 按 ID 查知识源。
 func (s *Store) GetPlatformKnowledgeSource(ctx context.Context, id string) (PlatformKnowledgeSource, bool, error) {
 	var rows []PlatformKnowledgeSource
-	err := s.db.WithContext(ctx).Raw(`SELECT `+platformKnowledgeSourceCols+` FROM platform_knowledge_sources WHERE id = ?`, id).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT `+platformKnowledgeSourceCols+` FROM platform_knowledge_sources WHERE source_id = ?`, id).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return PlatformKnowledgeSource{}, false, err
 	}
@@ -165,7 +165,7 @@ func (s *Store) UpdatePlatformKnowledgeSource(ctx context.Context, id, configEnc
 	if strings.TrimSpace(status) != "" {
 		updates["status"] = status
 	}
-	if err := s.db.WithContext(ctx).Table("platform_knowledge_sources").Where("id = ?", id).Updates(updates).Error; err != nil {
+	if err := s.db.WithContext(ctx).Table("platform_knowledge_sources").Where("source_id = ?", id).Updates(updates).Error; err != nil {
 		return PlatformKnowledgeSource{}, err
 	}
 	row, ok, err := s.GetPlatformKnowledgeSource(ctx, id)
@@ -180,7 +180,7 @@ func (s *Store) UpdatePlatformKnowledgeSource(ctx context.Context, id, configEnc
 
 // DeletePlatformKnowledgeSource 删除知识源。
 func (s *Store) DeletePlatformKnowledgeSource(ctx context.Context, id string) error {
-	return s.db.WithContext(ctx).Exec(`DELETE FROM platform_knowledge_sources WHERE id = ?`, id).Error
+	return s.db.WithContext(ctx).Exec(`DELETE FROM platform_knowledge_sources WHERE source_id = ?`, id).Error
 }
 
 // ---------- 审计与产物 ----------
@@ -239,7 +239,7 @@ func (s *Store) ListPlatformAuditLogs(ctx context.Context, tenantID, appID, sess
 
 // PlatformArtifact 会话产物索引。
 type PlatformArtifact struct {
-	ID         string `json:"id"`
+	ID         string `json:"id" gorm:"column:artifact_id"`
 	SessionID  string `json:"session_id"`
 	Name       string `json:"name"`
 	StorageKey string `json:"storage_key"`
@@ -250,7 +250,7 @@ type PlatformArtifact struct {
 // CreatePlatformArtifact 记录一条产物。
 func (s *Store) CreatePlatformArtifact(ctx context.Context, row PlatformArtifact) (PlatformArtifact, error) {
 	row.CreatedAt = time.Now().Unix()
-	err := s.db.WithContext(ctx).Exec(`INSERT INTO platform_artifacts (id, session_id, name, storage_key, size_bytes, created_at)
+	err := s.db.WithContext(ctx).Exec(`INSERT INTO platform_artifacts (artifact_id, session_id, name, storage_key, size_bytes, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)`, row.ID, row.SessionID, row.Name, row.StorageKey, row.SizeBytes, row.CreatedAt).Error
 	return row, err
 }
@@ -258,7 +258,7 @@ func (s *Store) CreatePlatformArtifact(ctx context.Context, row PlatformArtifact
 // ListPlatformArtifacts 列出会话产物。
 func (s *Store) ListPlatformArtifacts(ctx context.Context, sessionID string) ([]PlatformArtifact, error) {
 	var rows []PlatformArtifact
-	err := s.db.WithContext(ctx).Raw(`SELECT id, session_id, name, storage_key, size_bytes, created_at FROM platform_artifacts WHERE session_id = ? ORDER BY created_at ASC`, sessionID).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT artifact_id, session_id, name, storage_key, size_bytes, created_at FROM platform_artifacts WHERE session_id = ? ORDER BY created_at ASC`, sessionID).Scan(&rows).Error
 	return rows, err
 }
 

@@ -19,8 +19,8 @@ func TestP5租户App配额与原子并发限额(t *testing.T) {
 	defer func() { _ = st.Close() }()
 	ctx := context.Background()
 
-	if CurrentSchemaVersion() != 29 {
-		t.Fatalf("schemaVersion = %d, want 29", CurrentSchemaVersion())
+	if CurrentSchemaVersion() != 31 {
+		t.Fatalf("schemaVersion = %d, want 31", CurrentSchemaVersion())
 	}
 	if err := st.EnsurePlatformDefaults("t1", "app1"); err != nil {
 		t.Fatal(err)

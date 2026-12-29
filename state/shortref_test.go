@@ -129,15 +129,15 @@ func Test任务短号与MCP_Scope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.ID <= 0 || task.TaskID == "" {
-		t.Fatalf("新建任务应有自增 id 与业务键：%+v", task)
+	if task.ID <= 0 {
+		t.Fatalf("新建任务应有自增 id：%+v", task)
 	}
 	ref := TaskRef(task)
 	if ref != FormatRef(RefTask, task.ID) {
 		t.Fatalf("TaskRef = %q, want t%d", ref, task.ID)
 	}
-	// 短号（带前缀 / 纯数字）与业务键都能解析到同一行。
-	for _, q := range []string{ref, FormatRef("", task.ID), task.TaskID} {
+	// 短号（带前缀 / 纯数字）都能解析到同一行。
+	for _, q := range []string{ref, FormatRef("", task.ID)} {
 		got, ok, err := st.ResolveTaskRef(q)
 		if err != nil || !ok || got.ID != task.ID {
 			t.Fatalf("ResolveTaskRef(%q) = %+v %v %v", q, got, ok, err)

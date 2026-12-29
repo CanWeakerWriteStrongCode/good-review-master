@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"testing"
 
 	"good-review-master/internal/testutil"
@@ -68,5 +69,59 @@ func Test平台表v23到v24迁移与默认seed(t *testing.T) {
 	}
 	if err := st.EnsurePlatformDefaults("", "app"); err == nil {
 		t.Fatal("空 tenantID 应拒绝")
+	}
+}
+
+// Test平台表v31加自增主键迁移 旧结构（id 是 TEXT 业务键）原地改成 session_id + 自增主键 id，数据保留。
+func Test平台表v31加自增主键迁移(t *testing.T) {
+	cfg := testutil.Database(t)
+	st, err := Open(cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.db.Exec(`DROP TABLE platform_sessions`).Error; err != nil {
+		t.Fatalf("DROP platform_sessions: %v", err)
+	}
+	if err := st.db.Exec(`CREATE TABLE platform_sessions (
+		id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, app_id TEXT NOT NULL, session_key TEXT NOT NULL,
+		external_ref TEXT NOT NULL DEFAULT '', template_id TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'creating', sandbox_id TEXT NOT NULL DEFAULT '',
+		workspace_dir TEXT NOT NULL DEFAULT '', harness_session_id TEXT NOT NULL DEFAULT '',
+		metadata_json TEXT NOT NULL DEFAULT '{}', created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)`).Error; err != nil {
+		t.Fatalf("建旧表: %v", err)
+	}
+	if err := st.db.Exec(`INSERT INTO platform_sessions (id, tenant_id, app_id, session_key, status, created_at, updated_at)
+		VALUES ('sess_old', 't1', 'a1', 'sk1', 'ready', 1, 1)`).Error; err != nil {
+		t.Fatalf("写旧数据: %v", err)
+	}
+	if err := st.db.Exec(`UPDATE schema_meta SET version = 30 WHERE id = 1`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(st.db, "platform-v31-test"); err != nil {
+		t.Fatalf("v30 -> v31 migrate 失败: %v", err)
+	}
+
+	row, ok, err := st.GetPlatformSession(context.Background(), "sess_old")
+	if err != nil || !ok || row.ID != "sess_old" || row.SessionKey != "sk1" {
+		t.Fatalf("迁移后旧数据应保留并可读：%+v ok=%v err=%v", row, ok, err)
+	}
+	var rowID int64
+	var sessionID string
+	if err := st.db.Raw(`SELECT id, session_id FROM platform_sessions WHERE session_id = 'sess_old'`).Row().Scan(&rowID, &sessionID); err != nil {
+		t.Fatalf("查询迁移后行: %v", err)
+	}
+	if rowID <= 0 || sessionID != "sess_old" {
+		t.Fatalf("应有自增 id 与 session_id：id=%d session_id=%q", rowID, sessionID)
+	}
+	if _, _, err := st.CreatePlatformSession(context.Background(), PlatformSession{
+		ID: "sess_new", TenantID: "t1", AppID: "a1", SessionKey: "sk2", Status: PlatformSessionCreating,
+	}); err != nil {
+		t.Fatalf("迁移后新建会话失败：%v", err)
+	}
+	var newRowID int64
+	if err := st.db.Raw(`SELECT id FROM platform_sessions WHERE session_id = 'sess_new'`).Scan(&newRowID).Error; err != nil || newRowID <= rowID {
+		t.Fatalf("新行自增 id 应大于旧行：new=%d old=%d err=%v", newRowID, rowID, err)
 	}
 }

@@ -20,7 +20,7 @@ const (
 	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
 	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
 	// 需要另外补显式迁移步骤。
-	schemaVersion = 29
+	schemaVersion = 31
 
 	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
 	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
@@ -282,13 +282,12 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			`CREATE TABLE IF NOT EXISTS tasks (
 			id                 BIGSERIAL PRIMARY KEY,
-			task_id            TEXT NOT NULL UNIQUE,
 			kind               TEXT NOT NULL DEFAULT 'task',
 			project_id         TEXT NOT NULL,
 			workspace_id       TEXT NOT NULL,
 			group_id           TEXT NOT NULL,
 			source_message_id  TEXT NOT NULL,
-			requester_id       TEXT NOT NULL,
+			requester_id       BIGINT NOT NULL DEFAULT 0,
 			requester_name     TEXT NOT NULL DEFAULT '',
 			title              TEXT NOT NULL DEFAULT '',
 			brief              TEXT NOT NULL,
@@ -296,7 +295,7 @@ func migrate(db *gorm.DB, where string) error {
 			plan               TEXT NOT NULL DEFAULT '',
 			plan_version       INTEGER NOT NULL DEFAULT 0,
 			doc_name           TEXT NOT NULL DEFAULT '',
-			approved_by        TEXT NOT NULL DEFAULT '',
+			approved_by        BIGINT NOT NULL DEFAULT 0,
 			approved_at        BIGINT NOT NULL DEFAULT 0,
 			parent_session_id  TEXT NOT NULL DEFAULT '',
 			external_id        TEXT NOT NULL DEFAULT '',
@@ -315,7 +314,7 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			`CREATE TABLE IF NOT EXISTS task_events (
 			id         BIGSERIAL PRIMARY KEY,
-			task_id    TEXT NOT NULL,
+			task_id    BIGINT NOT NULL,
 			kind       TEXT NOT NULL,
 			detail     TEXT NOT NULL DEFAULT '{}',
 			created_at BIGINT NOT NULL
@@ -370,7 +369,7 @@ func migrate(db *gorm.DB, where string) error {
 			`CREATE TABLE IF NOT EXISTS task_artifacts (
 			id               BIGSERIAL PRIMARY KEY,
 			artifact_id      TEXT NOT NULL UNIQUE,
-			task_id          TEXT NOT NULL,
+			task_id          BIGINT NOT NULL,
 			project_id       TEXT NOT NULL,
 			doc_name         TEXT NOT NULL,
 			file_name        TEXT NOT NULL,
@@ -408,7 +407,8 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			// 云 Harness 平台会话/Run/事件模型（v25 新增，纯加法）。
 			`CREATE TABLE IF NOT EXISTS platform_sessions (
-			id                 TEXT PRIMARY KEY,
+			id                 BIGSERIAL PRIMARY KEY,
+			session_id         TEXT NOT NULL UNIQUE,
 			tenant_id          TEXT NOT NULL,
 			app_id             TEXT NOT NULL,
 			session_key        TEXT NOT NULL,
@@ -423,7 +423,8 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at         BIGINT NOT NULL
 		)`,
 			`CREATE TABLE IF NOT EXISTS platform_runs (
-			id              TEXT PRIMARY KEY,
+			id              BIGSERIAL PRIMARY KEY,
+			run_id          TEXT NOT NULL UNIQUE,
 			queue_seq       BIGSERIAL UNIQUE,
 			session_id      TEXT NOT NULL,
 			status          TEXT NOT NULL DEFAULT 'queued',
@@ -447,7 +448,8 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			// 云 Harness 平台模板/知识源/审计/产物（v26 新增，纯加法）。
 			`CREATE TABLE IF NOT EXISTS platform_templates (
-			id               TEXT PRIMARY KEY,
+			id               BIGSERIAL PRIMARY KEY,
+			template_id      TEXT NOT NULL UNIQUE,
 			tenant_id        TEXT NOT NULL DEFAULT '',
 			name             TEXT NOT NULL,
 			version          INTEGER NOT NULL,
@@ -461,7 +463,8 @@ func migrate(db *gorm.DB, where string) error {
 			created_at       BIGINT NOT NULL
 		)`,
 			`CREATE TABLE IF NOT EXISTS platform_knowledge_sources (
-			id               TEXT PRIMARY KEY,
+			id               BIGSERIAL PRIMARY KEY,
+			source_id        TEXT NOT NULL UNIQUE,
 			tenant_id        TEXT NOT NULL,
 			app_id           TEXT NOT NULL,
 			type             TEXT NOT NULL,
@@ -484,7 +487,8 @@ func migrate(db *gorm.DB, where string) error {
 			created_at  BIGINT NOT NULL
 		)`,
 			`CREATE TABLE IF NOT EXISTS platform_artifacts (
-			id          TEXT PRIMARY KEY,
+			id          BIGSERIAL PRIMARY KEY,
+			artifact_id TEXT NOT NULL UNIQUE,
 			session_id  TEXT NOT NULL,
 			name        TEXT NOT NULL,
 			storage_key TEXT NOT NULL,
@@ -493,7 +497,8 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			// 云 Harness 平台 API Key / Webhook / 用量（v27 新增，纯加法）。
 			`CREATE TABLE IF NOT EXISTS platform_api_keys (
-			id           TEXT PRIMARY KEY,
+			id           BIGSERIAL PRIMARY KEY,
+			api_key_id   TEXT NOT NULL UNIQUE,
 			tenant_id    TEXT NOT NULL,
 			app_id       TEXT NOT NULL,
 			name         TEXT NOT NULL,
@@ -506,7 +511,8 @@ func migrate(db *gorm.DB, where string) error {
 			created_at   BIGINT NOT NULL
 		)`,
 			`CREATE TABLE IF NOT EXISTS platform_webhooks (
-			id               TEXT PRIMARY KEY,
+			id               BIGSERIAL PRIMARY KEY,
+			webhook_id       TEXT NOT NULL UNIQUE,
 			tenant_id        TEXT NOT NULL,
 			app_id           TEXT NOT NULL,
 			url              TEXT NOT NULL,
@@ -528,8 +534,9 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			// 云 Harness 平台远程沙箱实例与快照（v28 新增，纯加法）。
 			`CREATE TABLE IF NOT EXISTS platform_sandbox_instances (
-			id         TEXT PRIMARY KEY,
-			session_id TEXT NOT NULL,
+			id           BIGSERIAL PRIMARY KEY,
+			sandbox_id   TEXT NOT NULL UNIQUE,
+			session_id   TEXT NOT NULL,
 			provider   TEXT NOT NULL,
 			provider_ref TEXT NOT NULL DEFAULT '',
 			status     TEXT NOT NULL DEFAULT 'running',
@@ -541,7 +548,8 @@ func migrate(db *gorm.DB, where string) error {
 			updated_at BIGINT NOT NULL DEFAULT 0
 		)`,
 			`CREATE TABLE IF NOT EXISTS platform_snapshots (
-			id           TEXT PRIMARY KEY,
+			id           BIGSERIAL PRIMARY KEY,
+			snapshot_id  TEXT NOT NULL UNIQUE,
 			session_id   TEXT NOT NULL,
 			provider     TEXT NOT NULL,
 			provider_ref TEXT NOT NULL DEFAULT '',
@@ -551,6 +559,7 @@ func migrate(db *gorm.DB, where string) error {
 		)`,
 			// 云 Harness 平台多租户配额与 Webhook 重试上限（v29 新增，纯加法）。
 			`CREATE TABLE IF NOT EXISTS platform_quotas (
+			id                       BIGSERIAL PRIMARY KEY,
 			tenant_id                TEXT NOT NULL,
 			app_id                   TEXT NOT NULL DEFAULT '',
 			max_concurrent_sessions  INT NOT NULL DEFAULT 0,
@@ -561,7 +570,7 @@ func migrate(db *gorm.DB, where string) error {
 			api_qps                  DOUBLE PRECISION NOT NULL DEFAULT 0,
 			max_webhook_attempts     INT NOT NULL DEFAULT 0,
 			updated_at               BIGINT NOT NULL DEFAULT 0,
-			PRIMARY KEY (tenant_id, app_id)
+			UNIQUE (tenant_id, app_id)
 		)`,
 			`ALTER TABLE platform_webhooks ADD COLUMN IF NOT EXISTS max_attempts INT NOT NULL DEFAULT 0`,
 			// schema_meta 只存一行：结构版本。最后插入，保证前面的表都建成功。
@@ -642,6 +651,84 @@ func migrate(db *gorm.DB, where string) error {
 		if version > 0 && version < 23 {
 			if err := tx.Exec(`UPDATE group_settings SET harness_session_id = '' WHERE harness_session_id <> ''`).Error; err != nil {
 				return fmt.Errorf("清理旧 harness 会话映射失败：%w", err)
+			}
+		}
+
+		// v30：tasks 去掉 task_id 业务键，关联列改 BIGINT（tasks.id）；requester_id/approved_by
+		// 改存 members.id。开发阶段不保留旧任务数据，直接清空后原地改列。
+		if version > 0 && version < 30 {
+			for _, stmt := range []string{
+				`DELETE FROM task_artifacts`,
+				`DELETE FROM task_events`,
+				`DELETE FROM tasks`,
+				`ALTER TABLE tasks DROP COLUMN IF EXISTS task_id`,
+				`ALTER TABLE tasks ALTER COLUMN requester_id DROP DEFAULT`,
+				`ALTER TABLE tasks ALTER COLUMN approved_by DROP DEFAULT`,
+				`ALTER TABLE tasks ALTER COLUMN requester_id TYPE BIGINT USING 0`,
+				`ALTER TABLE tasks ALTER COLUMN approved_by TYPE BIGINT USING 0`,
+				`ALTER TABLE tasks ALTER COLUMN requester_id SET DEFAULT 0`,
+				`ALTER TABLE tasks ALTER COLUMN approved_by SET DEFAULT 0`,
+				`ALTER TABLE task_events ALTER COLUMN task_id DROP DEFAULT`,
+				`ALTER TABLE task_events ALTER COLUMN task_id TYPE BIGINT USING 0`,
+				`ALTER TABLE task_artifacts ALTER COLUMN task_id DROP DEFAULT`,
+				`ALTER TABLE task_artifacts ALTER COLUMN task_id TYPE BIGINT USING 0`,
+			} {
+				if err := tx.Exec(stmt).Error; err != nil {
+					return fmt.Errorf("迁移 v30 任务表结构失败：%w", err)
+				}
+			}
+		}
+
+		// v31：platform_* 表统一补自增主键 id（仅作表内行号，方便查看）；原来叫 id 的业务键列
+		// 改名为语义列（session_id / run_id / template_id / ...），外联仍用原业务值。已有数据原地改列。
+		if version > 0 && version < 31 {
+			for _, item := range [][2]string{
+				{"platform_sessions", "session_id"},
+				{"platform_runs", "run_id"},
+				{"platform_templates", "template_id"},
+				{"platform_knowledge_sources", "source_id"},
+				{"platform_artifacts", "artifact_id"},
+				{"platform_api_keys", "api_key_id"},
+				{"platform_webhooks", "webhook_id"},
+				{"platform_sandbox_instances", "sandbox_id"},
+				{"platform_snapshots", "snapshot_id"},
+			} {
+				table, col := item[0], item[1]
+				// 只有旧结构（id 是 TEXT 业务键）才需要改列；新结构或重复升级跳过。
+				var idType string
+				if err := tx.Raw(`SELECT data_type FROM information_schema.columns
+					WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'id'`, table).Scan(&idType).Error; err != nil {
+					return fmt.Errorf("读取 v31 平台表 %s 结构失败：%w", table, err)
+				}
+				if idType != "text" {
+					continue
+				}
+				for _, stmt := range []string{
+					fmt.Sprintf(`ALTER TABLE %s RENAME COLUMN id TO %s`, table, col),
+					fmt.Sprintf(`ALTER TABLE %s DROP CONSTRAINT %s_pkey`, table, table),
+					fmt.Sprintf(`ALTER TABLE %s ADD COLUMN id BIGSERIAL PRIMARY KEY`, table),
+					fmt.Sprintf(`ALTER TABLE %s ADD CONSTRAINT uq_%s_%s UNIQUE (%s)`, table, table, col, col),
+				} {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return fmt.Errorf("迁移 v31 平台表 %s 失败：%w", table, err)
+					}
+				}
+			}
+			var quotaIDType string
+			if err := tx.Raw(`SELECT data_type FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'platform_quotas' AND column_name = 'id'`).Scan(&quotaIDType).Error; err != nil {
+				return fmt.Errorf("读取 v31 platform_quotas 结构失败：%w", err)
+			}
+			if quotaIDType == "" {
+				for _, stmt := range []string{
+					`ALTER TABLE platform_quotas DROP CONSTRAINT platform_quotas_pkey`,
+					`ALTER TABLE platform_quotas ADD COLUMN id BIGSERIAL PRIMARY KEY`,
+					`ALTER TABLE platform_quotas ADD CONSTRAINT uq_platform_quotas_tenant_app UNIQUE (tenant_id, app_id)`,
+				} {
+					if err := tx.Exec(stmt).Error; err != nil {
+						return fmt.Errorf("迁移 v31 platform_quotas 失败：%w", err)
+					}
+				}
 			}
 		}
 

@@ -213,6 +213,11 @@ func buildQQChannelPayload(workspaces *workspace.Manager, workspaceID string, ev
 		projectRef = pg.ProjectID
 	}
 	msgRef := st.MessageRef(workspaceID, groupID, event.MessageID)
+	requesterMemberID, err := st.EnsureMemberRow(workspaceID, groupID, event.UserID, requesterName)
+	if err != nil {
+		return nil, err
+	}
+	requesterRef := state.FormatRef(state.RefMember, requesterMemberID)
 	// 把本条任务指令之前的最近 20 条群聊一并带给 super agent，供它理解语境后再派子 Agent。
 	recentMessages := recentGroupChat(st, pg.ProjectID, workspaceID, groupID, msgRef)
 	payload := map[string]any{
@@ -222,7 +227,7 @@ func buildQQChannelPayload(workspaces *workspace.Manager, workspaceID string, ev
 		"project_id":        pg.ProjectID,
 		"command":           command,
 		"text":              text,
-		"requester_id":      event.UserID,
+		"requester_id":      requesterMemberID,
 		"requester_name":    requesterName,
 		"dispatch_allowed":  dispatchAllowed,
 		"source_message_id": event.MessageID,
@@ -232,7 +237,7 @@ func buildQQChannelPayload(workspaces *workspace.Manager, workspaceID string, ev
 		"workspace_ref": workspaceRef,
 		"group_ref":     groupRef,
 		"project_ref":   projectRef,
-		"requester_ref": st.EnsureMemberRef(workspaceID, groupID, event.UserID, requesterName),
+		"requester_ref": requesterRef,
 		"msg_ref":       msgRef,
 	}
 	if len(recentMessages) > 0 {

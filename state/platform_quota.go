@@ -121,7 +121,7 @@ func (s *Store) CreatePlatformSessionWithinQuota(ctx context.Context, row Platfo
 
 		// 幂等复用已存在的同 key 会话
 		var existRows []PlatformSession
-		if err := tx.Raw(`SELECT id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at
+		if err := tx.Raw(`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at
 			FROM platform_sessions WHERE tenant_id = ? AND app_id = ? AND session_key = ?`, row.TenantID, row.AppID, row.SessionKey).Scan(&existRows).Error; err != nil {
 			return err
 		}
@@ -166,7 +166,7 @@ func (s *Store) CreatePlatformSessionWithinQuota(ctx context.Context, row Platfo
 		}
 
 		if q.MaxConcurrentSandboxes > 0 {
-			countSQL := `SELECT COUNT(*) FROM platform_sandbox_instances i JOIN platform_sessions s ON s.id = i.session_id
+			countSQL := `SELECT COUNT(*) FROM platform_sandbox_instances i JOIN platform_sessions s ON s.session_id = i.session_id
 				WHERE i.status = 'running' AND s.tenant_id = ?`
 			args := []any{row.TenantID}
 			if appScoped {
@@ -183,7 +183,7 @@ func (s *Store) CreatePlatformSessionWithinQuota(ctx context.Context, row Platfo
 		}
 
 		res := tx.Exec(`INSERT INTO platform_sessions
-			(id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at)
+			(session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			row.ID, row.TenantID, row.AppID, row.SessionKey, row.ExternalRef, row.TemplateID, row.Status,
 			row.SandboxID, row.WorkspaceDir, row.HarnessSessionID, defaultJSON(row.MetadataJSON), row.CreatedAt, row.UpdatedAt)

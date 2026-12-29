@@ -61,17 +61,12 @@ func seedScopeFixture(t *testing.T, st *state.Store) scopeFixture {
 	must(st.SetHarnessSession("ws1", "g2", "qq-root-2"))
 	must(st.SetHarnessSession("ws1", "g3", "qq-root-3"))
 	must(st.SetHarnessSession("ws1", "g9", "qq-root-9")) // 未映射项目
-	for _, task := range []state.Task{
-		{TaskID: "t_1", Kind: state.TaskKindTask, ProjectID: "p1", WorkspaceID: "ws1", GroupID: "g1",
-			Title: "任务一", Status: state.TaskStatusPlanning, ExternalID: "sub-1"},
-		{TaskID: "t_2", Kind: state.TaskKindTask, ProjectID: "p2", WorkspaceID: "ws1", GroupID: "g2",
-			Title: "任务二", Status: state.TaskStatusPlanning, ExternalID: "sub-2"},
-	} {
-		_, err := st.UpsertTaskFromHarness(task)
-		must(err)
-	}
-	task1, _, _ := st.GetTask("t_1")
-	task2, _, _ := st.GetTask("t_2")
+	task1, err := st.UpsertTaskFromHarness(state.Task{Kind: state.TaskKindTask, ProjectID: "p1", WorkspaceID: "ws1", GroupID: "g1",
+		Title: "任务一", Status: state.TaskStatusPlanning, ExternalID: "sub-1"})
+	must(err)
+	task2, err := st.UpsertTaskFromHarness(state.Task{Kind: state.TaskKindTask, ProjectID: "p2", WorkspaceID: "ws1", GroupID: "g2",
+		Title: "任务二", Status: state.TaskStatusPlanning, ExternalID: "sub-2"})
+	must(err)
 	gs1, _, _ := st.GroupSettingsOf("ws1", "g1")
 	gs2, _, _ := st.GroupSettingsOf("ws1", "g2")
 	gs3, _, _ := st.GroupSettingsOf("ws1", "g3")

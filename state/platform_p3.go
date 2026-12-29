@@ -9,7 +9,7 @@ import (
 
 // PlatformAPIKey 平台 API Key（只存 SHA-256 哈希，不存明文）。
 type PlatformAPIKey struct {
-	ID         string `json:"id"`
+	ID         string `json:"id" gorm:"column:api_key_id"`
 	TenantID   string `json:"tenant_id"`
 	AppID      string `json:"app_id"`
 	Name       string `json:"name"`
@@ -22,7 +22,7 @@ type PlatformAPIKey struct {
 	CreatedAt  int64  `json:"created_at"`
 }
 
-const platformAPIKeyCols = `id, tenant_id, app_id, name, key_hash, prefix, scopes_json, expires_at, last_used_at, status, created_at`
+const platformAPIKeyCols = `api_key_id, tenant_id, app_id, name, key_hash, prefix, scopes_json, expires_at, last_used_at, status, created_at`
 
 // CreatePlatformAPIKey 创建 API Key。
 func (s *Store) CreatePlatformAPIKey(ctx context.Context, row PlatformAPIKey) (PlatformAPIKey, error) {
@@ -63,19 +63,19 @@ func (s *Store) ListPlatformAPIKeys(ctx context.Context, tenantID, appID string)
 
 // RevokePlatformAPIKey 吊销 API Key（幂等）。
 func (s *Store) RevokePlatformAPIKey(ctx context.Context, tenantID, id string) error {
-	return s.db.WithContext(ctx).Exec(`UPDATE platform_api_keys SET status = 'revoked' WHERE tenant_id = ? AND id = ?`, tenantID, id).Error
+	return s.db.WithContext(ctx).Exec(`UPDATE platform_api_keys SET status = 'revoked' WHERE tenant_id = ? AND api_key_id = ?`, tenantID, id).Error
 }
 
 // TouchPlatformAPIKeyUsed 更新最近使用时间。
 func (s *Store) TouchPlatformAPIKeyUsed(ctx context.Context, id string) error {
-	return s.db.WithContext(ctx).Exec(`UPDATE platform_api_keys SET last_used_at = ? WHERE id = ?`, time.Now().Unix(), id).Error
+	return s.db.WithContext(ctx).Exec(`UPDATE platform_api_keys SET last_used_at = ? WHERE api_key_id = ?`, time.Now().Unix(), id).Error
 }
 
 // ---------- Webhook ----------
 
 // PlatformWebhook 平台 Webhook 订阅（secret_encrypted 加密存，不回传明文）。
 type PlatformWebhook struct {
-	ID              string `json:"id"`
+	ID              string `json:"id" gorm:"column:webhook_id"`
 	TenantID        string `json:"tenant_id"`
 	AppID           string `json:"app_id"` // 空 = 租户下全部 App
 	URL             string `json:"url"`
@@ -87,7 +87,7 @@ type PlatformWebhook struct {
 	UpdatedAt       int64  `json:"updated_at"`
 }
 
-const platformWebhookCols = `id, tenant_id, app_id, url, secret_encrypted, events_json, status, max_attempts, created_at, updated_at`
+const platformWebhookCols = `webhook_id, tenant_id, app_id, url, secret_encrypted, events_json, status, max_attempts, created_at, updated_at`
 
 // CreatePlatformWebhook 创建 Webhook。
 func (s *Store) CreatePlatformWebhook(ctx context.Context, row PlatformWebhook) (PlatformWebhook, error) {
@@ -123,7 +123,7 @@ func (s *Store) ListPlatformWebhooks(ctx context.Context, tenantID, appID, statu
 // GetPlatformWebhook 按 ID 查 Webhook。
 func (s *Store) GetPlatformWebhook(ctx context.Context, id string) (PlatformWebhook, bool, error) {
 	var rows []PlatformWebhook
-	err := s.db.WithContext(ctx).Raw(`SELECT `+platformWebhookCols+` FROM platform_webhooks WHERE id = ?`, id).Scan(&rows).Error
+	err := s.db.WithContext(ctx).Raw(`SELECT `+platformWebhookCols+` FROM platform_webhooks WHERE webhook_id = ?`, id).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
 		return PlatformWebhook{}, false, err
 	}
@@ -132,7 +132,7 @@ func (s *Store) GetPlatformWebhook(ctx context.Context, id string) (PlatformWebh
 
 // DeletePlatformWebhook 删除 Webhook。
 func (s *Store) DeletePlatformWebhook(ctx context.Context, tenantID, id string) error {
-	return s.db.WithContext(ctx).Exec(`DELETE FROM platform_webhooks WHERE id = ? AND tenant_id = ?`, id, tenantID).Error
+	return s.db.WithContext(ctx).Exec(`DELETE FROM platform_webhooks WHERE webhook_id = ? AND tenant_id = ?`, id, tenantID).Error
 }
 
 // ---------- 用量与游标查询 ----------
@@ -217,7 +217,7 @@ func (s *Store) ListPlatformKnowledgeSourcesPage(ctx context.Context, tenantID, 
 	q := `SELECT ` + platformKnowledgeSourceCols + ` FROM platform_knowledge_sources WHERE tenant_id = ?`
 	args := []any{tenantID}
 	if cursorID != "" {
-		q += ` AND id > ?`
+		q += ` AND source_id > ?`
 		args = append(args, cursorID)
 	}
 	if appID != "" {
@@ -228,7 +228,7 @@ func (s *Store) ListPlatformKnowledgeSourcesPage(ctx context.Context, tenantID, 
 		q += ` AND type = ?`
 		args = append(args, typ)
 	}
-	q += ` ORDER BY id ASC LIMIT ?`
+	q += ` ORDER BY source_id ASC LIMIT ?`
 	args = append(args, limit)
 	var rows []PlatformKnowledgeSource
 	err := s.db.WithContext(ctx).Raw(q, args...).Scan(&rows).Error
