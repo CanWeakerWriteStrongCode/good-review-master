@@ -61,7 +61,7 @@ func Test平台外接租户标签隔离与网关Key测试(t *testing.T) {
 		cfg: staticSnapshot(&config.Config{
 			JWTSecret: jwtSecret,
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 			},
 		}),
 		platformStore:      st,

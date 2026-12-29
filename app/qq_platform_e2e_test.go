@@ -253,7 +253,7 @@ func TestQQ平台真实OpenSandbox群任务全链路(t *testing.T) {
 			ChannelTaskEnabled: true, ChannelTaskImage: "harness-hub/harness-sandbox:latest",
 		},
 		Platform: config.PlatformConf{
-			Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
+			BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
 			PublicBaseURL: fmt.Sprintf("http://172.17.0.1:%d", webPort),
 			Runtime:       "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: osbKey,
 			SandboxImage: "harness-hub/harness-sandbox:latest", SandboxTTLSeconds: 600,

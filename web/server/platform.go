@@ -26,12 +26,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// registerPlatformRoutes 按 platform.enabled 挂载云 Harness 平台 /v1 接口。
+// registerPlatformRoutes 挂载云 Harness 平台 /v1 接口（平台随主程序始终启动）。
 func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 	startup := s.cfg()
-	if !startup.Platform.Enabled {
-		return
-	}
 
 	st := s.platformStoreRef()
 	var (
@@ -63,7 +60,6 @@ func (s *Server) registerPlatformRoutes(engine *gin.Engine) {
 		logutil.Error("平台已启用但 state Store 未初始化，跳过默认租户/App seed 与 SessionService")
 	}
 	if err := platformapi.RegisterRoutes(engine, platformapi.Options{
-		Enabled:               startup.Platform.Enabled,
 		BasePath:              startup.Platform.BasePath,
 		DefaultTenant:         startup.Platform.DefaultTenant,
 		DefaultApp:            startup.Platform.DefaultApp,
@@ -260,8 +256,8 @@ func (s *Server) getPlatformBackend(st *state.Store) platformbackend.Backend {
 // handleInternalPlatformEvent 接收插件桥接器回传的 Run 事件（Bearer harness_token，挂在 /internal/* 下）。
 func (s *Server) handleInternalPlatformEvent(c *gin.Context) {
 	st := s.platformStoreRef()
-	if st == nil || !s.cfg().Platform.Enabled {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "平台未启用或存储未初始化"})
+	if st == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "存储未初始化"})
 		return
 	}
 	var ev platformsession.BridgeEvent
@@ -307,8 +303,8 @@ func (s *Server) platformCallbackAuthorized(c *gin.Context, sessionID string) bo
 // handleInternalPlatformClaimRun 沙箱内插件轮询领取下一个 queued Run（POST /internal/platform/runs/claim）。
 func (s *Server) handleInternalPlatformClaimRun(c *gin.Context) {
 	st := s.platformStoreRef()
-	if st == nil || !s.cfg().Platform.Enabled {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "平台未启用或存储未初始化"})
+	if st == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "存储未初始化"})
 		return
 	}
 	var req struct {
@@ -342,8 +338,8 @@ func (s *Server) handleInternalPlatformClaimRun(c *gin.Context) {
 // PlatformSessionServiceForApp 供 app 层（如通讯平台渠道任务桥接）获取共享的平台会话服务。
 func (s *Server) PlatformSessionServiceForApp() (*platformsession.Service, error) {
 	st := s.platformStoreRef()
-	if st == nil || !s.cfg().Platform.Enabled {
-		return nil, errors.New("平台未启用或存储未初始化")
+	if st == nil {
+		return nil, errors.New("存储未初始化")
 	}
 	return s.getPlatformService(st), nil
 }

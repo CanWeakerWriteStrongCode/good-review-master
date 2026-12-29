@@ -69,11 +69,7 @@ func newChannelTaskBridge(
 // Submit 把通讯平台任务指令桥接到平台 Session：按渠道窗口复用/新建会话，
 // 创建 kind=channel_task 的平台 Run 交给沙箱内插件拉取执行。
 func (b *channelTaskBridge) Submit(ctx context.Context, in ChannelInboundTask) error {
-	pc := b.cfg().Platform
-	if !pc.Enabled {
-		return fmt.Errorf("平台未启用（platform.enabled=false），无法投递平台任务")
-	}
-	if strings.TrimSpace(pc.PublicBaseURL) == "" {
+	if strings.TrimSpace(b.cfg().Platform.PublicBaseURL) == "" {
 		return fmt.Errorf("未配置 platform.public_base_url（沙箱内插件需要靠它回连控制面）")
 	}
 	svc, err := b.getSvc()

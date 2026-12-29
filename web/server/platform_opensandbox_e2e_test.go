@@ -51,7 +51,7 @@ func TestP4OpenSandbox真实远程沙箱平台闭环(t *testing.T) {
 			HarnessToken:  harnessToken,
 			CredentialKey: "osb-e2e-cred-key",
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 				Runtime: "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: apiKey,
 				SandboxImage: "alpine:latest", SandboxTTLSeconds: 300,
 			},

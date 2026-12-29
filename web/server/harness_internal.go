@@ -24,11 +24,6 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 			c.Next()
 			return
 		}
-		token := strings.TrimSpace(s.cfg().HarnessToken)
-		if token == "" && !s.cfg().Platform.Enabled {
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "harness_token 未配置"})
-			return
-		}
 		if !s.authorizeHarnessInternal(c) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return

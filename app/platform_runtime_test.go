@@ -8,7 +8,7 @@ import (
 )
 
 func TestValidatePlatformRuntime(t *testing.T) {
-	cfg := &config.Config{Platform: config.PlatformConf{Enabled: true, Runtime: "opensandbox"}, AppHarness: config.AppHarnessConf{ChannelTaskEnabled: true}}
+	cfg := &config.Config{Platform: config.PlatformConf{Runtime: "opensandbox"}, AppHarness: config.AppHarnessConf{ChannelTaskEnabled: true}}
 	if err := validatePlatformRuntime(cfg); err != nil {
 		t.Fatalf("opensandbox + channel_task 应通过：%v", err)
 	}
@@ -28,8 +28,8 @@ func TestValidatePlatformRuntime(t *testing.T) {
 		t.Fatalf("未注册 runtime 应报错，实际 %v", err)
 	}
 
-	cfg.Platform.Enabled = false
-	if err := validatePlatformRuntime(cfg); err != nil {
-		t.Fatalf("platform 未启用时不校验 runtime：%v", err)
+	// 平台始终启动：非法 runtime 始终报错
+	if err := validatePlatformRuntime(cfg); err == nil || !strings.Contains(err.Error(), "未注册") {
+		t.Fatalf("平台始终启动，非法 runtime 应始终报错：%v", err)
 	}
 }

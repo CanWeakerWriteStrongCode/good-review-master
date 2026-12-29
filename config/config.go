@@ -60,7 +60,6 @@ type Config struct {
 
 // PlatformConf 云 Harness 平台 API 配置。
 type PlatformConf struct {
-	Enabled           bool   // 是否挂载 /v1 平台接口；默认 false
 	BasePath          string // API 前缀（默认 /v1）
 	DefaultTenant     string // 默认租户 ID（默认 default）
 	DefaultApp        string // 默认 App ID（默认 good-review）
@@ -87,7 +86,7 @@ type AppHarnessConf struct {
 	DefaultApp    string // 应用层调用 Harness Hub 平台时使用的 App（建议与 platform.default_app 写相同值）
 	// ChannelTaskEnabled 为 true 时通讯平台任务指令（#新建任务 等，当前渠道为 QQ）投递到平台 Session
 	//（远程沙箱内的完整 Super Agent），不再投递本地 DSH 插件，主程序也不再自动拉起本地 DSH
-	//（要求 platform.enabled=true 且 platform.public_base_url 沙箱可达、runtime 具备 MultiSession+PullMode 能力）。
+	//（要求 platform.public_base_url 沙箱可达、platform.runtime 具备 MultiSession+PullMode 能力）。
 	ChannelTaskEnabled bool
 	// ChannelTaskTemplateID 可选：通讯平台任务默认使用的模板 ID；空则按 ChannelTaskImage + 内置 entrypoint 创建。
 	ChannelTaskTemplateID string
@@ -264,9 +263,6 @@ func (cfg *Config) Validate() error {
 			"（本程序没有免密模式）", cfg.WebPort)
 	}
 	if cfg.AppHarness.ChannelTaskEnabled {
-		if !cfg.Platform.Enabled {
-			return fmt.Errorf("app_harness.channel_task_enabled=true 需要同时开启 platform.enabled=true")
-		}
 		if strings.TrimSpace(cfg.Platform.PublicBaseURL) == "" {
 			return fmt.Errorf("app_harness.channel_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
 		}

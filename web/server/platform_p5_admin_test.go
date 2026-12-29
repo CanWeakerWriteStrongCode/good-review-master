@@ -31,7 +31,7 @@ func TestP5管理端API配额限流停用与内嵌控制台(t *testing.T) {
 			CredentialKey: "p5-cred-key",
 			AppHarness:    config.AppHarnessConf{PluginURL: "http://127.0.0.1:1", WorkspaceRoot: t.TempDir()},
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 				Runtime: "local", SandboxImage: "test-image:latest", SandboxTTLSeconds: 600, PluginURL: "http://127.0.0.1:1",
 			},
 		}),
@@ -259,7 +259,7 @@ func TestP5租户级QPS限流中间件(t *testing.T) {
 		cfg: staticSnapshot(&config.Config{
 			JWTSecret: jwtSecret,
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "local",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "local",
 			},
 		}),
 		platformStore: st,

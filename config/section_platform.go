@@ -11,9 +11,8 @@ import (
 //
 // 只放平台能力配置（API 路由、计算后端、沙箱 Provider、平台默认配额/镜像/TTL、local 后端工作区）。
 // 应用层（QQ 渠道任务桥接、项目知识 MCP、agent preset 等）的配置在 app_harness 段。
-// 默认 enabled=false：不挂载 /v1 路由。
+// Harness Hub 随主程序启动始终运行（/v1 与管理端接口常开）；是否用平台跑渠道任务由 app_harness.channel_task_enabled 决定。
 type platformSection struct {
-	Enabled           bool   `yaml:"enabled"`
 	BasePath          string `yaml:"base_path"`
 	DefaultTenant     string `yaml:"default_tenant"`
 	DefaultApp        string `yaml:"default_app"`
@@ -139,7 +138,6 @@ func validPlatformIdentifier(v string) bool {
 
 func (s *platformSection) convert() PlatformConf {
 	return PlatformConf{
-		Enabled:            s.Enabled,
 		BasePath:           s.BasePath,
 		DefaultTenant:      s.DefaultTenant,
 		DefaultApp:         s.DefaultApp,

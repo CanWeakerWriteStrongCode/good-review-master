@@ -44,7 +44,7 @@ func (s *Server) authorizeHarnessInternal(c *gin.Context) bool {
 
 // platformChannelBindingForToken 校验会话短期 pst_ 令牌签名、会话状态与渠道窗口绑定元数据。
 func (s *Server) platformChannelBindingForToken(ctx context.Context, raw string) (platformChannelBinding, bool) {
-	if !strings.HasPrefix(raw, "pst_") || !s.cfg().Platform.Enabled {
+	if !strings.HasPrefix(raw, "pst_") {
 		return platformChannelBinding{}, false
 	}
 	st := s.platformStoreRef()

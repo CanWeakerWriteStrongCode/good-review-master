@@ -5,9 +5,6 @@ import "testing"
 func TestPlatformSectionDefaults(t *testing.T) {
 	s := &platformSection{}
 	s.SetDefaults()
-	if s.Enabled {
-		t.Fatal("platform 默认应为关闭")
-	}
 	if s.BasePath != "/v1" || s.DefaultTenant != "default" || s.DefaultApp != "default" || s.PluginURL != defaultPlatformPluginURL || s.WorkspaceRoot != defaultPlatformWorkspaceRoot {
 		t.Fatalf("defaults = %+v", s)
 	}
@@ -18,14 +15,14 @@ func TestPlatformSectionDefaults(t *testing.T) {
 
 func TestPlatformSectionValidate(t *testing.T) {
 	cases := []platformSection{
-		{Enabled: true, BasePath: "v1", DefaultTenant: "default", DefaultApp: "good-review"},
-		{Enabled: true, BasePath: "/", DefaultTenant: "default", DefaultApp: "good-review"},
-		{Enabled: true, BasePath: "/api/v1", DefaultTenant: "default", DefaultApp: "good-review"},
-		{Enabled: true, BasePath: "/internal/platform", DefaultTenant: "default", DefaultApp: "good-review"},
-		{Enabled: true, BasePath: "/v1", DefaultTenant: "-bad", DefaultApp: "good-review"},
-		{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "a b"},
-		{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", PublicBaseURL: "ftp://x"},
-		{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "bad runtime"},
+		{BasePath: "v1", DefaultTenant: "default", DefaultApp: "good-review"},
+		{BasePath: "/", DefaultTenant: "default", DefaultApp: "good-review"},
+		{BasePath: "/api/v1", DefaultTenant: "default", DefaultApp: "good-review"},
+		{BasePath: "/internal/platform", DefaultTenant: "default", DefaultApp: "good-review"},
+		{BasePath: "/v1", DefaultTenant: "-bad", DefaultApp: "good-review"},
+		{BasePath: "/v1", DefaultTenant: "default", DefaultApp: "a b"},
+		{BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", PublicBaseURL: "ftp://x"},
+		{BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "bad runtime"},
 	}
 	for i, c := range cases {
 		s := c
@@ -35,7 +32,7 @@ func TestPlatformSectionValidate(t *testing.T) {
 		}
 	}
 
-	ok := platformSection{Enabled: true, BasePath: "/v2/", DefaultTenant: "dept_a", DefaultApp: "bot-1"}
+	ok := platformSection{BasePath: "/v2/", DefaultTenant: "dept_a", DefaultApp: "bot-1"}
 	ok.SetDefaults()
 	if ok.BasePath != "/v2" {
 		t.Fatalf("BasePath 尾斜杠应去除: %q", ok.BasePath)
@@ -45,7 +42,7 @@ func TestPlatformSectionValidate(t *testing.T) {
 	}
 
 	// runtime 不再硬编码 local|opensandbox：任意合法标识符都放行，是否已注册由 app 层启动校验。
-	custom := platformSection{Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "e2b"}
+	custom := platformSection{BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review", Runtime: "e2b"}
 	custom.SetDefaults()
 	if err := custom.Validate(); err != nil {
 		t.Fatalf("自定义 runtime 标识符应通过 config 校验: %v", err)

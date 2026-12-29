@@ -42,16 +42,16 @@ func signTestJWT(t *testing.T, secret string) string {
 	return s
 }
 
-func TestPlatformRoutesDisabled(t *testing.T) {
+func TestPlatformRoutesAlwaysMounted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	if err := RegisterRoutes(engine, Options{Enabled: false}); err != nil {
+	if err := RegisterRoutes(engine, Options{}); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("disabled 时 /v1/health 应为 404，实际 %d", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("平台始终启动，/v1/health 应为 200，实际 %d", w.Code)
 	}
 }
 
@@ -59,7 +59,6 @@ func TestPlatformHealthOpenAPIAndAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	if err := RegisterRoutes(engine, Options{
-		Enabled:       true,
 		BasePath:      "/v1",
 		DefaultTenant: "default",
 		DefaultApp:    "good-review",

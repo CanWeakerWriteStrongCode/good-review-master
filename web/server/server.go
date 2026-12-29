@@ -47,7 +47,7 @@ type Server struct {
 	pullKnowledgeOnce sync.Once
 	pullKnowledgeSvc  *knowledge.Service
 
-	// 云 Harness 平台会话服务（platform.enabled=true 时构建）。
+	// 云 Harness 平台会话服务（平台随主程序始终启动，按需构建）。
 	platformMu          sync.Mutex
 	platformSessionSvc  *platformsession.Service
 	platformBackend     platformbackend.Backend
@@ -116,7 +116,7 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 	s.registerHarnessInternalRoutes(engine)
 	// git smart HTTP 凭证代理（/gitproxy/*）：沙箱内原生 git 通过短期代理令牌访问项目代码仓库
 	s.registerGitProxyRoute(engine)
-	// 云 Harness 平台 API（/v1，platform.enabled=true 时挂载）
+	// 云 Harness 平台 API（/v1，随主程序始终挂载）
 	s.registerPlatformRoutes(engine)
 
 	// API 路由
@@ -156,7 +156,7 @@ func New(cfg config.Snapshot, obClient *onebot.Client, workspaces *workspace.Man
 		apiGroup.GET("/groups", s.handleAPIGroups())
 		apiGroup.GET("/groups/:id", s.handleAPIMessages())
 		apiGroup.POST("/logout", handleLogout())
-		// 云 Harness 平台管理端接口（/api/platform/*，platform.enabled=true 时挂载，复用上方 AuthMiddleware）
+		// 云 Harness 平台管理端接口（/api/platform/*，始终挂载，复用上方 AuthMiddleware）
 		s.registerPlatformAdminRoutes(apiGroup)
 
 		// 运行时诊断：恒定可用，不受 enable_pprof 影响。

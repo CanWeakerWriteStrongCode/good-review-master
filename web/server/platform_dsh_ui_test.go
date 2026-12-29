@@ -177,7 +177,7 @@ func TestPlatformDSHUI代理与票据鉴权单元测试(t *testing.T) {
 		cfg: staticSnapshot(&config.Config{
 			JWTSecret:     jwtSecret,
 			CredentialKey: "dsh-ui-cred",
-			Platform:      config.PlatformConf{Enabled: true, Runtime: "opensandbox", DefaultTenant: "default", DefaultApp: "good-review"},
+			Platform:      config.PlatformConf{Runtime: "opensandbox", DefaultTenant: "default", DefaultApp: "good-review"},
 		}),
 		platformStore: st,
 	}

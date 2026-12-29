@@ -13,12 +13,9 @@ import (
 )
 
 // registerPlatformAdminRoutes 在已挂 AuthMiddleware 的 /api 分组下挂载 /api/platform/* 管理端接口。
-// 受 platform.enabled 开关控制；关闭时不注册，与 P5 前行为完全一致。
+// 平台管理端接口随平台始终挂载（平台层随软件启动，应用是否使用由 app_harness 控制）。
 func (s *Server) registerPlatformAdminRoutes(group *gin.RouterGroup) {
 	startup := s.cfg()
-	if !startup.Platform.Enabled {
-		return
-	}
 	st := s.platformStoreRef()
 	if st == nil {
 		return

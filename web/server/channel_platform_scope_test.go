@@ -32,7 +32,7 @@ func TestChannel平台短期令牌群窗口隔离与资料按需拉取(t *testin
 		CredentialKey: "qq-platform-cred-key",
 		AppHarness:    config.AppHarnessConf{WorkspaceRoot: wsRoot, MCPListenAddr: "127.0.0.1:19100"},
 		Platform: config.PlatformConf{
-			Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+			BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 			Runtime: "local", SandboxTTLSeconds: 600, WorkspaceRoot: wsRoot,
 		},
 	})

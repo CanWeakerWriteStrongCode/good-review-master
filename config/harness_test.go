@@ -60,7 +60,6 @@ app_harness:
   sandbox_mode: "workspace-write"
   workspace_root: "D:/workspaces/superagent"
 platform:
-  enabled: true
   runtime: "opensandbox"
   public_base_url: "http://172.17.0.1:17090"
 `, "")
@@ -83,7 +82,6 @@ platform:
 func TestAppHarness与Platform配置解耦(t *testing.T) {
 	cfg, err := loadWith(t, baseConfig+`
 platform:
-  enabled: true
   default_tenant: "plat_tenant"
   default_app: "plat_app"
   sandbox_ttl_seconds: 3600
@@ -119,16 +117,8 @@ app_harness:
 }
 
 func TestAppHarnessChannelTask跨域校验(t *testing.T) {
-	// platform.enabled=false 或 public_base_url 为空时必须报错
-	if _, err := loadWith(t, baseConfig+`
-app_harness:
-  channel_task_enabled: true
-`, ""); err == nil || !strings.Contains(err.Error(), "platform.enabled") {
-		t.Fatalf("未开 platform.enabled 应报错，实际 err=%v", err)
-	}
 	if _, err := loadWith(t, baseConfig+`
 platform:
-  enabled: true
   runtime: "opensandbox"
   public_base_url: ""
 app_harness:

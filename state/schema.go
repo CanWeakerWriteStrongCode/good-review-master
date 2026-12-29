@@ -389,7 +389,7 @@ func migrate(db *gorm.DB, where string) error {
 			UNIQUE (task_id, doc_name)
 		)`,
 			// 云 Harness 平台多租户模型（v24 新增，纯加法）：平台表只存 tenant_id/app_id，
-			// 不感知 good-review 的群/项目业务语义；默认租户/App 在 platform.enabled=true 时 seed。
+			// 不感知 good-review 的群/项目业务语义；默认租户/App 在平台启动时 seed。
 			`CREATE TABLE IF NOT EXISTS tenants (
 			id         TEXT PRIMARY KEY,
 			name       TEXT NOT NULL DEFAULT '',

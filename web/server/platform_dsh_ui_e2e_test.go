@@ -58,7 +58,7 @@ func Test真实OpenSandbox沙箱DSH网页代理全链路(t *testing.T) {
 			JWTSecret:     jwtSecret,
 			CredentialKey: "dsh-ui-e2e-cred-key",
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 				Runtime: "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: apiKey,
 				SandboxImage: "harness-hub/harness-sandbox:latest", SandboxTTLSeconds: 900,
 			},

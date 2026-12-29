@@ -41,7 +41,7 @@ func TestP2模板知识源平台Git代理与审计端到端(t *testing.T) {
 			HarnessToken:  harnessToken,
 			CredentialKey: "p2-credential-key",
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
 			},
 		}),
 		platformStore: st,

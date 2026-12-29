@@ -330,9 +330,8 @@ mcp:
 #     在两段中各写一份相同值，代码不做跨段自动读取或兜底。
 # ===== 云 Harness 平台层（Harness Hub）自身配置 =====
 # 只放平台层能力：/v1 API、计算后端（local / opensandbox）、沙箱默认镜像与 TTL、密钥轮换等。
-# 开启后挂载 /v1（面板 JWT 鉴权），并 seed 默认租户/默认 App（default_tenant / default_app）。
+# 平台随主程序始终启动并挂载 /v1（面板 JWT 鉴权），自动 seed 默认租户/默认 App（default_tenant / default_app）。
 platform:
-  enabled: false
   base_path: "/v1"
   default_tenant: "default"
   default_app: "default"
@@ -363,7 +362,7 @@ app_harness:
   default_tenant: "default"
   default_app: "default"
   # 通讯平台任务指令（当前渠道为 QQ）直接投递到平台远程沙箱（每个群窗口一个平台 Session），不再拉起本地 DSH；
-  # 需要 platform.enabled=true、platform.runtime=opensandbox、platform.public_base_url 沙箱可达。
+  # 需要 platform.runtime 支持远程沙箱（如 opensandbox）且 platform.public_base_url 沙箱可达。
   # 开启后内嵌 MCP 监听 0.0.0.0（端口取下方 mcp_listen_addr 的端口），沙箱凭 pst_ 短期令牌访问且仅限本群 scope。
   channel_task_enabled: false
   # channel_task_template_id: ""        # 非空则按平台模板创建会话；留空使用 channel_task_image + 内置 entrypoint

@@ -253,9 +253,6 @@ func deriveConfig(base *config.Config, addr builtinImageAddr) *config.Config {
 // validatePlatformRuntime 在启动期校验 platform.runtime 已注册，并确认后端具备所需能力。
 // 放在 app 层是因为 config 包不能依赖 platform/backend（会经由 state 形成 import cycle）。
 func validatePlatformRuntime(cfg *config.Config) error {
-	if !cfg.Platform.Enabled {
-		return nil
-	}
 	name := strings.TrimSpace(cfg.Platform.Runtime)
 	if !platformbackend.Known(name) {
 		return fmt.Errorf("platform.runtime %q 未注册（已注册：%s）", name, strings.Join(platformbackend.Names(), ", "))

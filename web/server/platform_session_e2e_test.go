@@ -84,7 +84,7 @@ func Test平台API与HTTPBridge插件回传端到端(t *testing.T) {
 			HarnessToken: harnessToken,
 			AppHarness:   config.AppHarnessConf{PluginURL: pluginSrv.URL, WorkspaceRoot: t.TempDir()},
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
 				PluginURL: pluginSrv.URL,
 			},
 		}),

@@ -27,7 +27,6 @@ const requestIDKey = "platform_request_id"
 
 // Options /v1 路由挂载配置。
 type Options struct {
-	Enabled        bool
 	BasePath       string // 默认 /v1
 	DefaultTenant  string
 	DefaultApp     string
@@ -88,11 +87,8 @@ type errorEnvelope struct {
 	RequestID string `json:"request_id"`
 }
 
-// RegisterRoutes 挂载平台 /v1 路由。Enabled=false 时什么都不注册。
+// RegisterRoutes 挂载平台 /v1 路由（平台随主程序始终启动，调用即挂载）。
 func RegisterRoutes(engine *gin.Engine, opts Options) error {
-	if !opts.Enabled {
-		return nil
-	}
 	base := strings.TrimRight(strings.TrimSpace(opts.BasePath), "/")
 	if base == "" {
 		base = "/v1"

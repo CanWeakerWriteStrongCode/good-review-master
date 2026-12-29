@@ -61,7 +61,7 @@ func TestP3APIKeyScope限流Webhook投递用量与分页(t *testing.T) {
 			CredentialKey: "p3-cred-key",
 			AppHarness:    config.AppHarnessConf{PluginURL: pluginSrv.URL, WorkspaceRoot: t.TempDir()},
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
+				BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
 				PluginURL: pluginSrv.URL,
 			},
 		}),
@@ -213,7 +213,7 @@ func TestP3APIKeyScope限流Webhook投递用量与分页(t *testing.T) {
 	// 6) 限流验证：单独挂一个低 QPS（1 QPS、burst=2）的 /v1 路由组。
 	engineLimited := gin.New()
 	if err := platformapi.RegisterRoutes(engineLimited, platformapi.Options{
-		Enabled: true, BasePath: "/v1", JWTSecret: jwtSecret, Store: st, APIKeyRatePerSec: 1,
+		BasePath: "/v1", JWTSecret: jwtSecret, Store: st, APIKeyRatePerSec: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
