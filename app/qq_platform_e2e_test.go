@@ -248,9 +248,9 @@ func TestQQ平台真实OpenSandbox群任务全链路(t *testing.T) {
 			ModelName: "mock-qq-model", ContextWindow: 32768, ReasoningEffort: "off",
 		},
 		AppHarness: config.AppHarnessConf{
-			Enabled: false, WorkspaceRoot: t.TempDir(),
+			Mode: config.AppHarnessModePlatformSandbox, WorkspaceRoot: t.TempDir(),
 			MCPListenAddr: fmt.Sprintf("0.0.0.0:%d", mcpPort), AgentPreset: "minimal",
-			ChannelTaskEnabled: true, ChannelTaskImage: "harness-hub/harness-sandbox:latest",
+			ChannelTaskImage: "harness-hub/harness-sandbox:latest",
 		},
 		Platform: config.PlatformConf{
 			BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",

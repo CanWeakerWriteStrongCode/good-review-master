@@ -105,7 +105,7 @@ var (
 )
 
 // Register 注册一个后端构造器及其静态能力声明（按 platform.runtime 名称索引）。
-// 静态能力用于启动期校验（如 channel_task_enabled 需要 MultiSession+PullMode），
+// 静态能力用于启动期校验（如 app_harness.mode=platform_sandbox 需要 MultiSession+PullMode），
 // 运行期 Backend.Capabilities() 可进一步按具体 Provider 收窄（如 WebUI 取决于 PortEndpointProvider）。
 func Register(name string, caps platformsession.Capabilities, builder Builder) {
 	buildersMu.Lock()

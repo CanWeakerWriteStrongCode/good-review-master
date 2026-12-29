@@ -80,14 +80,16 @@ type PlatformConf struct {
 // AppHarnessConf 应用层（good-review 宿主业务）对接 Harness / Harness Hub 的配置（config.yaml 的 app_harness 段）。
 // 与平台层 platform 段解耦：两边都用到的配置（default_tenant / default_app / sandbox_ttl_seconds /
 // workspace_root / plugin_url）在各自段里各写一份，不做跨段自动继承。
+const (
+	// AppHarnessModeLocalDSH 本地启动/连接一个 DSH 进程执行 harness 任务。
+	AppHarnessModeLocalDSH = "local_dsh"
+	// AppHarnessModePlatformSandbox 使用 Harness Hub 平台远程沙箱执行渠道任务（不拉起本地 DSH）。
+	AppHarnessModePlatformSandbox = "platform_sandbox"
+)
+
 type AppHarnessConf struct {
-	Enabled       bool   // 是否启用应用层 harness 对接（内嵌 MCP 项目知识工具、本地插件桥接等）
-	DefaultTenant string // 应用层调用 Harness Hub 平台时使用的租户（建议与 platform.default_tenant 写相同值）
-	DefaultApp    string // 应用层调用 Harness Hub 平台时使用的 App（建议与 platform.default_app 写相同值）
-	// ChannelTaskEnabled 为 true 时通讯平台任务指令（#新建任务 等，当前渠道为 QQ）投递到平台 Session
-	//（远程沙箱内的完整 Super Agent），不再投递本地 DSH 插件，主程序也不再自动拉起本地 DSH
-	//（要求 platform.public_base_url 沙箱可达、platform.runtime 具备 MultiSession+PullMode 能力）。
-	ChannelTaskEnabled bool
+	// Mode 执行方式：local_dsh（本地 DSH）| platform_sandbox（平台远程沙箱），默认 local_dsh。
+	Mode string
 	// ChannelTaskTemplateID 可选：通讯平台任务默认使用的模板 ID；空则按 ChannelTaskImage + 内置 entrypoint 创建。
 	ChannelTaskTemplateID string
 	// ChannelTaskImage 通讯平台任务默认镜像（未指定模板时使用，需内置 DSH 与 superagent 插件）。
@@ -262,9 +264,9 @@ func (cfg *Config) Validate() error {
 			"请在 config.yaml 的 runtime 段配置 web_username，在 secret.yaml 配置 web_password"+
 			"（本程序没有免密模式）", cfg.WebPort)
 	}
-	if cfg.AppHarness.ChannelTaskEnabled {
+	if cfg.AppHarness.Mode == AppHarnessModePlatformSandbox {
 		if strings.TrimSpace(cfg.Platform.PublicBaseURL) == "" {
-			return fmt.Errorf("app_harness.channel_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
+			return fmt.Errorf("app_harness.mode=platform_sandbox 需要配置 platform.public_base_url（沙箱回连控制面地址）")
 		}
 	}
 	return nil

@@ -50,8 +50,7 @@ func (m harnessSandboxModeSection) forGOOS(goos string) string {
 }
 
 const (
-	defaultAppHarnessTenant           = "default"
-	defaultAppHarnessApp              = "default"
+	defaultAppHarnessMode             = "local_dsh"
 	defaultAppHarnessChannelImage     = "harness-hub/harness-sandbox:latest"
 	defaultAppHarnessTTLSeconds       = 1800
 	defaultAppHarnessProfile          = "web"
@@ -68,10 +67,7 @@ const (
 // 与平台层 platform 段解耦：应用层把通讯平台任务桥接到平台远程沙箱时的租户/App、沙箱 TTL、
 // 以及本机插件入口/工作目录根都写在本段；两边共用的配置两边各写一份，不做跨段读取。
 type appHarnessSection struct {
-	Enabled               bool                      `yaml:"enabled"`
-	DefaultTenant         string                    `yaml:"default_tenant"`
-	DefaultApp            string                    `yaml:"default_app"`
-	ChannelTaskEnabled    bool                      `yaml:"channel_task_enabled"`
+	Mode                  string                    `yaml:"mode"`
 	ChannelTaskTemplateID string                    `yaml:"channel_task_template_id"`
 	ChannelTaskImage      string                    `yaml:"channel_task_image"`
 	SandboxTTLSeconds     int                       `yaml:"sandbox_ttl_seconds"`
@@ -91,13 +87,9 @@ func (s *appHarnessSection) Unmarshal(document *yaml.Node) error {
 }
 
 func (s *appHarnessSection) SetDefaults() {
-	s.DefaultTenant = strings.TrimSpace(s.DefaultTenant)
-	if s.DefaultTenant == "" {
-		s.DefaultTenant = defaultAppHarnessTenant
-	}
-	s.DefaultApp = strings.TrimSpace(s.DefaultApp)
-	if s.DefaultApp == "" {
-		s.DefaultApp = defaultAppHarnessApp
+	s.Mode = strings.ToLower(strings.TrimSpace(s.Mode))
+	if s.Mode == "" {
+		s.Mode = defaultAppHarnessMode
 	}
 	s.ChannelTaskTemplateID = strings.TrimSpace(s.ChannelTaskTemplateID)
 	s.ChannelTaskImage = strings.TrimSpace(s.ChannelTaskImage)
@@ -142,11 +134,8 @@ func (s *appHarnessSection) SetDefaults() {
 }
 
 func (s *appHarnessSection) Validate() error {
-	if !validPlatformIdentifier(s.DefaultTenant) {
-		return fmt.Errorf("app_harness.default_tenant 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.DefaultTenant)
-	}
-	if !validPlatformIdentifier(s.DefaultApp) {
-		return fmt.Errorf("app_harness.default_app 只能包含字母、数字、下划线和连字符，长度 1-64（当前 %q）", s.DefaultApp)
+	if s.Mode != AppHarnessModeLocalDSH && s.Mode != AppHarnessModePlatformSandbox {
+		return fmt.Errorf("app_harness.mode 只能是 %s（本地 DSH）或 %s（平台远程沙箱），当前 %q", AppHarnessModeLocalDSH, AppHarnessModePlatformSandbox, s.Mode)
 	}
 	if s.MCPListenAddr != "" && !strings.Contains(s.MCPListenAddr, ":") {
 		return fmt.Errorf("app_harness.mcp_listen_addr 必须是 host:port（当前 %q）", s.MCPListenAddr)
@@ -182,10 +171,7 @@ func (s *appHarnessSection) convert() AppHarnessConf {
 		autoStart = *s.AutoStart
 	}
 	return AppHarnessConf{
-		Enabled:               s.Enabled,
-		DefaultTenant:         s.DefaultTenant,
-		DefaultApp:            s.DefaultApp,
-		ChannelTaskEnabled:    s.ChannelTaskEnabled,
+		Mode:                  s.Mode,
 		ChannelTaskTemplateID: s.ChannelTaskTemplateID,
 		ChannelTaskImage:      s.ChannelTaskImage,
 		SandboxTTLSeconds:     s.SandboxTTLSeconds,

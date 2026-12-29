@@ -7,25 +7,22 @@ import (
 )
 
 func TestAppHarness默认值(t *testing.T) {
-	cfg, err := loadWith(t, baseConfig+`
-app_harness:
-  enabled: true
-`, "")
+	cfg, err := loadWith(t, baseConfig, "")
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
 	}
 	h := cfg.AppHarness
-	if !h.Enabled || !h.AutoStart {
-		t.Fatalf("enabled 与默认 auto_start 应为 true：%+v", h)
+	if h.Mode != AppHarnessModeLocalDSH {
+		t.Fatalf("默认 mode 应为 local_dsh，实际 %q", h.Mode)
 	}
-	if h.DefaultTenant != "default" || h.DefaultApp != "default" {
-		t.Fatalf("默认租户/App 应为 default/default，实际 %q/%q", h.DefaultTenant, h.DefaultApp)
+	if !h.AutoStart {
+		t.Fatalf("默认 auto_start 应为 true：%+v", h)
 	}
-	if h.ChannelTaskEnabled || h.ChannelTaskTemplateID != "" {
-		t.Fatalf("channel_task 默认应关闭且模板为空：%+v", h)
+	if h.ChannelTaskTemplateID != "" {
+		t.Fatalf("默认模板应为空：%+v", h)
 	}
 	if h.ChannelTaskImage != "harness-hub/harness-sandbox:latest" || h.SandboxTTLSeconds != 1800 {
-		t.Fatalf("默认渠道镜像/TTL 不对：%+v", h)
+		t.Fatalf("默认沙箱镜像/TTL 不对：%+v", h)
 	}
 	if h.Profile != "web" || h.AgentPreset != "minimal" || h.MCPListenAddr != "127.0.0.1:19100" || h.PluginURL != "http://127.0.0.1:19300" {
 		t.Fatalf("app_harness 默认地址/preset 不对：%+v", h)
@@ -45,10 +42,7 @@ app_harness:
 func TestAppHarness显式配置(t *testing.T) {
 	cfg, err := loadWith(t, baseConfig+`
 app_harness:
-  enabled: true
-  default_tenant: "tenant_a"
-  default_app: "app_a"
-  channel_task_enabled: true
+  mode: "platform_sandbox"
   channel_task_template_id: "tpl_1"
   channel_task_image: "myimg:v1"
   sandbox_ttl_seconds: 600
@@ -67,11 +61,11 @@ platform:
 		t.Fatalf("加载失败：%v", err)
 	}
 	h := cfg.AppHarness
-	if !h.Enabled || h.AutoStart || !h.ChannelTaskEnabled || h.ChannelTaskTemplateID != "tpl_1" {
-		t.Fatalf("显式 channel_task/auto_start 未生效：%+v", h)
+	if h.Mode != AppHarnessModePlatformSandbox || h.AutoStart || h.ChannelTaskTemplateID != "tpl_1" {
+		t.Fatalf("显式 mode/auto_start 未生效：%+v", h)
 	}
-	if h.DefaultTenant != "tenant_a" || h.DefaultApp != "app_a" || h.ChannelTaskImage != "myimg:v1" || h.SandboxTTLSeconds != 600 {
-		t.Fatalf("显式租户/镜像/TTL 未生效：%+v", h)
+	if h.ChannelTaskImage != "myimg:v1" || h.SandboxTTLSeconds != 600 {
+		t.Fatalf("显式镜像/TTL 未生效：%+v", h)
 	}
 	if h.Profile != "dev" || h.AgentPreset != "standard" || h.MCPListenAddr != "127.0.0.1:19200" || h.PluginURL != "http://127.0.0.1:19400" || h.SandboxMode != "workspace-write" || h.WorkspaceRoot != "D:/workspaces/superagent" {
 		t.Fatalf("显式 harness 配置未生效：%+v", h)
@@ -83,14 +77,14 @@ func TestAppHarness与Platform配置解耦(t *testing.T) {
 	cfg, err := loadWith(t, baseConfig+`
 platform:
   default_tenant: "plat_tenant"
+  public_base_url: "http://172.17.0.1:17090"
   default_app: "plat_app"
   sandbox_ttl_seconds: 3600
   workspace_root: "/plat/root"
   plugin_url: "http://127.0.0.1:29999"
   sandbox_image: "platimg:latest"
 app_harness:
-  default_tenant: "app_tenant"
-  default_app: "app_app"
+  mode: "platform_sandbox"
   sandbox_ttl_seconds: 900
   workspace_root: "/app/root"
   plugin_url: "http://127.0.0.1:19999"
@@ -99,11 +93,8 @@ app_harness:
 	if err != nil {
 		t.Fatalf("加载失败：%v", err)
 	}
-	if cfg.Platform.DefaultTenant != "plat_tenant" || cfg.AppHarness.DefaultTenant != "app_tenant" {
-		t.Fatalf("default_tenant 不应跨段互相覆盖：%+v / %+v", cfg.Platform, cfg.AppHarness)
-	}
-	if cfg.Platform.DefaultApp != "plat_app" || cfg.AppHarness.DefaultApp != "app_app" {
-		t.Fatalf("default_app 不应跨段互相覆盖：%+v / %+v", cfg.Platform, cfg.AppHarness)
+	if cfg.Platform.DefaultTenant != "plat_tenant" || cfg.Platform.DefaultApp != "plat_app" {
+		t.Fatalf("平台 default_tenant/default_app 不应被 app_harness 影响：%+v", cfg.Platform)
 	}
 	if cfg.Platform.SandboxTTLSeconds != 3600 || cfg.AppHarness.SandboxTTLSeconds != 900 {
 		t.Fatalf("sandbox_ttl_seconds 不应跨段互相覆盖：%+v / %+v", cfg.Platform, cfg.AppHarness)
@@ -116,15 +107,23 @@ app_harness:
 	}
 }
 
-func TestAppHarnessChannelTask跨域校验(t *testing.T) {
+func TestAppHarnessMode跨域校验(t *testing.T) {
+	// platform_sandbox 模式要求 platform.public_base_url 非空
 	if _, err := loadWith(t, baseConfig+`
+app_harness:
+  mode: "platform_sandbox"
 platform:
   runtime: "opensandbox"
   public_base_url: ""
-app_harness:
-  channel_task_enabled: true
 `, ""); err == nil || !strings.Contains(err.Error(), "platform.public_base_url") {
-		t.Fatalf("public_base_url 为空应报错，实际 err=%v", err)
+		t.Fatalf("platform_sandbox 且 public_base_url 为空应报错，实际 err=%v", err)
+	}
+	// local_dsh 模式不要求 public_base_url
+	if _, err := loadWith(t, baseConfig+`
+app_harness:
+  mode: "local_dsh"
+`, ""); err != nil {
+		t.Fatalf("local_dsh 无 public_base_url 也应合法，实际 err=%v", err)
 	}
 }
 
@@ -133,12 +132,11 @@ func TestAppHarness校验错误(t *testing.T) {
 		yaml string
 		want string
 	}{
-		"profile 路径分隔符":     {"app_harness:\n  profile: \"../evil\"\n", "app_harness.profile"},
-		"非法 sandbox_mode":   {"app_harness:\n  sandbox_mode: \"unsafe\"\n", "app_harness.sandbox_mode"},
-		"windows 非法":        {"app_harness:\n  sandbox_mode:\n    windows: \"unsafe\"\n    linux: \"workspace-write\"\n", "app_harness.sandbox_mode.windows"},
-		"linux 非法":          {"app_harness:\n  sandbox_mode:\n    windows: \"danger-full-access\"\n    linux: \"unsafe\"\n", "app_harness.sandbox_mode.linux"},
-		"非法 default_tenant": {"app_harness:\n  default_tenant: \"-bad\"\n", "app_harness.default_tenant"},
-		"非法 default_app":    {"app_harness:\n  default_app: \"bad app\"\n", "app_harness.default_app"},
+		"非法 mode":         {"app_harness:\n  mode: \"remote\"\n", "app_harness.mode"},
+		"profile 路径分隔符":   {"app_harness:\n  profile: \"../evil\"\n", "app_harness.profile"},
+		"非法 sandbox_mode": {"app_harness:\n  sandbox_mode: \"unsafe\"\n", "app_harness.sandbox_mode"},
+		"windows 非法":      {"app_harness:\n  sandbox_mode:\n    windows: \"unsafe\"\n    linux: \"workspace-write\"\n", "app_harness.sandbox_mode.windows"},
+		"linux 非法":        {"app_harness:\n  sandbox_mode:\n    windows: \"danger-full-access\"\n    linux: \"unsafe\"\n", "app_harness.sandbox_mode.linux"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

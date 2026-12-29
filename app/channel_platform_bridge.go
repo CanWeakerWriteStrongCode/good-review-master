@@ -34,6 +34,12 @@ type ChannelAdapter interface {
 	IdempotencyKey(payload map[string]any) string
 }
 
+// good-review 作为应用接入 Harness Hub 平台时直接传自己的租户与应用名（应用侧固定身份，不放配置）。
+const (
+	goodReviewTenantID = "default"
+	goodReviewAppID    = "good-review"
+)
+
 // ChannelWindowKey 生成渠道群窗口的稳定键：<channel>:<workspace_id>:<group_id>。
 // 它是「哪个机器人账号(workspace)下的哪个群」的显式标识，也是平台会话 external_ref 的取值。
 func ChannelWindowKey(channel, workspaceID, groupID string) string {
@@ -82,7 +88,10 @@ func (b *channelTaskBridge) Submit(ctx context.Context, in ChannelInboundTask) e
 			speech.ErrSubAgentDown, svc.Provider().Name())
 	}
 	st := b.workspaces.StateStore()
-	tenant := b.cfg().AppHarness.DefaultTenant
+	if st != nil {
+		_ = st.EnsurePlatformDefaults(goodReviewTenantID, goodReviewAppID)
+	}
+	tenant := goodReviewTenantID
 
 	createCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	sess, err := ensureChannelPlatformSession(createCtx, svc, st, *b.cfg(), b.adapter, in)
@@ -138,8 +147,8 @@ func ensureChannelPlatformSession(
 	adapter ChannelAdapter,
 	in ChannelInboundTask,
 ) (state.PlatformSession, error) {
-	tenant := cfg.AppHarness.DefaultTenant
-	appID := cfg.AppHarness.DefaultApp
+	tenant := goodReviewTenantID
+	appID := goodReviewAppID
 	windowKey := adapter.WindowKey(in.WorkspaceID, in.GroupID)
 	ttlSeconds := cfg.AppHarness.SandboxTTLSeconds
 	if ttlSeconds <= 0 {

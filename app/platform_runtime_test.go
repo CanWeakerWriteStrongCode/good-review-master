@@ -8,7 +8,7 @@ import (
 )
 
 func TestValidatePlatformRuntime(t *testing.T) {
-	cfg := &config.Config{Platform: config.PlatformConf{Runtime: "opensandbox"}, AppHarness: config.AppHarnessConf{ChannelTaskEnabled: true}}
+	cfg := &config.Config{Platform: config.PlatformConf{Runtime: "opensandbox"}, AppHarness: config.AppHarnessConf{Mode: config.AppHarnessModePlatformSandbox}}
 	if err := validatePlatformRuntime(cfg); err != nil {
 		t.Fatalf("opensandbox + channel_task 应通过：%v", err)
 	}
@@ -18,7 +18,7 @@ func TestValidatePlatformRuntime(t *testing.T) {
 		t.Fatalf("local + channel_task 应被能力校验拒绝，实际 %v", err)
 	}
 
-	cfg.AppHarness.ChannelTaskEnabled = false
+	cfg.AppHarness.Mode = config.AppHarnessModeLocalDSH
 	if err := validatePlatformRuntime(cfg); err != nil {
 		t.Fatalf("local 且未开 channel_task 应允许：%v", err)
 	}

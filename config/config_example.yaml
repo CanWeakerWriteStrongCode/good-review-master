@@ -326,7 +326,7 @@ mcp:
 # 平台层 / 应用层配置分离说明：
 #   - platform     ：Harness Hub 平台层自身配置（/v1 API、计算后端、沙箱默认参数）。
 #   - app_harness  ：应用层（good-review 业务）使用 Harness Hub 的配置（渠道任务桥接、agent preset、MCP 等）。
-#   - 两边共用的配置（default_tenant / default_app / sandbox_ttl_seconds / workspace_root / plugin_url）
+#   - 两边共用的配置（sandbox_ttl_seconds / workspace_root / plugin_url）
 #     在两段中各写一份相同值，代码不做跨段自动读取或兜底。
 # ===== 云 Harness 平台层（Harness Hub）自身配置 =====
 # 只放平台层能力：/v1 API、计算后端（local / opensandbox）、沙箱默认镜像与 TTL、密钥轮换等。
@@ -354,31 +354,26 @@ platform:
 
 # ===== 应用层（good-review）Harness 对接与渠道任务桥接配置 =====
 # 与 platform 段解耦：下面 default_tenant / default_app / sandbox_ttl_seconds / workspace_root / plugin_url
-# 与平台层共用语义，在两边各写一份相同的值，代码不做跨段自动继承。
+# 与 platform 段解耦：sandbox_ttl_seconds / workspace_root / plugin_url 在两边各写一份相同的值，代码不做跨段自动继承。
 app_harness:
-  # 应用层 harness 对接总开关（内嵌项目知识 MCP、/internal 接口、本地插件桥接）
-  enabled: true
-  # 应用层调用 Harness Hub 平台时使用的租户与 App（与 platform 中相同配置保持一致）
-  default_tenant: "default"
-  default_app: "default"
-  # 通讯平台任务指令（当前渠道为 QQ）直接投递到平台远程沙箱（每个群窗口一个平台 Session），不再拉起本地 DSH；
-  # 需要 platform.runtime 支持远程沙箱（如 opensandbox）且 platform.public_base_url 沙箱可达。
-  # 开启后内嵌 MCP 监听 0.0.0.0（端口取下方 mcp_listen_addr 的端口），沙箱凭 pst_ 短期令牌访问且仅限本群 scope。
-  channel_task_enabled: false
-  # channel_task_template_id: ""        # 非空则按平台模板创建会话；留空使用 channel_task_image + 内置 entrypoint
+  # 执行方式：local_dsh = 本地启动/连接一个 DSH 跑任务（默认）；platform_sandbox = 用 Harness Hub 平台远程沙箱跑任务
+  # platform_sandbox 模式不再拉起本地 DSH，要求 platform.runtime 支持远程沙箱（如 opensandbox）且 platform.public_base_url 沙箱可达。
+  # 内嵌 MCP 在 platform_sandbox 模式下监听 0.0.0.0（端口取下方 mcp_listen_addr 端口），供沙箱内插件查项目资料。
+  # 应用接入平台时的租户/应用名由应用代码固定传入（good-review 固定传 tenant=default、app=good-review），不在此配置。
+  mode: "local_dsh"
+  # channel_task_template_id: ""        # platform_sandbox 模式可选：按平台模板创建会话；留空使用 channel_task_image + 内置 entrypoint
   channel_task_image: "harness-hub/harness-sandbox:latest"
   # 应用层判断沙箱存活/创建沙箱使用的 TTL 秒数（与 platform.sandbox_ttl_seconds 相同）
   sandbox_ttl_seconds: 1800
-  # 应用层根会话/子代理的 agent preset：DSH 内置 standard/chat/ptc/minimal/cordis；
-  # standard 工具最全（提示词与工具定义占用上下文较大），minimal 最精简。
+  # 应用层根会话/子代理的 agent preset：DSH 内置 standard/chat/ptc/minimal/cordis；minimal 最精简（默认）。
   agent_preset: "minimal"
-  # 应用层内嵌 MCP 监听地址（渠道沙箱回连时按 public_base_url 改写主机）
+  # 应用层内嵌 MCP 监听地址（platform_sandbox 模式自动用同端口监听 0.0.0.0）
   mcp_listen_addr: "127.0.0.1:19100"
   # 应用层工作区根目录：本地会话 cwd 与 projectworkspace 资料 worker 使用
   workspace_root: "data/superagent-sessions"
-  # 本地 harness 插件（superagent）的回环入口，Go 通过 POST /channel/inbound 投递任务指令
+  # 本地 harness 插件（superagent）的回环入口，local_dsh 模式下 Go 通过 POST /channel/inbound 投递任务指令
   plugin_url: "http://127.0.0.1:19300"
-  # 以下三项仅本机 DSH 模式（非 channel_task）生效：本机自动拉起开关、dsh profile、DSH_PERMISSION_MODE
+  # 以下三项仅 mode=local_dsh 生效：本机自动拉起开关、dsh profile、DSH_PERMISSION_MODE
   auto_start: true
   profile: "web"
   sandbox_mode:

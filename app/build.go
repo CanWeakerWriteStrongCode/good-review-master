@@ -101,7 +101,7 @@ func New(opts Options) (*App, error) {
 
 	// DeepSeek harness 自动启动：启动主程序时自动装插件、注入 API key/MCP/token 并拉起 dsh。
 	// 测试模式不拉起真实 harness，避免单元测试/Playwright 被外部进程拖累。
-	if loaded.AppHarness.Enabled && loaded.AppHarness.AutoStart && !loaded.AppHarness.ChannelTaskEnabled && !opts.TestMode {
+	if loaded.AppHarness.Mode == config.AppHarnessModeLocalDSH && loaded.AppHarness.AutoStart && !opts.TestMode {
 		application.harness = harnessmgr.New(harnessmgr.Options{
 			Enabled:         true,
 			AutoStart:       true,
@@ -257,10 +257,10 @@ func validatePlatformRuntime(cfg *config.Config) error {
 	if !platformbackend.Known(name) {
 		return fmt.Errorf("platform.runtime %q 未注册（已注册：%s）", name, strings.Join(platformbackend.Names(), ", "))
 	}
-	if cfg.AppHarness.ChannelTaskEnabled {
+	if cfg.AppHarness.Mode == config.AppHarnessModePlatformSandbox {
 		caps, _ := platformbackend.StaticCapabilities(name)
 		if !caps.MultiSession || !caps.PullMode {
-			return fmt.Errorf("app_harness.channel_task_enabled=true 需要支持远程沙箱（多会话隔离 + 拉取模式）的 runtime，当前 %q 不支持", name)
+			return fmt.Errorf("app_harness.mode=platform_sandbox 需要支持远程沙箱（多会话隔离 + 拉取模式）的 runtime，当前 %q 不支持", name)
 		}
 	}
 	return nil
