@@ -84,6 +84,7 @@ type Options struct {
 	OpenSandboxAPIKey  string
 	SandboxImage       string
 	SandboxTTL         time.Duration
+	AgentPreset        string // 平台默认 agent preset（EnvForSession 注入 HARNESS_HUB_AGENT_PRESET，空用 minimal）
 	LLMBaseURL         string
 	LLMModel           string
 	LLMAPIKey          string

@@ -69,6 +69,7 @@ type PlatformConf struct {
 	OpenSandboxAPIKey string // OpenSandbox server API Key（空则读环境变量 OPEN_SANDBOX_API_KEY）
 	SandboxImage      string // 默认沙箱镜像（未指定模板时使用）
 	SandboxTTLSeconds int    // 沙箱默认存活秒数
+	AgentPreset       string // 平台默认 agent preset（会话/模板未显式指定时注入沙箱，默认 minimal）
 	// PreviousSecretKeys 历史加密口令列表（仅用于解密与轮换，新加密仍用主口令 credential_encryption_key/jwt_secret）。
 	PreviousSecretKeys []string
 	// WorkspaceRoot 平台 local 后端会话工作目录根（默认 data/superagent-sessions）。

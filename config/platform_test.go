@@ -5,7 +5,7 @@ import "testing"
 func TestPlatformSectionDefaults(t *testing.T) {
 	s := &platformSection{}
 	s.SetDefaults()
-	if s.BasePath != "/v1" || s.DefaultTenant != "default" || s.DefaultApp != "default" || s.PluginURL != defaultPlatformPluginURL || s.WorkspaceRoot != defaultPlatformWorkspaceRoot {
+	if s.BasePath != "/v1" || s.DefaultTenant != "default" || s.DefaultApp != "default" || s.PluginURL != defaultPlatformPluginURL || s.WorkspaceRoot != defaultPlatformWorkspaceRoot || s.AgentPreset != "minimal" {
 		t.Fatalf("defaults = %+v", s)
 	}
 	if err := s.Validate(); err != nil {

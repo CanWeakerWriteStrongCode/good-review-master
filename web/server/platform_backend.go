@@ -22,6 +22,7 @@ func newPlatformBackend(cfg *config.Config, root string, localHarness func() pla
 		OpenSandboxAPIKey:  cfg.Platform.OpenSandboxAPIKey,
 		SandboxImage:       cfg.Platform.SandboxImage,
 		SandboxTTL:         time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
+		AgentPreset:        cfg.Platform.AgentPreset,
 		LLMBaseURL:         sandboxLLMBaseURL(cfg.LLMConfig.APIBase, publicURL),
 		LLMModel:           cfg.LLMConfig.ModelName,
 		LLMAPIKey:          cfg.LLMConfig.APIKey,

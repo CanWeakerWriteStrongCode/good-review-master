@@ -347,13 +347,14 @@ platform:
   sandbox_image: "harness-hub/harness-sandbox:latest"
   # 平台默认沙箱存活秒数（到期由 OpenSandbox server 回收）
   sandbox_ttl_seconds: 1800
+  # 平台默认 agent preset：会话/模板未显式指定时注入沙箱；应用层显式传值优先级更高
+  agent_preset: "minimal"
   previous_secret_keys: []
   # 平台 local 后端专用的会话工作区根与本地插件回环入口（runtime=local 时用）
   workspace_root: "data/superagent-sessions"
   plugin_url: "http://127.0.0.1:19300"
 
 # ===== 应用层（good-review）Harness 对接与渠道任务桥接配置 =====
-# 与 platform 段解耦：下面 default_tenant / default_app / sandbox_ttl_seconds / workspace_root / plugin_url
 # 与 platform 段解耦：sandbox_ttl_seconds / workspace_root / plugin_url 在两边各写一份相同的值，代码不做跨段自动继承。
 app_harness:
   # 执行方式：local_dsh = 本地启动/连接一个 DSH 跑任务（默认）；platform_sandbox = 用 Harness Hub 平台远程沙箱跑任务

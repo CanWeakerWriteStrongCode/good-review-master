@@ -22,6 +22,7 @@ type platformSection struct {
 	OpenSandboxAPIKey string `yaml:"opensandbox_api_key"` // 可空，空则读环境变量 OPEN_SANDBOX_API_KEY
 	SandboxImage      string `yaml:"sandbox_image"`       // 未指定模板时的默认沙箱镜像
 	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
+	AgentPreset       string `yaml:"agent_preset"`        // 平台默认 agent preset（默认 minimal）
 	// PreviousSecretKeys 历史凭据加密口令（轮换 credential_encryption_key 后保留旧口令用于解密旧密文，轮换完成后清空）。
 	PreviousSecretKeys []string `yaml:"previous_secret_keys"`
 	WorkspaceRoot      string   `yaml:"workspace_root"` // 平台 local 后端会话目录根
@@ -34,6 +35,7 @@ const (
 	defaultPlatformApp           = "default"
 	defaultPlatformSandboxImage  = "alpine:latest"
 	defaultPlatformTTLSeconds    = 1800
+	defaultPlatformAgentPreset   = "minimal"
 	defaultPlatformWorkspaceRoot = "data/superagent-sessions"
 	defaultPlatformPluginURL     = "http://127.0.0.1:19300"
 )
@@ -77,6 +79,10 @@ func (s *platformSection) SetDefaults() {
 	}
 	if s.SandboxTTLSeconds <= 0 {
 		s.SandboxTTLSeconds = defaultPlatformTTLSeconds
+	}
+	s.AgentPreset = strings.TrimSpace(s.AgentPreset)
+	if s.AgentPreset == "" {
+		s.AgentPreset = defaultPlatformAgentPreset
 	}
 	s.WorkspaceRoot = strings.TrimSpace(s.WorkspaceRoot)
 	if s.WorkspaceRoot == "" {
@@ -147,6 +153,7 @@ func (s *platformSection) convert() PlatformConf {
 		OpenSandboxAPIKey:  s.OpenSandboxAPIKey,
 		SandboxImage:       s.SandboxImage,
 		SandboxTTLSeconds:  s.SandboxTTLSeconds,
+		AgentPreset:        s.AgentPreset,
 		PreviousSecretKeys: cleanPlatformStringList(s.PreviousSecretKeys),
 		WorkspaceRoot:      s.WorkspaceRoot,
 		PluginURL:          s.PluginURL,

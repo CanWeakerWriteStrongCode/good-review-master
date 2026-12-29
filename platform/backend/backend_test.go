@@ -129,6 +129,9 @@ func TestSandboxBackend环境变量与能力(t *testing.T) {
 			t.Errorf("env[%s] = %q, want %q", k, env[k], v)
 		}
 	}
+	if env["HARNESS_HUB_AGENT_PRESET"] != "minimal" {
+		t.Errorf("未配置 AgentPreset 时应默认 minimal，实际 %q", env["HARNESS_HUB_AGENT_PRESET"])
+	}
 	ep, err := b.WebEndpoint(context.Background(), "fake-1", 3080)
 	if err != nil || ep != "http://127.0.0.1:51872/proxy/3080" {
 		t.Fatalf("WebEndpoint = %q err=%v", ep, err)

@@ -65,8 +65,13 @@ func (b *SandboxBackend) SerializePull() bool { return true }
 // EnvForSession 注入沙箱内插件回连控制面与访问模型所需的环境变量（平台层统一 HARNESS_HUB_ 前缀）。
 func (b *SandboxBackend) EnvForSession(ec EnvContext) map[string]string {
 	publicURL := strings.TrimSpace(b.opts.PublicBaseURL)
+	preset := strings.TrimSpace(b.opts.AgentPreset)
+	if preset == "" {
+		preset = "minimal"
+	}
 	out := map[string]string{
 		"HARNESS_HUB_POLL":         "1",
+		"HARNESS_HUB_AGENT_PRESET": preset,
 		"HARNESS_HUB_SESSION_ID":   ec.SessionID,
 		"HARNESS_HUB_SESSION_CWD":  "/workspace",
 		"HARNESS_HUB_LLM_MODEL":    strings.TrimSpace(b.opts.LLMModel),

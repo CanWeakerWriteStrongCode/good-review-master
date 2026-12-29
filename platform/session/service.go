@@ -209,6 +209,9 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 			spec.Env = map[string]string{}
 		}
 		for k, v := range s.envForSession(sessionID) {
+			if k == "HARNESS_HUB_AGENT_PRESET" && strings.TrimSpace(spec.Env[k]) != "" {
+				continue // 模板显式指定的 agent preset 优先于平台默认值
+			}
 			spec.Env[k] = v
 		}
 	}
