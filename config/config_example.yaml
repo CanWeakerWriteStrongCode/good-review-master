@@ -379,9 +379,13 @@ app_harness:
   # 应用层工作区根目录：本地会话 cwd 与 projectworkspace 资料 worker 使用
   workspace_root: "data/superagent-sessions"
   # 以下四项仅 mode=local_dsh 生效（plugin_url / auto_start / profile / sandbox_mode）：
-  # plugin_url：本机 DSH 内 superagent 插件的 HTTP 回环地址，Go 向它 POST /channel/inbound 投递群任务、查 /channel/health 健康状态；
-  # auto_start：主程序启动时是否自动拉起本地 DSH；profile：本地 dsh profile 名；sandbox_mode：本地 DSH 沙箱权限模式。
+  # plugin_url：本机 DSH 内 superagent 插件的 HTTP 回环地址，Go 向它 POST /channel/inbound 投递群任务、查 /channel/health 健康状态。
   plugin_url: "http://127.0.0.1:19300"
+  # auto_start：主程序启动时是否异步自动拉起本地 DSH（已在线则直接复用，不自动重启）。
+  #   - 本机未装 DSH / 拉起失败时只记错误日志，不影响主程序启动、QQ 收发与普通聊天；但本地 DSH 离线期间群任务指令投递会失败
+  #     （之后手动跑 scripts/start_harness.ps1 拉起本地 DSH，后续任务指令即可恢复投递）。
+  #   - 主程序退出时保留本地 DSH 继续运行；更新插件或改本地参数后需手动跑 restart_harness.bat 重启本地 DSH 才生效。
+  # profile：本地 dsh profile 名（默认 web）；sandbox_mode：本地 DSH 的 DSH_PERMISSION_MODE 沙箱权限模式。
   auto_start: true
   profile: "web"
   sandbox_mode:
