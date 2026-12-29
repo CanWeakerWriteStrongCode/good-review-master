@@ -59,6 +59,11 @@ function goBaseUrl() {
   return envString('HARNESS_HUB_URL', 'http://127.0.0.1:17090').replace(/\/+$/u, '')
 }
 
+/** 当前插件是否运行在平台远程沙箱内（注入了会话级 HARNESS_HUB_SESSION_ID，通过轮询拉取平台 Run）。 */
+function runningInPlatformSandbox() {
+  return envString('HARNESS_HUB_SESSION_ID', '') !== ''
+}
+
 function harnessToken() {
   // 平台沙箱内不注入全局 harness_token，而是注入会话级短期令牌 HARNESS_HUB_SESSION_TOKEN。
   return envString('HARNESS_HUB_INTERNAL_TOKEN', '') || envString('HARNESS_HUB_SESSION_TOKEN', '')
@@ -748,10 +753,11 @@ export function apply(ctx) {
     }
   }
 
-  async function ensureRootSession(workspaceId, groupId, projectId, settings = {}) {
+  async function ensureRootSession(workspaceId, groupId, projectId, settings = {}, resumeHint = '') {
     const key = groupKey(workspaceId, groupId)
     let mapping = byGroup.get(key)
-    if (mapping === undefined && typeof settings.harness_session_id === 'string' && settings.harness_session_id !== '') {
+    // 平台沙箱模式下不读宿主 group_settings.harness_session_id（那是本地 DSH 的映射，容器内 DSH 不认）。
+    if (mapping === undefined && !runningInPlatformSandbox() && typeof settings.harness_session_id === 'string' && settings.harness_session_id !== '') {
       mapping = {
         session_id: settings.harness_session_id,
         workspace_id: workspaceId,
@@ -796,6 +802,13 @@ export function apply(ctx) {
       }
     }
     applySettingsToMapping(mapping, settings, projectId ?? '')
+    // 平台模式续聊只认平台会话下发的 harness_session_id（runs/claim 返回，随 platform_sessions 持久化）；
+    // 本沙箱内 resume 成功则续聊，跨沙箱找不到该 DSH 会话时走下方 catch 新建并在本轮终态事件里回写新的 session_id。
+    if (!mapping.session_id && resumeHint !== '') {
+      mapping.session_id = resumeHint
+      byGroup.set(key, mapping)
+      bySession.set(mapping.session_id, mapping)
+    }
     if (mapping.session_id) {
       const live = ctx.agents.get(mapping.session_id)
       if (live !== undefined) {
@@ -843,22 +856,30 @@ export function apply(ctx) {
     ensureSessionPreset(sessionId)
     if (ws !== undefined) await attachSessionToWorkspace(ws, sessionId, '根会话')
     setTitle(handle.agent, mapping)
-    try {
-      const saved = await goWrite('/internal/channel/session', {
-        body: { workspace_id: workspaceId, group_id: groupId, session_id: sessionId },
-        dedupeKey: `session:${workspaceId}:${groupId}`,
-        label: '会话映射',
-      })
-      if (saved.queued) {
-        ctx.logger?.warn?.(`superagent: good-review 离线，会话映射已暂存待恢复后回写：${sessionId}`)
+    if (!runningInPlatformSandbox()) {
+      try {
+        const saved = await goWrite('/internal/channel/session', {
+          body: { workspace_id: workspaceId, group_id: groupId, session_id: sessionId },
+          dedupeKey: `session:${workspaceId}:${groupId}`,
+          label: '会话映射',
+        })
+        if (saved.queued) {
+          ctx.logger?.warn?.(`superagent: good-review 离线，会话映射已暂存待恢复后回写：${sessionId}`)
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`superagent: 回写 harness_session_id 失败：${String(error?.message ?? error)}`)
       }
-    } catch (error) {
-      ctx.logger?.warn?.(`superagent: 回写 harness_session_id 失败：${String(error?.message ?? error)}`)
     }
+    // 平台模式下 harness_session_id 由 run.completed / run.failed 事件携带回平台会话（platform_sessions），不写宿主群设置。
     return mapping
   }
 
   async function restoreMappings() {
+    // 平台沙箱模式下不恢复宿主群设置的旧 DSH 会话 ID，统一以 claim 下发的平台会话 harness_session_id 为准。
+    if (runningInPlatformSandbox()) {
+      mappingsLoaded = true
+      return
+    }
     try {
       const data = await goRequest('/internal/channel/sessions')
       for (const row of data.sessions ?? []) {
@@ -1972,16 +1993,16 @@ export function apply(ctx) {
    * 通用渠道任务投递入口：HTTP /channel/inbound 与平台轮询（kind=channel_task）共用。
    * 按渠道名分发到具体渠道适配器；当前已接入 qq。
    */
-  async function handleChannelInboundBody(body, platformRun = null, channel = '') {
+  async function handleChannelInboundBody(body, platformRun = null, channel = '', resumeHint = '') {
     const channelName = String(channel || body?.channel || '').trim()
     if (channelName === 'qq') {
-      return await handleQQChannelInboundBody(body, platformRun)
+      return await handleQQChannelInboundBody(body, platformRun, resumeHint)
     }
     return { status: 400, body: { accepted: false, error: `不支持的渠道：${channelName || '(空)'}` } }
   }
 
   /** QQ 渠道群任务投递处理：由通用 /channel/inbound 与平台轮询（kind=channel_task, channel=qq）分发而来。 */
-  async function handleQQChannelInboundBody(body, platformRun = null) {
+  async function handleQQChannelInboundBody(body, platformRun = null, resumeHint = '') {
     const workspaceId = String(body.workspace_id ?? '').trim()
     const groupId = String(body.group_id ?? '').trim()
     const text = String(body.text ?? '').trim()
@@ -1996,7 +2017,7 @@ export function apply(ctx) {
       ctx.logger?.warn?.(`superagent: 读取群配置失败：${String(error?.message ?? error)}`)
     }
     const fallbackProjectId = String(body.project_id ?? '').trim()
-    const mapping = await ensureRootSession(workspaceId, groupId, fallbackProjectId, settings)
+    const mapping = await ensureRootSession(workspaceId, groupId, fallbackProjectId, settings, resumeHint)
     applySettingsToMapping(mapping, settings, fallbackProjectId)
     if (mapping.session_id) await bindSessionToWorkspace(mapping, mapping.session_id)
     if (body.dispatch_allowed !== undefined) mapping.dispatch_allowed = Boolean(body.dispatch_allowed)
@@ -2145,7 +2166,12 @@ export function apply(ctx) {
             const channelBody = inputObj.channel_payload && typeof inputObj.channel_payload === 'object'
               ? inputObj.channel_payload
               : {}
-            const out = await handleChannelInboundBody(channelBody, { platformSessionId, runId: data.run_id }, channel)
+            const out = await handleChannelInboundBody(
+              channelBody,
+              { platformSessionId, runId: data.run_id },
+              channel,
+              String(data.harness_session_id ?? '').trim(),
+            )
             if (out.status !== 200) {
               await goWrite('/internal/platform/events', {
                 body: {

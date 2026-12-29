@@ -88,6 +88,7 @@ func (a *App) Start() {
 	// 当 app_harness.mode=platform_sandbox 时改投平台 Session（OpenSandbox 沙箱内的完整 Super Agent），不依赖本地 DSH。
 	if a.Workspaces != nil && a.Config != nil {
 		if a.Web != nil {
+			// 统一渠道发送出口：平台 reply 事件投递与本地 /internal/channel/send 都经 ChannelAdapter.Send。
 			qqSender := qqChannelAdapter{obClient: a.OneBot, store: a.Workspaces.StateStore()}
 			a.Web.SetChannelReplySender(func(ctx context.Context, channel, ws, group, text, replyTo, mention string) error {
 				switch channel {

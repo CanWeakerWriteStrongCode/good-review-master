@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"good-review-master/logutil"
 	"good-review-master/state"
@@ -20,7 +22,7 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 		// 平台会话事件回传与 Run 领取允许使用「全局 harness_token 或沙箱短期令牌（pst_）」，
 		// 具体校验在对应 handler 内完成（需读取请求体中的 session_id 核对绑定）。
 		p := c.Request.URL.Path
-		if strings.HasSuffix(p, "/platform/events") || strings.HasSuffix(p, "/platform/runs/claim") {
+		if isPlatformCallbackBypassPath(p) {
 			c.Next()
 			return
 		}
@@ -46,6 +48,12 @@ func (s *Server) registerHarnessInternalRoutes(engine *gin.Engine) {
 	g.GET("/knowledge/group-file", s.handleInternalGroupFile)
 	g.POST("/platform/events", s.handleInternalPlatformEvent)
 	g.POST("/platform/runs/claim", s.handleInternalPlatformClaimRun)
+}
+
+// isPlatformCallbackBypassPath 标记跳过统一 authorizeHarnessInternal 的中间件路径：
+// 仅限这两个精确路径，由 handler 内部自行做全局 token 或 pst_ 会话绑定校验；用精确匹配防止同后缀路径误绕过。
+func isPlatformCallbackBypassPath(p string) bool {
+	return p == "/internal/platform/events" || p == "/internal/platform/runs/claim"
 }
 
 func (s *Server) harnessStore() *state.Store {
@@ -201,6 +209,7 @@ func (s *Server) handleInternalChannelSend(c *gin.Context) {
 	var req struct {
 		WorkspaceID string `json:"workspace_id"`
 		GroupID     string `json:"group_id"`
+		Channel     string `json:"channel"`
 		Text        string `json:"text"`
 		ReplyTo     string `json:"reply_to"`
 		MentionUser string `json:"mention_user_id"`
@@ -212,10 +221,6 @@ func (s *Server) handleInternalChannelSend(c *gin.Context) {
 		return
 	}
 	if s.denyIfGroupOutsideBinding(c, req.WorkspaceID, req.GroupID) {
-		return
-	}
-	if s.obClient == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "OneBot 客户端未初始化"})
 		return
 	}
 	// 模型侧短号换回平台 ID（计划 5.8）：m<id> → 平台 message_id，u<id> → 平台 user_id；
@@ -249,6 +254,33 @@ func (s *Server) handleInternalChannelSend(c *gin.Context) {
 				req.MentionUser = userID
 			}
 		}
+	}
+	// 优先走应用层注册的渠道发送适配器（app.Start 注册的 ChannelReplySender → ChannelAdapter.Send），
+	// 这样本地模式与平台模式在 Go 侧共用同一个渠道投递出口；未注册时（如独立 web/server 单元测试）回退旧 OneBot 直发。
+	mention := strings.TrimSpace(req.MentionUser)
+	if mention == "" {
+		mention = strings.TrimSpace(req.Mention)
+	}
+	if sender := s.getChannelReplySender(); sender != nil {
+		channel := strings.TrimSpace(req.Channel)
+		if channel == "" {
+			channel = "qq"
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		err := sender(ctx, channel, req.WorkspaceID, req.GroupID, req.Text, req.ReplyTo, mention)
+		cancel()
+		if err != nil {
+			logutil.Warn("harness 渠道消息发送失败", "channel", channel, "group", req.GroupID, "err", err)
+			// 502 表示业务发送失败，插件据此直接报错给模型而不进离线补发队列。
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
+	if s.obClient == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "OneBot 客户端未初始化"})
+		return
 	}
 	// 根 Client 没有绑定账号地址，必须按 workspace_id 取 For() 视图（账号覆盖或全局 im.api_base），
 	// 否则 sendMessageE 会因 base 为空直接报「该账号没有配置出站地址」。
