@@ -32,6 +32,17 @@ type ChannelAdapter interface {
 	BindingMetadata(payload map[string]any) map[string]any
 	// IdempotencyKey 根据渠道入站载荷生成 Run 幂等键（无可幂等来源时返回空）。
 	IdempotencyKey(payload map[string]any) string
+	// Send 把一条回复消息投递到该渠道的指定窗口（出站能力，由平台 reply 事件触发或应用内部调用）。
+	Send(ctx context.Context, out ChannelOutbound) error
+}
+
+// ChannelOutbound 渠道无关的回复消息；ReplyTo / Mention 可为短引用（m<id> / u<id>）或平台 ID，由渠道实现解析。
+type ChannelOutbound struct {
+	WorkspaceID string
+	GroupID     string
+	Text        string
+	ReplyTo     string
+	Mention     string
 }
 
 // good-review 作为应用接入 Harness Hub 平台时直接传自己的租户与应用名（应用侧固定身份，不放配置）。

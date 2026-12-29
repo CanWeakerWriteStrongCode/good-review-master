@@ -7,6 +7,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -86,6 +87,17 @@ func (a *App) Start() {
 	// 任务指令桥接：workspace.Router 的 #新建任务/#项目查询/... 默认投给本地 harness 插件；
 	// 当 app_harness.mode=platform_sandbox 时改投平台 Session（OpenSandbox 沙箱内的完整 Super Agent），不依赖本地 DSH。
 	if a.Workspaces != nil && a.Config != nil {
+		if a.Web != nil {
+			qqSender := qqChannelAdapter{obClient: a.OneBot, store: a.Workspaces.StateStore()}
+			a.Web.SetChannelReplySender(func(ctx context.Context, channel, ws, group, text, replyTo, mention string) error {
+				switch channel {
+				case qqChannelName:
+					return qqSender.Send(ctx, ChannelOutbound{WorkspaceID: ws, GroupID: group, Text: text, ReplyTo: replyTo, Mention: mention})
+				default:
+					return fmt.Errorf("渠道 %q 未注册回复适配器", channel)
+				}
+			})
+		}
 		if a.Config().AppHarness.Mode == config.AppHarnessModePlatformSandbox {
 			a.Workspaces.SetTaskBridge(newQQChannelTaskBridge(a.Config, a.Workspaces, func() (*platformsession.Service, error) {
 				if a.Web == nil {

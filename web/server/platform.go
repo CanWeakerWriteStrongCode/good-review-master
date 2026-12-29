@@ -234,6 +234,7 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 	})
 	s.platformSessionSvc = svc
 	s.platformBackend = harnessBackend
+	s.startPlatformReplyDispatcher(svc, st)
 	harnessBackend.Recover(context.Background(), svc)
 	return svc
 }

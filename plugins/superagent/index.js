@@ -265,6 +265,8 @@ export function apply(ctx) {
   const platformByHarnessId = new Map()
   /** 渠道根会话 dshSessionId → { platformSessionId, runId }（渠道平台模式：根会话首轮结束回写平台 Run 终态） */
   const channelPlatformRuns = new Map()
+  /** harness 根会话 session_id → { platformSessionId, lastRunId }：平台沙箱会话绑定（沙箱生命周期内保留，供终态后的汇报轮次上报 reply 事件）。 */
+  const channelPlatformSessions = new Map()
   /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
   const taskCache = new Map()
   const sessionCwd = path.resolve(envString('HARNESS_HUB_SESSION_CWD', process.cwd()))
@@ -925,7 +927,7 @@ export function apply(ctx) {
       const mapping = requireRootMapping(exec)
       // 省略 reply_to 默认引用本轮原消息；省略 mention 默认 @ 本轮发起人（模型不用抄任何平台 ID）。
       const replyTo = String(args.reply_to ?? '').trim() === ''
-        ? (mapping.source_message_id || '')
+        ? (mapping.msg_ref || mapping.source_message_id || '')
         : messageRefArg(args.reply_to)
       const mentionRaw = String(args.mention ?? '').trim()
       let mentionRef = ''
@@ -936,19 +938,7 @@ export function apply(ctx) {
       } else {
         mentionRef = memberRefArg(mentionRaw)
       }
-      const sent = await goWrite('/internal/channel/send', {
-        method: 'POST',
-        body: {
-          workspace_id: mapping.workspace_id,
-          group_id: mapping.group_id,
-          text: args.text,
-          ...(replyTo ? { reply_to: replyTo } : {}),
-          ...(mentionRef ? { mention: mentionRef } : {}),
-        },
-        signal: exec.signal,
-        label: '群消息',
-      })
-      return sent.queued ? 'good-review 项目暂时离线，消息已暂存，恢复连接后自动发送到群' : '已发送到群'
+      return await deliverReply({ text: args.text, replyTo, mention: mentionRef }, mapping, exec.signal, '群消息')
     },
   }), {})
 
@@ -2037,6 +2027,10 @@ export function apply(ctx) {
         platformSessionId: platformRun.platformSessionId,
         runId: platformRun.runId,
       })
+      channelPlatformSessions.set(mapping.session_id, {
+        platformSessionId: platformRun.platformSessionId,
+        lastRunId: platformRun.runId,
+      })
     }
     setTitle(agent, mapping)
     const taskSummary = await activeTasksSummary(mapping)
@@ -2290,6 +2284,48 @@ export function apply(ctx) {
    * 没有兜底时结论只会留在 DSH 会话里，群友永远看不到。
    */
   const turnReplies = new Map()
+  /**
+   * deliverReply 统一回复出口：
+   * - 平台沙箱模式（channelPlatformSessions 命中）：只向平台会话事件流上报通用 reply 事件，
+   *   不直接调用宿主的 /internal/channel/send，由控制面应用层按绑定渠道（ChannelAdapter.Send）投递；
+   * - 本地 local_dsh 模式：直接调本地桥接 /internal/channel/send（m<id>/u<id> 短引用由 Go 解析）。
+   */
+  async function deliverReply({ text, replyTo, mention }, mapping, signal, label = '回复消息') {
+    const cp = channelPlatformSessions.get(mapping.session_id)
+    if (cp !== undefined) {
+      const sent = await goWrite('/internal/platform/events', {
+        method: 'POST',
+        body: {
+          session_id: cp.platformSessionId,
+          run_id: cp.lastRunId,
+          type: 'reply',
+          text,
+          payload: {
+            text,
+            ...(replyTo ? { reply_to: replyTo } : {}),
+            ...(mention ? { mention: mention } : {}),
+          },
+        },
+        signal,
+        label: `${label}（reply 事件）`,
+      })
+      return sent.queued ? 'good-review 项目暂时离线，回复已暂存，恢复连接后由应用层投递' : '回复已提交平台事件流，由应用层投递到群'
+    }
+    const sent = await goWrite('/internal/channel/send', {
+      method: 'POST',
+      body: {
+        workspace_id: mapping.workspace_id,
+        group_id: mapping.group_id,
+        text,
+        ...(replyTo ? { reply_to: replyTo } : {}),
+        ...(mention ? { mention: mention } : {}),
+      },
+      signal,
+      label,
+    })
+    return sent.queued ? 'good-review 项目暂时离线，消息已暂存，恢复连接后自动发送到群' : '已发送到群'
+  }
+
   function observeTurnEvent(session, event) {
     const sessionId = session?.id
     if (sessionId === undefined || !bySession.has(sessionId)) return
@@ -2316,34 +2352,36 @@ export function apply(ctx) {
       const state = turnReplies.get(sessionId)
       turnReplies.delete(sessionId)
       const mapping = bySession.get(sessionId)
-      if (state !== undefined && !state.calledSend && state.text !== '' && mapping !== undefined) {
-        ctx.logger?.info?.(`superagent: 根会话 ${sessionId} 本轮没有调用 send_group_message，自动把结论发回群`)
-        void goWrite('/internal/channel/send', {
-          method: 'POST',
-          body: {
-            workspace_id: mapping.workspace_id,
-            group_id: mapping.group_id,
-            text: state.text,
-            ...(mapping.source_message_id ? { reply_to: mapping.source_message_id } : {}),
-          },
-          label: '群消息兜底',
-        }).catch(error => {
-          ctx.logger?.warn?.(`superagent: 群回复兜底失败：${String(error?.message ?? error)}`)
-        })
-      }
-      // 渠道平台模式：根会话首轮 turn 结束即把对应平台 Run 置为终态（后续由子代理回调触发的轮次继续走渠道工具/群消息汇报）。
+      // 同步占用并摘除 channelRun，避免异步投递期间被重复触发
       const channelRun = channelPlatformRuns.get(sessionId)
-      if (channelRun !== undefined) {
-        channelPlatformRuns.delete(sessionId)
-        const turnError = event.data?.error ? String(event.data?.error?.message ?? event.data?.error) : ''
-        void goWrite('/internal/platform/events', {
-          body: turnError !== ''
-            ? { session_id: channelRun.platformSessionId, run_id: channelRun.runId, type: 'run.failed', error: turnError, harness_session_id: sessionId }
-            : { session_id: channelRun.platformSessionId, run_id: channelRun.runId, type: 'run.completed', text: state?.text ?? '', harness_session_id: sessionId },
-          dedupeKey: `channel-platform-end:${channelRun.runId}`,
-          label: turnError !== '' ? '渠道平台任务失败事件' : '渠道平台任务完成事件',
-        }).catch(error => ctx.logger?.warn?.(`superagent: 渠道平台任务终态回传失败：${String(error?.message ?? error)}`))
-      }
+      if (channelRun !== undefined) channelPlatformRuns.delete(sessionId)
+      void (async () => {
+        try {
+          if (state !== undefined && !state.calledSend && state.text !== '' && mapping !== undefined) {
+            ctx.logger?.info?.(`superagent: 根会话 ${sessionId} 本轮没有调用 send_group_message，自动回传回复`)
+            await deliverReply({
+              text: state.text,
+              replyTo: mapping.msg_ref || mapping.source_message_id || '',
+              mention: '',
+            }, mapping, undefined, '回复兜底').catch(error => {
+              ctx.logger?.warn?.(`superagent: 回复兜底失败：${String(error?.message ?? error)}`)
+            })
+          }
+          // 渠道平台模式：根会话首轮 turn 结束把对应平台 Run 置为终态（在回复事件之后写，保证 reply 的 seq 在 run.completed 前）。
+          if (channelRun !== undefined) {
+            const turnError = event.data?.error ? String(event.data?.error?.message ?? event.data?.error) : ''
+            await goWrite('/internal/platform/events', {
+              body: turnError !== ''
+                ? { session_id: channelRun.platformSessionId, run_id: channelRun.runId, type: 'run.failed', error: turnError, harness_session_id: sessionId }
+                : { session_id: channelRun.platformSessionId, run_id: channelRun.runId, type: 'run.completed', text: state?.text ?? '', harness_session_id: sessionId },
+              dedupeKey: `channel-platform-end:${channelRun.runId}`,
+              label: turnError !== '' ? '渠道平台任务失败事件' : '渠道平台任务完成事件',
+            }).catch(error => ctx.logger?.warn?.(`superagent: 渠道平台任务终态回传失败：${String(error?.message ?? error)}`))
+          }
+        } catch (error) {
+          ctx.logger?.warn?.(`superagent: 轮次结束收尾异常：${String(error?.message ?? error)}`)
+        }
+      })()
     }
   }
   ctx.on?.('session/event', observeTurnEvent, { global: true })

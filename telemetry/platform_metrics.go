@@ -52,7 +52,7 @@ var (
 var knownPlatformEventTypes = map[string]bool{
 	"session.started": true, "session.failed": true,
 	"run.queued": true, "run.started": true, "run.completed": true, "run.failed": true, "run.cancelled": true,
-	"message.delta": true, "tool.called": true,
+	"message.delta": true, "tool.called": true, "reply": true,
 }
 
 // PlatformEventTypeLabel 归一化事件类型标签，未知类型统一归 other。

@@ -45,6 +45,10 @@ type Options struct {
 	Capabilities Capabilities
 }
 
+// EventTypeReply 是沙箱向会话输出的通用回复事件：平台只负责落事件流（seq 有序），
+// 由应用层消费后决定投递到哪个外部渠道（IM/HTTP/SSE 等），平台本身不解释具体渠道协议。
+const EventTypeReply = "reply"
+
 // BridgeEvent 桥接器（插件）回传给控制面的事件。
 type BridgeEvent struct {
 	SessionID        string         `json:"session_id"`
@@ -480,7 +484,23 @@ func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
 	if !ok || run.SessionID != ev.SessionID {
 		return fmt.Errorf("%w: run 不存在或与 session 不匹配", ErrNotFound)
 	}
-	// 已取消/已完成的 Run 忽略迟到事件，保证终态不被覆盖。
+	// 已取消/已完成的 Run 忽略迟到状态事件，保证终态不被覆盖。
+	// reply 例外：它是会话输出而非状态迁移——子代理异步完成后的汇报轮次发生在首轮 Run 终态之后，
+	// 只要 run_id 属于本会话（上面已校验归属），允许挂在终态 Run 下写入会话事件流。
+	if ev.Type == EventTypeReply {
+		text := strings.TrimSpace(ev.Text)
+		if text == "" {
+			if p, ok := ev.Payload["text"].(string); ok {
+				text = strings.TrimSpace(p)
+			}
+		}
+		if text == "" {
+			return fmt.Errorf("%w: reply 事件的 text 不能为空", ErrInvalidInput)
+		}
+		payload := mergePayload(ev.Payload, nil)
+		payload["text"] = text
+		return s.emit(ctx, ev.SessionID, ev.RunID, EventTypeReply, payload)
+	}
 	if isTerminalRun(run.Status) {
 		return nil
 	}

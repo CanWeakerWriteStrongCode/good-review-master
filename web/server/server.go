@@ -56,6 +56,11 @@ type Server struct {
 	platformQuotaSvc    *platformquota.Service
 	platformBroker      *platformsecret.Broker
 
+	// 平台 reply 事件消费分发（沙箱上报回复事件 → 应用层渠道投递）。
+	platformReplyOnce  sync.Once
+	platformReplyMu    sync.RWMutex
+	channelReplySender ChannelReplySender
+
 	// localHarnessMu 保护本地 harness 在线保障器（local 模式 LocalBackend.Start 调用）。
 	localHarnessMu      sync.RWMutex
 	localHarnessEnsurer platformbackend.LocalHarnessEnsurer

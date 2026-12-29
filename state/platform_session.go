@@ -257,8 +257,13 @@ func (s *Store) AppendPlatformSessionEvent(ctx context.Context, sessionID, runID
 			SessionID: sessionID, RunID: runID, Seq: seq, Type: typ,
 			PayloadJSON: defaultJSON(payloadJSON), CreatedAt: now,
 		}
-		return tx.Exec(`INSERT INTO platform_session_events (session_id, run_id, seq, type, payload_json, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, out.SessionID, out.RunID, out.Seq, out.Type, out.PayloadJSON, out.CreatedAt).Error
+		var newID int64
+		if err := tx.Raw(`INSERT INTO platform_session_events (session_id, run_id, seq, type, payload_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?) RETURNING id`, out.SessionID, out.RunID, out.Seq, out.Type, out.PayloadJSON, out.CreatedAt).Scan(&newID).Error; err != nil {
+			return err
+		}
+		out.ID = newID
+		return nil
 	})
 	return out, err
 }
@@ -286,4 +291,29 @@ func defaultJSON(s string) string {
 		return "{}"
 	}
 	return s
+}
+
+// ListPlatformSessionEventsAfterID 按自增 id 升序返回 id > afterID 且 type 匹配的事件（应用层有序消费回复事件用）。
+func (s *Store) ListPlatformSessionEventsAfterID(ctx context.Context, afterID int64, typ string, limit int) ([]PlatformSessionEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	q := `SELECT id, session_id, run_id, seq, type, payload_json, created_at FROM platform_session_events WHERE id > ?`
+	args := []any{afterID}
+	if typ != "" {
+		q += ` AND type = ?`
+		args = append(args, typ)
+	}
+	q += ` ORDER BY id ASC LIMIT ?`
+	args = append(args, limit)
+	var rows []PlatformSessionEvent
+	err := s.db.WithContext(ctx).Raw(q, args...).Scan(&rows).Error
+	return rows, err
+}
+
+// MaxPlatformSessionEventID 返回当前最大事件自增 id（消费器启动基线，避免重启重投历史事件）。
+func (s *Store) MaxPlatformSessionEventID(ctx context.Context) (int64, error) {
+	var id int64
+	err := s.db.WithContext(ctx).Raw(`SELECT COALESCE(MAX(id), 0) FROM platform_session_events`).Scan(&id).Error
+	return id, err
 }
