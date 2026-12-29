@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ type Options struct {
 	SerializePull bool
 	// Capabilities 当前 harness 后端能力；零值表示未显式指定，由 NewService 按 Provider/Bridge 推断。
 	Capabilities Capabilities
+	// SandboxHostDataRoot 远程沙箱 /workspace 在 Docker 宿主机上的外部数据根目录（Linux 绝对路径）；
+	// 非空时为每个新会话创建 <root>/<session_id> 子目录挂载到 /workspace，空则不挂载（沿用容器可写层）。
+	SandboxHostDataRoot string
 }
 
 // EventTypeReply 是沙箱向会话输出的通用回复事件：平台只负责落事件流（seq 有序），
@@ -66,20 +70,21 @@ type sessionLockEntry struct {
 
 // Service 平台会话服务。
 type Service struct {
-	store         *state.Store
-	provider      platformsandbox.SandboxProvider
-	bridge        Bridge
-	templates     *templatesvc.Service
-	defaultImage  string
-	defaultTTL    time.Duration
-	envForSession func(string) map[string]string
-	broker        *platformsecret.Broker
-	defaultTenant string
-	defaultApp    string
-	workspaceRoot string
-	quota         *platformquota.Service
-	serializePull bool
-	capabilities  Capabilities
+	store               *state.Store
+	provider            platformsandbox.SandboxProvider
+	bridge              Bridge
+	templates           *templatesvc.Service
+	defaultImage        string
+	defaultTTL          time.Duration
+	envForSession       func(string) map[string]string
+	broker              *platformsecret.Broker
+	defaultTenant       string
+	defaultApp          string
+	workspaceRoot       string
+	quota               *platformquota.Service
+	serializePull       bool
+	capabilities        Capabilities
+	sandboxHostDataRoot string
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -106,22 +111,23 @@ func NewService(opts Options) *Service {
 		opts.Capabilities = inferCapabilities(opts.Provider, opts.Bridge)
 	}
 	s := &Service{
-		store:         opts.Store,
-		provider:      opts.Provider,
-		bridge:        opts.Bridge,
-		templates:     opts.Templates,
-		defaultImage:  opts.DefaultImage,
-		defaultTTL:    opts.DefaultTTL,
-		envForSession: opts.EnvForSession,
-		broker:        opts.Broker,
-		defaultTenant: opts.DefaultTenant,
-		defaultApp:    opts.DefaultApp,
-		workspaceRoot: opts.WorkspaceRoot,
-		quota:         opts.Quota,
-		serializePull: opts.SerializePull,
-		capabilities:  opts.Capabilities,
-		locks:         make(map[string]*sync.Mutex),
-		subs:          make(map[string]map[chan state.PlatformSessionEvent]struct{}),
+		store:               opts.Store,
+		provider:            opts.Provider,
+		bridge:              opts.Bridge,
+		templates:           opts.Templates,
+		defaultImage:        opts.DefaultImage,
+		defaultTTL:          opts.DefaultTTL,
+		envForSession:       opts.EnvForSession,
+		broker:              opts.Broker,
+		defaultTenant:       opts.DefaultTenant,
+		defaultApp:          opts.DefaultApp,
+		workspaceRoot:       opts.WorkspaceRoot,
+		quota:               opts.Quota,
+		serializePull:       opts.SerializePull,
+		capabilities:        opts.Capabilities,
+		sandboxHostDataRoot: strings.TrimRight(strings.TrimSpace(opts.SandboxHostDataRoot), "/"),
+		locks:               make(map[string]*sync.Mutex),
+		subs:                make(map[string]map[chan state.PlatformSessionEvent]struct{}),
 	}
 	return s
 }
@@ -207,6 +213,14 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 	}
 	if len(opts.Entrypoint) > 0 {
 		spec.Entrypoint = opts.Entrypoint
+	}
+	// 远程沙箱外挂工作目录：在配置的宿主机根目录下按平台会话 ID 建子目录（path.Join 用正斜杠，宿主是 Linux/WSL2），
+	// 由 Docker 在挂载时自动创建该目录。不同会话隔离，容器销毁后目录仍保留在宿主机。
+	if root := s.sandboxHostDataRoot; root != "" && s.provider != nil && s.provider.Name() != "local" {
+		spec.WorkspaceHostPath = path.Join(root, sessionID)
+		if strings.TrimSpace(spec.WorkspaceDir) == "" {
+			spec.WorkspaceDir = "/workspace"
+		}
 	}
 	if s.envForSession != nil {
 		if spec.Env == nil {

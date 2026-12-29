@@ -333,6 +333,20 @@ func (p *OpenSandboxProvider) buildCreateOptions(spec SandboxSpec) opensandbox.S
 	if len(opts.ResourceLimits) == 0 {
 		opts.ResourceLimits = nil
 	}
+	// 外部宿主目录挂载：把 Docker 宿主机上的会话子目录以 rw 挂载到沙箱工作目录（默认 /workspace）。
+	// 宿主目录须落在 OpenSandbox server 的 storage.allowed_host_paths 白名单内，容器销毁后数据仍保留在宿主机。
+	if hostPath := strings.TrimSpace(spec.WorkspaceHostPath); hostPath != "" {
+		mountPath := strings.TrimSpace(spec.WorkspaceDir)
+		if mountPath == "" {
+			mountPath = "/workspace"
+		}
+		opts.Volumes = append(opts.Volumes, opensandbox.Volume{
+			Name:      "workspace",
+			Host:      &opensandbox.Host{Path: hostPath},
+			MountPath: mountPath,
+			ReadOnly:  false,
+		})
+	}
 	// P5 出站白名单：非空时启用 defaultAction=deny + allow 规则，OpenSandbox 会拉起 egress sidecar 执行策略。
 	// 同时自动放行平台回连地址 HARNESS_HUB_URL 的主机，避免 deny 默认策略把沙箱轮询/事件回传通道本身禁掉。
 	egressRules := buildEgressAllowRules(nil)

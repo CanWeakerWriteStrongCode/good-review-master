@@ -76,6 +76,9 @@ type PlatformConf struct {
 	WorkspaceRoot string
 	// PluginURL 平台 local 后端与本地插件通信的回环入口（默认 http://127.0.0.1:19300）。
 	PluginURL string
+	// SandboxHostDataRoot Docker 宿主机（OpenSandbox server 所在 Linux/WSL2）上的外部数据根目录；
+	// 非空时远程沙箱会话在该目录下按 session_id 建子目录并挂载为容器 /workspace，空则不挂载（数据留在容器层）。
+	SandboxHostDataRoot string
 }
 
 // AppHarnessConf 应用层（good-review 宿主业务）对接 Harness / Harness Hub 的配置（config.yaml 的 app_harness 段）。

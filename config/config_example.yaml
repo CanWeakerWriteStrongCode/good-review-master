@@ -359,6 +359,12 @@ platform:
   workspace_root: "data/superagent-sessions"
   # 本机 DSH 内 superagent 插件的 HTTP 回环地址（默认端口 19300）；仅 platform.runtime=local 时平台本地桥接用
   plugin_url: "http://127.0.0.1:19300"
+  # 沙箱 /workspace 外挂宿主目录根（仅 runtime=opensandbox 生效）：
+  # 配置后每个新沙箱会话在 <根目录>/<session_id> 建子目录并挂载为容器 /workspace，容器删除后代码/下载资料仍保留在宿主机；
+  # 路径指 OpenSandbox server 所在 Linux/WSL2 机器的绝对目录（Windows 宿主 + WSL2 Docker 时务必用 WSL Linux 路径，不要填 /mnt/c、/mnt/d）；
+  # 必须同步把该前缀写入 OpenSandbox server ~/.sandbox.toml 的 [storage] allowed_host_paths 并重启 opensandbox-server，否则服务端拒绝挂载；
+  # 留空 ""（默认）表示不挂载，/workspace 留在容器可写层，随容器销毁清空。
+  sandbox_host_data_root: ""
 
 # ===== 应用层（good-review）Harness 对接与渠道任务桥接配置 =====
 # 与 platform 段解耦：sandbox_ttl_seconds / workspace_root / plugin_url 在两边各写一份相同的值，代码不做跨段自动继承。

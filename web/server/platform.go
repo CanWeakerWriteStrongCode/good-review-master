@@ -217,20 +217,21 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		})
 	}
 	svc = platformsession.NewService(platformsession.Options{
-		Store:         st,
-		Provider:      harnessBackend,
-		Bridge:        harnessBackend.Bridge(),
-		Templates:     templatesvc.NewService(st),
-		DefaultImage:  cfg.Platform.SandboxImage,
-		DefaultTTL:    time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
-		EnvForSession: envForSession,
-		Broker:        broker,
-		DefaultTenant: cfg.Platform.DefaultTenant,
-		DefaultApp:    cfg.Platform.DefaultApp,
-		WorkspaceRoot: root,
-		Quota:         quotaSvc,
-		SerializePull: harnessBackend.SerializePull(),
-		Capabilities:  harnessBackend.Capabilities(),
+		Store:               st,
+		Provider:            harnessBackend,
+		Bridge:              harnessBackend.Bridge(),
+		Templates:           templatesvc.NewService(st),
+		DefaultImage:        cfg.Platform.SandboxImage,
+		DefaultTTL:          time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
+		EnvForSession:       envForSession,
+		Broker:              broker,
+		DefaultTenant:       cfg.Platform.DefaultTenant,
+		DefaultApp:          cfg.Platform.DefaultApp,
+		WorkspaceRoot:       root,
+		Quota:               quotaSvc,
+		SerializePull:       harnessBackend.SerializePull(),
+		Capabilities:        harnessBackend.Capabilities(),
+		SandboxHostDataRoot: cfg.Platform.SandboxHostDataRoot,
 	})
 	s.platformSessionSvc = svc
 	s.platformBackend = harnessBackend

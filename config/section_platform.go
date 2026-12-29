@@ -24,9 +24,10 @@ type platformSection struct {
 	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
 	AgentPreset       string `yaml:"agent_preset"`        // 平台默认 agent preset（默认 minimal）
 	// PreviousSecretKeys 历史凭据加密口令（轮换 credential_encryption_key 后保留旧口令用于解密旧密文，轮换完成后清空）。
-	PreviousSecretKeys []string `yaml:"previous_secret_keys"`
-	WorkspaceRoot      string   `yaml:"workspace_root"` // 平台 local 后端会话目录根
-	PluginURL          string   `yaml:"plugin_url"`     // 平台 local 后端访问本地插件的回环入口
+	PreviousSecretKeys  []string `yaml:"previous_secret_keys"`
+	WorkspaceRoot       string   `yaml:"workspace_root"`         // 平台 local 后端会话目录根
+	PluginURL           string   `yaml:"plugin_url"`             // 平台 local 后端访问本地插件的回环入口
+	SandboxHostDataRoot string   `yaml:"sandbox_host_data_root"` // OpenSandbox 沙箱 /workspace 外挂宿主根目录（Docker 宿主机 Linux 路径，空则不挂）
 }
 
 const (
@@ -92,6 +93,10 @@ func (s *platformSection) SetDefaults() {
 	if s.PluginURL == "" {
 		s.PluginURL = defaultPlatformPluginURL
 	}
+	s.SandboxHostDataRoot = strings.TrimSpace(s.SandboxHostDataRoot)
+	if s.SandboxHostDataRoot != "/" {
+		s.SandboxHostDataRoot = strings.TrimRight(s.SandboxHostDataRoot, "/")
+	}
 }
 
 func (s *platformSection) Validate() error {
@@ -126,6 +131,16 @@ func (s *platformSection) Validate() error {
 	if strings.ContainsAny(s.PluginURL, " \t\r\n") || s.PluginURL == "" {
 		return fmt.Errorf("platform.plugin_url 不能为空或包含空白字符")
 	}
+	if p := s.SandboxHostDataRoot; p != "" {
+		if !strings.HasPrefix(p, "/") || strings.Contains(p, "\\") || strings.ContainsAny(p, " \t\r\n:\x00") || p == "/" {
+			return fmt.Errorf("platform.sandbox_host_data_root 必须是 Docker 宿主机上的 Linux 绝对目录（以 / 开头、非根目录，如 /home/xcxia/harness-sandboxes；当前 %q）", p)
+		}
+		for _, seg := range strings.Split(p, "/") {
+			if seg == ".." {
+				return fmt.Errorf("platform.sandbox_host_data_root 不能包含 .. 路径段（当前 %q）", p)
+			}
+		}
+	}
 	return nil
 }
 
@@ -144,19 +159,20 @@ func validPlatformIdentifier(v string) bool {
 
 func (s *platformSection) convert() PlatformConf {
 	return PlatformConf{
-		BasePath:           s.BasePath,
-		DefaultTenant:      s.DefaultTenant,
-		DefaultApp:         s.DefaultApp,
-		PublicBaseURL:      s.PublicBaseURL,
-		Runtime:            s.Runtime,
-		OpenSandboxDomain:  s.OpenSandboxDomain,
-		OpenSandboxAPIKey:  s.OpenSandboxAPIKey,
-		SandboxImage:       s.SandboxImage,
-		SandboxTTLSeconds:  s.SandboxTTLSeconds,
-		AgentPreset:        s.AgentPreset,
-		PreviousSecretKeys: cleanPlatformStringList(s.PreviousSecretKeys),
-		WorkspaceRoot:      s.WorkspaceRoot,
-		PluginURL:          s.PluginURL,
+		BasePath:            s.BasePath,
+		DefaultTenant:       s.DefaultTenant,
+		DefaultApp:          s.DefaultApp,
+		PublicBaseURL:       s.PublicBaseURL,
+		Runtime:             s.Runtime,
+		OpenSandboxDomain:   s.OpenSandboxDomain,
+		OpenSandboxAPIKey:   s.OpenSandboxAPIKey,
+		SandboxImage:        s.SandboxImage,
+		SandboxTTLSeconds:   s.SandboxTTLSeconds,
+		AgentPreset:         s.AgentPreset,
+		PreviousSecretKeys:  cleanPlatformStringList(s.PreviousSecretKeys),
+		WorkspaceRoot:       s.WorkspaceRoot,
+		PluginURL:           s.PluginURL,
+		SandboxHostDataRoot: s.SandboxHostDataRoot,
 	}
 }
 

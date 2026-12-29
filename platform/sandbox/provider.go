@@ -34,15 +34,18 @@ type SandboxNetwork struct {
 
 // SandboxSpec 描述一次 harness 沙箱启动所需的信息。
 type SandboxSpec struct {
-	SessionKey   string            // 会话唯一键：tenant/app/session_key
-	Image        string            // 镜像 URI（必填）
-	Entrypoint   []string          // 可选入口命令；为空用 Provider 默认
-	WorkspaceDir string            // 沙箱内工作目录（存在则确保创建）
-	Env          map[string]string // 环境变量（不应包含真实长期凭据）
-	Resources    SandboxResources
-	Network      SandboxNetwork
-	TTL          time.Duration // 空闲/最长存活时间；<=0 用 Provider 默认
-	Metadata     map[string]string
+	SessionKey   string   // 会话唯一键：tenant/app/session_key
+	Image        string   // 镜像 URI（必填）
+	Entrypoint   []string // 可选入口命令；为空用 Provider 默认
+	WorkspaceDir string   // 沙箱内工作目录（存在则确保创建）
+	// WorkspaceHostPath 可选：Docker 宿主机（OpenSandbox server 所在机）上的 Linux 绝对目录；
+	// 非空时以 rw 方式 bind mount 到沙箱内 WorkspaceDir（空则挂到 /workspace），容器销毁后数据仍保留在宿主机。
+	WorkspaceHostPath string
+	Env               map[string]string // 环境变量（不应包含真实长期凭据）
+	Resources         SandboxResources
+	Network           SandboxNetwork
+	TTL               time.Duration // 空闲/最长存活时间；<=0 用 Provider 默认
+	Metadata          map[string]string
 }
 
 // SandboxHandle 是启动成功后的沙箱句柄。
