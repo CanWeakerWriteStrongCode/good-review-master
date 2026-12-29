@@ -385,9 +385,14 @@ app_harness:
   #   - 本机未装 DSH / 拉起失败时只记错误日志，不影响主程序启动、QQ 收发与普通聊天；但本地 DSH 离线期间群任务指令投递会失败
   #     （之后手动跑 scripts/start_harness.ps1 拉起本地 DSH，后续任务指令即可恢复投递）。
   #   - 主程序退出时保留本地 DSH 继续运行；更新插件或改本地参数后需手动跑 restart_harness.bat 重启本地 DSH 才生效。
-  # profile：本地 dsh profile 名（默认 web）；sandbox_mode：本地 DSH 的 DSH_PERMISSION_MODE 沙箱权限模式。
   auto_start: true
+  # profile：本地 DSH 使用的 dsh profile 名（默认 "web"，不能含路径分隔符）；Go 自动安装/同步 superagent 插件与启动本地 DSH 都用它。
   profile: "web"
+  # sandbox_mode：本地 DSH 会话沙箱权限模式（注入环境变量 DSH_PERMISSION_MODE），可选 read-only / workspace-write / danger-full-access：
+  #   windows：默认 "danger-full-access"。Windows 上 workspace-write 需给工作区写 ACL 标签（需 SeSecurityPrivilege），
+  #            未提权的主程序拉起 DSH 会权限失败、pwsh 工具不可用，所以 Windows 默认放开完整权限（无人值守不弹审批）；
+  #   linux  ：Linux / macOS 等取此项，默认 "workspace-write"（只允许写会话工作区目录）。
+  # 修改后同样要手动跑 restart_harness.bat 重启本地 DSH 才生效。
   sandbox_mode:
     windows: "danger-full-access"
     linux: "workspace-write"
