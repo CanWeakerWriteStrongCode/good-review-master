@@ -365,6 +365,11 @@ platform:
   # 必须同步把该前缀写入 OpenSandbox server ~/.sandbox.toml 的 [storage] allowed_host_paths 并重启 opensandbox-server，否则服务端拒绝挂载；
   # 留空 ""（默认）表示不挂载，/workspace 留在容器可写层，随容器销毁清空。
   sandbox_host_data_root: ""
+  # 模型 API Key 出站注入请求头（默认 Authorization = Bearer 注入；自定义头如 X-Api-Key 用对应头名注入）。
+  # OpenSandbox 沙箱固定开启凭据代理：沙箱 env 只有占位值，真实 Key 由 egress sidecar 保险柜按域名/路径绑定注入。
+  llm_auth_header: "Authorization"
+  # 可选：沙箱侧模型网关基地址覆盖（留空自动由 llm.api_base 派生）；凭据绑定仅支持 FQDN 域名 + 标准端口（443/80）。
+  sandbox_llm_base_url: ""
 
 # ===== 应用层（good-review）Harness 对接与渠道任务桥接配置 =====
 # 与 platform 段解耦：sandbox_ttl_seconds / workspace_root / plugin_url 在两边各写一份相同的值，代码不做跨段自动继承。

@@ -32,15 +32,17 @@ const (
 
 // PlatformSession 平台会话。
 type PlatformSession struct {
-	ID               string `json:"id" gorm:"column:session_id"`
-	TenantID         string `json:"tenant_id"`
-	AppID            string `json:"app_id"`
-	SessionKey       string `json:"session_key"`
-	ExternalRef      string `json:"external_ref,omitempty"`
-	TemplateID       string `json:"template_id,omitempty"`
-	Status           string `json:"status"`
-	SandboxID        string `json:"sandbox_id,omitempty"`
-	WorkspaceDir     string `json:"workspace_dir,omitempty"`
+	ID           string `json:"id" gorm:"column:session_id"`
+	TenantID     string `json:"tenant_id"`
+	AppID        string `json:"app_id"`
+	SessionKey   string `json:"session_key"`
+	ExternalRef  string `json:"external_ref,omitempty"`
+	TemplateID   string `json:"template_id,omitempty"`
+	Status       string `json:"status"`
+	SandboxID    string `json:"sandbox_id,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+	// WorkspaceKey 外部持久工作区的目录段键（渠道会话按窗口键派生，同一窗口跨沙箱重建复用同一工作目录）。
+	WorkspaceKey     string `json:"workspace_key,omitempty"`
 	HarnessSessionID string `json:"harness_session_id,omitempty"`
 	MetadataJSON     string `json:"-"`
 	CreatedAt        int64  `json:"created_at"`
@@ -78,10 +80,10 @@ func (s *Store) CreatePlatformSession(ctx context.Context, row PlatformSession) 
 	now := time.Now().Unix()
 	row.CreatedAt, row.UpdatedAt = now, now
 	res := s.db.WithContext(ctx).Exec(`INSERT INTO platform_sessions
-		(session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		(session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, workspace_key, metadata_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		row.ID, row.TenantID, row.AppID, row.SessionKey, row.ExternalRef, row.TemplateID, row.Status,
-		row.SandboxID, row.WorkspaceDir, row.HarnessSessionID, defaultJSON(row.MetadataJSON), row.CreatedAt, row.UpdatedAt)
+		row.SandboxID, row.WorkspaceDir, row.HarnessSessionID, row.WorkspaceKey, defaultJSON(row.MetadataJSON), row.CreatedAt, row.UpdatedAt)
 	if res.Error != nil {
 		return PlatformSession{}, false, res.Error
 	}
@@ -95,7 +97,7 @@ func (s *Store) CreatePlatformSession(ctx context.Context, row PlatformSession) 
 // GetPlatformSession 按 ID 查会话。
 func (s *Store) GetPlatformSession(ctx context.Context, id string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at FROM platform_sessions WHERE session_id = ?`, id))
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, workspace_key, metadata_json, created_at, updated_at FROM platform_sessions WHERE session_id = ?`, id))
 	if err != nil || len(rows) == 0 {
 		return PlatformSession{}, false, err
 	}
@@ -105,7 +107,7 @@ func (s *Store) GetPlatformSession(ctx context.Context, id string) (PlatformSess
 // GetPlatformSessionByKey 按租户/App/session_key 查会话。
 func (s *Store) GetPlatformSessionByKey(ctx context.Context, tenantID, appID, key string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at FROM platform_sessions WHERE tenant_id = ? AND app_id = ? AND session_key = ?`,
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, workspace_key, metadata_json, created_at, updated_at FROM platform_sessions WHERE tenant_id = ? AND app_id = ? AND session_key = ?`,
 		tenantID, appID, key))
 	if err != nil || len(rows) == 0 {
 		return PlatformSession{}, false, err
@@ -122,7 +124,7 @@ func scanPlatformSessions(db *gorm.DB) ([]PlatformSession, error) {
 // UpdatePlatformSessionFields 更新允许的字段。
 func (s *Store) UpdatePlatformSessionFields(ctx context.Context, id string, fields map[string]any) (PlatformSession, error) {
 	allowed := map[string]bool{
-		"status": true, "sandbox_id": true, "workspace_dir": true,
+		"status": true, "sandbox_id": true, "workspace_dir": true, "workspace_key": true,
 		"harness_session_id": true, "external_ref": true, "metadata_json": true,
 	}
 	updates := map[string]any{"updated_at": time.Now().Unix()}

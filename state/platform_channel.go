@@ -26,7 +26,7 @@ func (s *Store) GetGroupSettingsByID(ctx context.Context, id int64) (GroupSettin
 // stopped / stopping / failed 视为非活跃，由调用方重建新会话。
 func (s *Store) FindLatestActivePlatformSessionByExternalRef(ctx context.Context, tenantID, externalRef string) (PlatformSession, bool, error) {
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, workspace_key, metadata_json, created_at, updated_at
 		 FROM platform_sessions
 		 WHERE tenant_id = ? AND external_ref = ? AND status NOT IN (?, ?, ?)
 		 ORDER BY created_at DESC, id DESC LIMIT 1`,

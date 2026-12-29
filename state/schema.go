@@ -20,7 +20,7 @@ const (
 	// 改表结构时把它 +1：只新增表/索引时，把 IF NOT EXISTS 的 DDL 写进 migrate 的
 	// statements/indexes，旧库会在启动时原地补齐；若修改已有表的列或需要一次性修数据，
 	// 需要另外补显式迁移步骤。
-	schemaVersion = 31
+	schemaVersion = 32
 
 	// minUpgradeVersion 支持原地升级的最低 PostgreSQL 结构版本。
 	// PostgreSQL 结构从 20 开始，更旧的版本没有可靠的列定义，按要求重建。
@@ -418,6 +418,7 @@ func migrate(db *gorm.DB, where string) error {
 			sandbox_id         TEXT NOT NULL DEFAULT '',
 			workspace_dir      TEXT NOT NULL DEFAULT '',
 			harness_session_id TEXT NOT NULL DEFAULT '',
+			workspace_key      TEXT NOT NULL DEFAULT '',
 			metadata_json      TEXT NOT NULL DEFAULT '{}',
 			created_at         BIGINT NOT NULL,
 			updated_at         BIGINT NOT NULL
@@ -545,6 +546,7 @@ func migrate(db *gorm.DB, where string) error {
 			started_at BIGINT NOT NULL DEFAULT 0,
 			stopped_at BIGINT NOT NULL DEFAULT 0,
 			reason     TEXT NOT NULL DEFAULT '',
+			expires_at BIGINT NOT NULL DEFAULT 0,
 			updated_at BIGINT NOT NULL DEFAULT 0
 		)`,
 			`CREATE TABLE IF NOT EXISTS platform_snapshots (
@@ -730,6 +732,25 @@ func migrate(db *gorm.DB, where string) error {
 					}
 				}
 			}
+		}
+
+		// v32：外部工作区键与沙箱空闲到期时间（开发阶段直接清空旧沙箱台账，代码只按 expires_at 判过期）。
+		if version > 0 && version < 32 {
+			for _, stmt := range []string{
+				`ALTER TABLE platform_sandbox_instances ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0`,
+				`ALTER TABLE platform_sessions ADD COLUMN IF NOT EXISTS workspace_key TEXT NOT NULL DEFAULT ''`,
+				`CREATE INDEX IF NOT EXISTS idx_platform_sessions_workspace_key ON platform_sessions(workspace_key)`,
+				`DELETE FROM platform_sandbox_instances`,
+			} {
+				if err := tx.Exec(stmt).Error; err != nil {
+					return fmt.Errorf("迁移 v32 沙箱生命周期/工作区字段失败：%w", err)
+				}
+			}
+		}
+
+		// workspace_key 索引必须在老库完成 ADD COLUMN 之后创建（新库基础 DDL 已带该列），统一放在这里建。
+		if err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_platform_sessions_workspace_key ON platform_sessions(workspace_key)`).Error; err != nil {
+			return fmt.Errorf("创建 workspace_key 索引失败：%w", err)
 		}
 
 		// 空库插入版本行；旧库则把版本号推进到当前版本（失败会随事务回滚）。

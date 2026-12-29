@@ -32,6 +32,26 @@ type SandboxNetwork struct {
 	EgressAllow []string
 }
 
+// PlaceholderSecretValue 沙箱环境变量中代替真实外部凭据的固定占位值（真实凭据由出站代理注入）。
+const PlaceholderSecretValue = "placeholder-not-a-secret"
+
+// CredentialSpec 出站凭据保险柜中的凭据（inline 真值仅交给 sidecar 保险柜，绝不写入沙箱环境变量）。
+type CredentialSpec struct {
+	Name  string
+	Value string
+}
+
+// CredentialBindingSpec 凭据与目标请求特征的绑定：只有命中 Match 的出站请求才会被注入真值。
+type CredentialBindingSpec struct {
+	Name       string
+	Credential string   // 引用 CredentialSpec.Name
+	Schemes    []string // "https" / "http"
+	Hosts      []string // FQDN 域名（OpenSandbox 不支持裸 IP）
+	Paths      []string // 路径前缀通配（如 "/v1/*"）；为空默认 "/*"
+	AuthType   string   // "bearer"（默认）或 "apiKey"（自定义 Header 注入）
+	HeaderName string   // AuthType == "apiKey" 时的请求头名
+}
+
 // SandboxSpec 描述一次 harness 沙箱启动所需的信息。
 type SandboxSpec struct {
 	SessionKey   string   // 会话唯一键：tenant/app/session_key
@@ -46,6 +66,18 @@ type SandboxSpec struct {
 	Network           SandboxNetwork
 	TTL               time.Duration // 空闲/最长存活时间；<=0 用 Provider 默认
 	Metadata          map[string]string
+	// Credentials / CredentialBindings 沙箱启动时写入出站凭据保险柜（OpenSandbox Credential Vault）的凭据与绑定规则。
+	Credentials        []CredentialSpec
+	CredentialBindings []CredentialBindingSpec
+	// ExtraVolumes 额外宿主目录挂载（如 DSH 会话历史目录 /opt/dsh-home/sessions）。
+	ExtraVolumes []VolumeMountSpec
+}
+
+// VolumeMountSpec 描述一个额外的宿主机目录到容器路径的绑定挂载（rw）。
+type VolumeMountSpec struct {
+	Name          string
+	HostPath      string
+	ContainerPath string
 }
 
 // SandboxHandle 是启动成功后的沙箱句柄。

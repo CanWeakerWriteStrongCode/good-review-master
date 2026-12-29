@@ -11,6 +11,7 @@ import (
 
 	"good-review-master/config"
 	"good-review-master/logutil"
+	platformsandbox "good-review-master/platform/sandbox"
 	platformsession "good-review-master/platform/session"
 	"good-review-master/speech"
 	"good-review-master/state"
@@ -161,30 +162,26 @@ func ensureChannelPlatformSession(
 	tenant := goodReviewTenantID
 	appID := goodReviewAppID
 	windowKey := adapter.WindowKey(in.WorkspaceID, in.GroupID)
-	ttlSeconds := cfg.AppHarness.SandboxTTLSeconds
-	if ttlSeconds <= 0 {
-		ttlSeconds = 1800
-	}
-
 	if st != nil {
 		existing, ok, err := st.FindLatestActivePlatformSessionByExternalRef(ctx, tenant, windowKey)
 		if err != nil {
 			return state.PlatformSession{}, err
 		}
 		if ok {
-			if channelSandboxAlive(ctx, svc, st, existing, ttlSeconds) {
+			if channelSandboxAlive(ctx, svc, st, existing) {
 				return existing, nil
 			}
-			// 沙箱已过期或被回收：停掉旧会话清理台账，再新建会话。
+			// 沙箱已空闲过期或被回收：停掉旧会话清理台账，再新建会话（新会话会复用同一窗口的工作目录）。
 			_, _ = svc.StopSession(ctx, tenant, existing.ID)
 		}
 	}
 
 	image := strings.TrimSpace(cfg.AppHarness.ChannelTaskImage)
 	opts := platformsession.CreateSessionOptions{
-		ExternalRef: windowKey,
-		TemplateID:  strings.TrimSpace(cfg.AppHarness.ChannelTaskTemplateID),
-		Metadata:    adapter.BindingMetadata(in.Payload),
+		WorkspaceKey: windowKey,
+		ExternalRef:  windowKey,
+		TemplateID:   strings.TrimSpace(cfg.AppHarness.ChannelTaskTemplateID),
+		Metadata:     adapter.BindingMetadata(in.Payload),
 	}
 	if opts.TemplateID == "" {
 		if image != "" {
@@ -206,10 +203,14 @@ func ensureChannelPlatformSession(
 // 平台层统一使用 HARNESS_HUB_ 前缀。
 func channelSessionEnv(cfg config.Config, svc *platformsession.Service, sessionID string) map[string]string {
 	publicBase := cfg.Platform.PublicBaseURL
-	llmBase := rewriteSandboxReachableURL(cfg.LLMConfig.APIBase, publicBase)
+	llmSource := cfg.LLMConfig.APIBase
+	if override := strings.TrimSpace(cfg.Platform.SandboxLLMBaseURL); override != "" {
+		llmSource = override
+	}
+	llmBase := rewriteSandboxReachableURL(llmSource, publicBase)
 	llmModel := cfg.LLMConfig.ModelName
 	mcpURL := sandboxMCPURL(cfg.AppHarness.MCPListenAddr, publicBase)
-	mcpToken := svc.IssueInternalToken(sessionID, 24*time.Hour)
+	mcpToken := svc.IssueInternalToken(sessionID, platformsession.SandboxInternalTokenTTL)
 	contextWindow := strconvItoa(cfg.LLMConfig.ContextWindow)
 	if contextWindow == "" {
 		contextWindow = "32768"
@@ -232,13 +233,12 @@ func channelSessionEnv(cfg config.Config, svc *platformsession.Service, sessionI
 	if llmModel != "" {
 		out["HARNESS_HUB_LLM_MODEL"] = llmModel
 	}
-	if cfg.LLMConfig.APIKey != "" {
-		out["HARNESS_HUB_LLM_API_KEY"] = cfg.LLMConfig.APIKey
-	}
+	// 模型真实 Key 绝不写入沙箱环境变量：统一放占位值，由 OpenSandbox Credential Vault 出站代理注入。
+	out["HARNESS_HUB_LLM_API_KEY"] = platformsandbox.PlaceholderSecretValue
 	return out
 }
 
-func channelSandboxAlive(ctx context.Context, svc *platformsession.Service, st *state.Store, sess state.PlatformSession, ttlSeconds int) bool {
+func channelSandboxAlive(ctx context.Context, svc *platformsession.Service, st *state.Store, sess state.PlatformSession) bool {
 	if strings.TrimSpace(sess.SandboxID) == "" {
 		return false
 	}
@@ -246,7 +246,8 @@ func channelSandboxAlive(ctx context.Context, svc *platformsession.Service, st *
 	if err != nil || !ok || inst.Status != "running" {
 		return false
 	}
-	if ttlSeconds > 0 && inst.StartedAt > 0 && time.Now().Unix()-inst.StartedAt >= int64(ttlSeconds) {
+	// 只看空闲到期时间 expires_at（随任务活动滑动续期），不再按启动总时长一刀切。
+	if inst.ExpiresAt <= 0 || time.Now().Unix() >= inst.ExpiresAt {
 		return false
 	}
 	stStatus, err := svc.Provider().Status(ctx, sess.SandboxID)

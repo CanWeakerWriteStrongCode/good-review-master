@@ -79,6 +79,10 @@ type PlatformConf struct {
 	// SandboxHostDataRoot Docker 宿主机（OpenSandbox server 所在 Linux/WSL2）上的外部数据根目录；
 	// 非空时远程沙箱会话在该目录下按 session_id 建子目录并挂载为容器 /workspace，空则不挂载（数据留在容器层）。
 	SandboxHostDataRoot string
+	// LLMAuthHeader 模型网关凭据注入的请求头名（默认 Authorization 用 Bearer；其它头名用自定义 Header 注入）。
+	LLMAuthHeader string
+	// SandboxLLMBaseURL 可选：沙箱访问模型网关的专用基地址（用于把本地 IP/端口地址改为标准端口 FQDN 入口以走凭据保险柜）。
+	SandboxLLMBaseURL string
 }
 
 // AppHarnessConf 应用层（good-review 宿主业务）对接 Harness / Harness Hub 的配置（config.yaml 的 app_harness 段）。

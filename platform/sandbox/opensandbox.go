@@ -111,6 +111,14 @@ func (p *OpenSandboxProvider) Start(ctx context.Context, spec SandboxSpec) (*San
 		}
 	}
 
+	// 出站凭据保险柜初始化（在 Run 投递前完成；失败则 fail-closed 回收沙箱，绝不让沙箱在无凭据策略下裸跑）。
+	if len(spec.Credentials) > 0 || len(spec.CredentialBindings) > 0 {
+		if _, err := sbx.CreateCredentialVault(ctx, buildCredentialVaultRequest(spec)); err != nil {
+			_ = p.Stop(context.Background(), sbx.ID())
+			return nil, fmt.Errorf("opensandbox create credential vault: %w", err)
+		}
+	}
+
 	handle := &SandboxHandle{ID: sbx.ID(), StartedAt: time.Now()}
 	if ep, err := p.lifecycle.GetEndpoint(ctx, sbx.ID(), opensandbox.DefaultExecdPort, nil); err == nil && ep != nil {
 		handle.Endpoint = ep.Endpoint
@@ -347,23 +355,133 @@ func (p *OpenSandboxProvider) buildCreateOptions(spec SandboxSpec) opensandbox.S
 			ReadOnly:  false,
 		})
 	}
-	// P5 出站白名单：非空时启用 defaultAction=deny + allow 规则，OpenSandbox 会拉起 egress sidecar 执行策略。
-	// 同时自动放行平台回连地址 HARNESS_HUB_URL 的主机，避免 deny 默认策略把沙箱轮询/事件回传通道本身禁掉。
-	egressRules := buildEgressAllowRules(nil)
-	if len(spec.Network.EgressAllow) > 0 {
-		egressTargets := append([]string(nil), spec.Network.EgressAllow...)
-		if h := hostFromURL(strings.TrimSpace(spec.Env["HARNESS_HUB_URL"])); h != "" {
+	// 额外挂载卷（如 DSH 会话历史目录，跨沙箱重建持久保留聊天转录）。
+	for i, ev := range spec.ExtraVolumes {
+		hp, mp := strings.TrimSpace(ev.HostPath), strings.TrimSpace(ev.ContainerPath)
+		if hp == "" || mp == "" {
+			continue
+		}
+		name := strings.TrimSpace(ev.Name)
+		if name == "" {
+			name = fmt.Sprintf("extra-%d", i)
+		}
+		opts.Volumes = append(opts.Volumes, opensandbox.Volume{
+			Name: name, Host: &opensandbox.Host{Path: hp}, MountPath: mp, ReadOnly: false,
+		})
+	}
+	// 出站凭据代理固定开启（沙箱内不放真实外部凭据，由 sidecar 保险柜按绑定注入）。
+	opts.CredentialProxy = &opensandbox.CredentialProxyConfig{Enabled: true}
+	// 出站网络策略固定 defaultAction=deny：白名单放行调用方 EgressAllow、平台回连地址 HARNESS_HUB_URL 与 MCP 地址主机。
+	egressTargets := append([]string(nil), spec.Network.EgressAllow...)
+	for _, k := range []string{"HARNESS_HUB_URL", "HARNESS_HUB_MCP_URL"} {
+		if h := hostFromURL(strings.TrimSpace(spec.Env[k])); h != "" {
 			egressTargets = append(egressTargets, h)
 		}
-		egressRules = buildEgressAllowRules(egressTargets)
 	}
-	if len(egressRules) > 0 {
-		opts.NetworkPolicy = &opensandbox.NetworkPolicy{
-			DefaultAction: "deny",
-			Egress:        egressRules,
+	egressRules := buildEgressAllowRules(egressTargets)
+	opts.NetworkPolicy = &opensandbox.NetworkPolicy{
+		DefaultAction: "deny",
+		Egress:        egressRules,
+	}
+	// 若凭据绑定含明文 http（仅标准 80 端口可注入），通知 sidecar 放开 TLS 强制；
+	// OpenSandbox 服务端会把该环境变量剥离给 sidecar，不会注入到沙箱容器环境。
+	hasHTTPBinding := false
+	for _, b := range spec.CredentialBindings {
+		for _, sc := range b.Schemes {
+			if strings.EqualFold(sc, "http") {
+				hasHTTPBinding = true
+				break
+			}
 		}
 	}
+	if hasHTTPBinding {
+		envCopy := make(map[string]string, len(spec.Env)+1)
+		for k, v := range spec.Env {
+			envCopy[k] = v
+		}
+		envCopy["OPENSANDBOX_EGRESS_CREDENTIAL_VAULT_REQUIRE_TLS"] = "false"
+		opts.Env = envCopy
+	}
 	return opts
+}
+
+// buildCredentialVaultRequest 把平台中立凭据模型翻译成 OpenSandbox Credential Vault 请求。
+func buildCredentialVaultRequest(spec SandboxSpec) opensandbox.CredentialVaultCreateRequest {
+	req := opensandbox.CredentialVaultCreateRequest{
+		Credentials: make([]opensandbox.Credential, 0, len(spec.Credentials)),
+		Bindings:    make([]opensandbox.CredentialBinding, 0, len(spec.CredentialBindings)),
+	}
+	for _, c := range spec.Credentials {
+		req.Credentials = append(req.Credentials, opensandbox.Credential{
+			Name:   strings.TrimSpace(c.Name),
+			Source: opensandbox.CredentialSource{Type: opensandbox.CredentialSourceInline, Value: c.Value},
+		})
+	}
+	for _, b := range spec.CredentialBindings {
+		schemes := make([]opensandbox.CredentialScheme, 0, len(b.Schemes))
+		for _, sc := range b.Schemes {
+			s := strings.ToLower(strings.TrimSpace(sc))
+			if s == "http" || s == "https" {
+				schemes = append(schemes, opensandbox.CredentialScheme(s))
+			}
+		}
+		if len(schemes) == 0 {
+			schemes = []opensandbox.CredentialScheme{opensandbox.CredentialSchemeHTTPS}
+		}
+		paths := b.Paths
+		if len(paths) == 0 {
+			paths = []string{"/*"}
+		}
+		auth := opensandbox.CredentialAuth{Type: opensandbox.CredentialAuthBearer, Credential: b.Credential}
+		if strings.EqualFold(strings.TrimSpace(b.AuthType), "apiKey") {
+			auth = opensandbox.CredentialAuth{Type: opensandbox.CredentialAuthAPIKey, Name: b.HeaderName, Credential: b.Credential}
+		}
+		req.Bindings = append(req.Bindings, opensandbox.CredentialBinding{
+			Name: b.Name,
+			Match: opensandbox.CredentialMatch{
+				Schemes: schemes,
+				Hosts:   b.Hosts,
+				Paths:   paths,
+			},
+			Auth: auth,
+		})
+	}
+	return req
+}
+
+// Renew 滑动续期沙箱在 OpenSandbox server 侧的绝对过期时间（duration 从当前时刻起算）。
+func (p *OpenSandboxProvider) Renew(ctx context.Context, id string, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = p.cfg.DefaultTTL
+	}
+	sbx, err := p.getSandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	if _, err := sbx.Renew(ctx, ttl); err != nil {
+		return fmt.Errorf("opensandbox renew sandbox: %w", err)
+	}
+	return nil
+}
+
+// RotateCredential 在不重启沙箱的前提下原子替换保险柜中的指定凭据值。
+func (p *OpenSandboxProvider) RotateCredential(ctx context.Context, id, credentialName, newValue string) error {
+	sbx, err := p.getSandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = sbx.PatchCredentialVault(ctx, opensandbox.CredentialVaultPatchRequest{
+		Credentials: &opensandbox.CredentialMutationSet{
+			Replace: []opensandbox.Credential{{
+				Name:   strings.TrimSpace(credentialName),
+				Source: opensandbox.CredentialSource{Type: opensandbox.CredentialSourceInline, Value: newValue},
+			}},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("opensandbox rotate credential: %w", err)
+	}
+	return nil
 }
 
 func (p *OpenSandboxProvider) getSandbox(ctx context.Context, id string) (*opensandbox.Sandbox, error) {

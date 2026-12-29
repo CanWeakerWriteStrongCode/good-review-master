@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// SandboxInternalTokenTTL 沙箱会话内部令牌（pst_，含 MCP）的初始有效期；长期运行沙箱通过 runs/claim 自动换发续期。
+const SandboxInternalTokenTTL = 72 * time.Hour
+
 // IssueInternalToken 签发绑定平台会话 ID 与过期时间的短期内部回调令牌（pst_ 前缀）。
 // 沙箱内插件用它回调控制面 /internal/platform/*，无需注入全局 harness_token。
 func (s *Service) IssueInternalToken(sessionID string, ttl time.Duration) string {
@@ -68,6 +71,31 @@ func (s *Service) SessionIDFromInternalToken(token string) (string, bool) {
 		return "", false
 	}
 	return gotSession, true
+}
+
+// ExpiresAtFromInternalToken 解析内部短期令牌中的过期时间（Unix 秒）；调用方需自行先做身份校验。
+func ExpiresAtFromInternalToken(token string) (int64, bool) {
+	token = strings.TrimSpace(token)
+	if !strings.HasPrefix(token, "pst_") {
+		return 0, false
+	}
+	enc, _, ok := strings.Cut(strings.TrimPrefix(token, "pst_"), ".")
+	if !ok || enc == "" {
+		return 0, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		return 0, false
+	}
+	_, expStr, ok := strings.Cut(string(raw), ".")
+	if !ok {
+		return 0, false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return exp, true
 }
 
 func (s *Service) signInternalPayload(payload string) string {

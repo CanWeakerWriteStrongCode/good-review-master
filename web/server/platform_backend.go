@@ -11,6 +11,10 @@ import (
 // 这里不做 runtime 分支：具体后端由 platform/backend 的注册表按 Name 构造。
 func newPlatformBackend(cfg *config.Config, root string, localHarness func() platformbackend.LocalHarnessEnsurer) (platformbackend.Backend, error) {
 	publicURL := cfg.Platform.PublicBaseURL
+	llmBaseSource := cfg.LLMConfig.APIBase
+	if override := cfg.Platform.SandboxLLMBaseURL; override != "" {
+		llmBaseSource = override
+	}
 	return platformbackend.New(platformbackend.Options{
 		Name:               cfg.Platform.Runtime,
 		WorkspaceRoot:      root,
@@ -23,11 +27,12 @@ func newPlatformBackend(cfg *config.Config, root string, localHarness func() pla
 		SandboxImage:       cfg.Platform.SandboxImage,
 		SandboxTTL:         time.Duration(cfg.Platform.SandboxTTLSeconds) * time.Second,
 		AgentPreset:        cfg.Platform.AgentPreset,
-		LLMBaseURL:         sandboxLLMBaseURL(cfg.LLMConfig.APIBase, publicURL),
+		LLMBaseURL:         sandboxLLMBaseURL(llmBaseSource, publicURL),
 		LLMModel:           cfg.LLMConfig.ModelName,
 		LLMAPIKey:          cfg.LLMConfig.APIKey,
 		LLMContextWindow:   cfg.LLMConfig.ContextWindow,
 		LLMReasoningEffort: cfg.LLMConfig.ReasoningEffort,
+		LLMAuthHeader:      cfg.Platform.LLMAuthHeader,
 	})
 }
 

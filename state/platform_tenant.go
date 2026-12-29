@@ -160,7 +160,7 @@ func (s *Store) ListPlatformSessionsAdmin(ctx context.Context, tenantID, appID, 
 	}
 	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := scanPlatformSessions(s.db.WithContext(ctx).Raw(
-		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, metadata_json, created_at, updated_at
+		`SELECT session_id, tenant_id, app_id, session_key, external_ref, template_id, status, sandbox_id, workspace_dir, harness_session_id, workspace_key, metadata_json, created_at, updated_at
 		 FROM platform_sessions`+where+` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, queryArgs...))
 	if rows == nil {
 		rows = []PlatformSession{}

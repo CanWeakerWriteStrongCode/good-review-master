@@ -326,15 +326,27 @@ func (s *Server) handleInternalPlatformClaimRun(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if !ok {
-		c.JSON(http.StatusOK, gin.H{"claimed": false})
-		return
+	resp := gin.H{"claimed": false}
+	if ok {
+		resp = gin.H{
+			"claimed": true, "run_id": claim.RunID, "session_id": claim.SessionID,
+			"prompt": claim.Prompt, "cwd": claim.Cwd, "harness_session_id": claim.HarnessSessionID,
+			"kind": claim.Kind, "input": claim.Input,
+		}
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"claimed": true, "run_id": claim.RunID, "session_id": claim.SessionID,
-		"prompt": claim.Prompt, "cwd": claim.Cwd, "harness_session_id": claim.HarnessSessionID,
-		"kind": claim.Kind, "input": claim.Input,
-	})
+	// pst_ 会话令牌滑动续签：复用插件每 1.5s 一次的 claim 轮询，令牌剩余有效期不足阈值时顺带下发新令牌（未领到 Run 也下发）。
+	rawToken := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
+	if strings.HasPrefix(rawToken, "pst_") {
+		const refreshThreshold = platformsession.SandboxInternalTokenTTL / 3
+		if exp, ok := platformsession.ExpiresAtFromInternalToken(rawToken); ok && time.Until(time.Unix(exp, 0)) < refreshThreshold {
+			newToken := svc.IssueInternalToken(req.SessionID, platformsession.SandboxInternalTokenTTL)
+			resp["session_token"] = newToken
+			if newExp, ok := platformsession.ExpiresAtFromInternalToken(newToken); ok {
+				resp["token_expires_at"] = newExp
+			}
+		}
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // PlatformSessionServiceForApp 供 app 层（如通讯平台渠道任务桥接）获取共享的平台会话服务。

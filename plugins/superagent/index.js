@@ -69,6 +69,41 @@ function harnessToken() {
   return envString('HARNESS_HUB_INTERNAL_TOKEN', '') || envString('HARNESS_HUB_SESSION_TOKEN', '')
 }
 
+/** 平台沙箱内换发后的会话令牌缓存文件（容器本地私有文件，进程重启后优先于启动时旧 env 使用）。 */
+const ROTATED_TOKEN_FILE = envString('HARNESS_HUB_ROTATED_TOKEN_FILE', '/tmp/.harness_session_token')
+let rotatedTokenMem = ''
+
+/** currentSessionToken 返回当前有效的会话令牌：优先用内存已换发的新令牌，其次容器内缓存文件，最后启动时 env。 */
+function currentSessionToken() {
+  if (!runningInPlatformSandbox()) return harnessToken()
+  if (rotatedTokenMem !== '') return rotatedTokenMem
+  try {
+    if (fs.existsSync(ROTATED_TOKEN_FILE)) {
+      const cached = fs.readFileSync(ROTATED_TOKEN_FILE, 'utf8').trim()
+      if (cached.startsWith('pst_')) {
+        rotatedTokenMem = cached
+        return cached
+      }
+    }
+  } catch { /* 读取失败则回退 env */ }
+  return harnessToken()
+}
+
+/** saveRotatedSessionToken 保存平台在 claim 响应里下发的新令牌。 */
+function saveRotatedSessionToken(token) {
+  const t = String(token ?? '').trim()
+  if (!t.startsWith('pst_')) return
+  rotatedTokenMem = t
+  try {
+    const tmp = `${ROTATED_TOKEN_FILE}.tmp`
+    fs.writeFileSync(tmp, t, { mode: 0o600 })
+    fs.renameSync(tmp, ROTATED_TOKEN_FILE)
+    try { fs.chmodSync(ROTATED_TOKEN_FILE, 0o600) } catch { /* 忽略权限调整失败 */ }
+  } catch (error) {
+    // 落盘失败只影响插件进程重启后的取 token 顺序，当前内存令牌仍然生效
+  }
+}
+
 function authorized(req) {
   const token = harnessToken()
   if (token === '') return true
@@ -80,7 +115,7 @@ function timeoutSignal(ms) {
 }
 
 async function rawGoRequest(path, { method = 'GET', body, signal, token: overrideToken } = {}) {
-  const token = overrideToken !== undefined ? overrideToken : harnessToken()
+  const token = overrideToken !== undefined ? overrideToken : currentSessionToken()
   let response
   try {
     response = await fetch(goBaseUrl() + path, {
@@ -2149,15 +2184,15 @@ export function apply(ctx) {
     if (closing || platformPolling) return
     const platformSessionId = envString('HARNESS_HUB_SESSION_ID', '')
     if (platformSessionId === '') return
-    const platformToken = envString('HARNESS_HUB_SESSION_TOKEN', '')
     platformPolling = true
     try {
       const data = await rawGoRequest('/internal/platform/runs/claim', {
         method: 'POST',
         body: { session_id: platformSessionId },
-        token: platformToken,
+        token: currentSessionToken(),
         signal: timeoutSignal(10000),
       })
+      if (data?.session_token) saveRotatedSessionToken(data.session_token)
       if (data?.claimed && data?.run_id) {
         try {
           if (data.kind === 'channel_task') {

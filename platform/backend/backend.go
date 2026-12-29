@@ -90,6 +90,8 @@ type Options struct {
 	LLMAPIKey          string
 	LLMContextWindow   int
 	LLMReasoningEffort string
+	// LLMAuthHeader 凭据保险柜注入模型 Key 的请求头名（空或 Authorization 用 Bearer；其它头名用自定义 Header 注入）。
+	LLMAuthHeader string
 }
 
 // Builder 根据 Options 构造指定名称的 Backend。

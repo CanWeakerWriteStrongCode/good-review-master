@@ -85,6 +85,8 @@ type Service struct {
 	serializePull       bool
 	capabilities        Capabilities
 	sandboxHostDataRoot string
+	wsLocksMu           sync.Mutex
+	wsLocks             map[string]*sync.Mutex
 
 	locksMu sync.Mutex
 	locks   map[string]*sync.Mutex
@@ -126,6 +128,7 @@ func NewService(opts Options) *Service {
 		serializePull:       opts.SerializePull,
 		capabilities:        opts.Capabilities,
 		sandboxHostDataRoot: strings.TrimRight(strings.TrimSpace(opts.SandboxHostDataRoot), "/"),
+		wsLocks:             make(map[string]*sync.Mutex),
 		locks:               make(map[string]*sync.Mutex),
 		subs:                make(map[string]map[chan state.PlatformSessionEvent]struct{}),
 	}
@@ -156,9 +159,12 @@ func inferCapabilities(provider platformsandbox.SandboxProvider, bridge Bridge) 
 
 // CreateSessionOptions 创建会话可选参数。
 type CreateSessionOptions struct {
-	ExternalRef string
-	TemplateID  string
-	Metadata    map[string]any
+	// WorkspaceKey 持久工作区身份（如渠道群窗口 window_key）：相同 WorkspaceKey 的多次沙箱重建复用同一宿主工作目录与 DSH 会话存储；
+	// 为空时按当前平台 session_id 分配独立目录。
+	WorkspaceKey string
+	ExternalRef  string
+	TemplateID   string
+	Metadata     map[string]any
 	// Image / Entrypoint：未指定 TemplateID 时覆盖默认沙箱镜像与入口命令（传了 TemplateID 则以模板为准，除非显式非空覆盖）。
 	Image      string
 	Entrypoint []string
@@ -214,13 +220,22 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 	if len(opts.Entrypoint) > 0 {
 		spec.Entrypoint = opts.Entrypoint
 	}
-	// 远程沙箱外挂工作目录：在配置的宿主机根目录下按平台会话 ID 建子目录（path.Join 用正斜杠，宿主是 Linux/WSL2），
-	// 由 Docker 在挂载时自动创建该目录。不同会话隔离，容器销毁后目录仍保留在宿主机。
+	// 远程沙箱外挂持久目录：传了 WorkspaceKey（如渠道群窗口）则跨会话重建共用同一目录，否则按当前平台 session_id 隔离。
+	// path.Join 用正斜杠（宿主是 Linux/WSL2），子目录由 Docker 挂载时自动创建；DSH 会话历史目录单独挂到 /opt/dsh-home/sessions（不覆盖 profiles）。
+	workspaceDirKey := sessionID
 	if root := s.sandboxHostDataRoot; root != "" && s.provider != nil && s.provider.Name() != "local" {
-		spec.WorkspaceHostPath = path.Join(root, sessionID)
+		if wk := strings.TrimSpace(opts.WorkspaceKey); wk != "" {
+			workspaceDirKey = SandboxWorkspaceDirName(wk)
+		}
+		spec.WorkspaceHostPath = path.Join(root, workspaceDirKey)
 		if strings.TrimSpace(spec.WorkspaceDir) == "" {
 			spec.WorkspaceDir = "/workspace"
 		}
+		spec.ExtraVolumes = append(spec.ExtraVolumes, platformsandbox.VolumeMountSpec{
+			Name:          "dsh-sessions",
+			HostPath:      path.Join(root, ".dsh-sessions", workspaceDirKey),
+			ContainerPath: "/opt/dsh-home/sessions",
+		})
 	}
 	if s.envForSession != nil {
 		if spec.Env == nil {
@@ -264,6 +279,7 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		ExternalRef:  strings.TrimSpace(opts.ExternalRef),
 		TemplateID:   strings.TrimSpace(opts.TemplateID),
 		Status:       state.PlatformSessionCreating,
+		WorkspaceKey: workspaceDirKey,
 		MetadataJSON: marshalMap(opts.Metadata),
 	}
 	createdRow, created, err := s.store.CreatePlatformSessionWithinQuota(ctx, row, q)
@@ -275,8 +291,22 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		return createdRow, false, nil
 	}
 
+	// 共享同一外部工作目录时串行挂载：新沙箱启动前确认同工作区的旧沙箱容器已停止，避免两个容器并发写同一目录。
+	var unlockWorkspace func()
+	if strings.TrimSpace(spec.WorkspaceHostPath) != "" {
+		unlockWorkspace = s.lockWorkspaceDir(spec.WorkspaceHostPath)
+	}
+	var handle *platformsandbox.SandboxHandle
 	startBegin := time.Now()
-	handle, err := s.provider.Start(ctx, spec)
+	if unlockWorkspace != nil {
+		err = s.reclaimRunningSandboxesInWorkspace(ctx, workspaceDirKey, createdRow.ID)
+	}
+	if err == nil {
+		handle, err = s.provider.Start(ctx, spec)
+	}
+	if unlockWorkspace != nil {
+		unlockWorkspace()
+	}
 	if err != nil {
 		telemetry.PlatformSandboxStartTotal.WithLabelValues(s.provider.Name(), telemetry.ResultError).Inc()
 		telemetry.PlatformSessionStartDuration.WithLabelValues(s.provider.Name(), telemetry.ResultError).Observe(time.Since(startBegin).Seconds())
@@ -284,11 +314,11 @@ func (s *Service) CreateSession(ctx context.Context, tenantID, appID, sessionKey
 		_ = s.emit(ctx, createdRow.ID, "", "session.failed", map[string]any{"error": err.Error()})
 		return state.PlatformSession{}, true, err
 	}
-	telemetry.PlatformSandboxStartTotal.WithLabelValues(s.provider.Name(), telemetry.ResultOK).Inc()
-	telemetry.PlatformSessionStartDuration.WithLabelValues(s.provider.Name(), telemetry.ResultOK).Observe(time.Since(startBegin).Seconds())
+	ttl := s.sandboxIdleTTL(spec.TTL)
 	_ = s.store.CreatePlatformSandboxInstance(ctx, state.PlatformSandboxInstance{
 		ID: handle.ID, SessionID: createdRow.ID, Provider: s.provider.Name(), ProviderRef: handle.ID,
 		Status: "running", Endpoint: handle.Endpoint, Image: spec.Image,
+		ExpiresAt: time.Now().Add(ttl).Unix(),
 	})
 	s.refreshSandboxGauge(ctx)
 
@@ -407,6 +437,7 @@ func (s *Service) CreateRun(ctx context.Context, tenantID, sessionID string, inp
 	}
 	if created {
 		_ = s.emit(ctx, sess.ID, row.ID, "run.queued", map[string]any{"run_id": row.ID})
+		s.touchSandboxActivity(sess.ID)
 		go s.pump(context.Background(), sess.ID)
 	}
 	return row, created, nil
@@ -499,6 +530,8 @@ func (s *Service) HandleBridgeEvent(ctx context.Context, ev BridgeEvent) error {
 		return fmt.Errorf("%w: run 不存在或与 session 不匹配", ErrNotFound)
 	}
 	// 已取消/已完成的 Run 忽略迟到状态事件，保证终态不被覆盖。
+	// 沙箱有实际执行事件（模型输出/工具调用/回复）视为活跃，触发节流空闲续期。
+	s.touchSandboxActivity(ev.SessionID)
 	// reply 例外：它是会话输出而非状态迁移——子代理异步完成后的汇报轮次发生在首轮 Run 终态之后，
 	// 只要 run_id 属于本会话（上面已校验归属），允许挂在终态 Run 下写入会话事件流。
 	if ev.Type == EventTypeReply {
@@ -772,6 +805,7 @@ func (s *Service) ClaimNextRun(ctx context.Context, sessionID string) (ClaimResu
 	}
 	_, _ = s.store.UpdatePlatformSessionFields(ctx, sessionID, map[string]any{"status": state.PlatformSessionRunning})
 	_ = s.emit(ctx, sessionID, run.ID, "run.started", map[string]any{"run_id": run.ID})
+	s.touchSandboxActivity(sessionID)
 	var input map[string]any
 	_ = json.Unmarshal([]byte(run.InputJSON), &input)
 	kind, _ := input["kind"].(string)

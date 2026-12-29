@@ -28,6 +28,8 @@ type platformSection struct {
 	WorkspaceRoot       string   `yaml:"workspace_root"`         // 平台 local 后端会话目录根
 	PluginURL           string   `yaml:"plugin_url"`             // 平台 local 后端访问本地插件的回环入口
 	SandboxHostDataRoot string   `yaml:"sandbox_host_data_root"` // OpenSandbox 沙箱 /workspace 外挂宿主根目录（Docker 宿主机 Linux 路径，空则不挂）
+	LLMAuthHeader       string   `yaml:"llm_auth_header"`        // 模型 Key 在出站代理注入的请求头名（默认 Authorization）
+	SandboxLLMBaseURL   string   `yaml:"sandbox_llm_base_url"`   // 可选：沙箱侧模型网关基地址覆盖（标准端口 FQDN 入口）
 }
 
 const (
@@ -97,6 +99,11 @@ func (s *platformSection) SetDefaults() {
 	if s.SandboxHostDataRoot != "/" {
 		s.SandboxHostDataRoot = strings.TrimRight(s.SandboxHostDataRoot, "/")
 	}
+	s.LLMAuthHeader = strings.TrimSpace(s.LLMAuthHeader)
+	if s.LLMAuthHeader == "" {
+		s.LLMAuthHeader = "Authorization"
+	}
+	s.SandboxLLMBaseURL = strings.TrimRight(strings.TrimSpace(s.SandboxLLMBaseURL), "/")
 }
 
 func (s *platformSection) Validate() error {
@@ -141,6 +148,14 @@ func (s *platformSection) Validate() error {
 			}
 		}
 	}
+	if h := s.LLMAuthHeader; strings.ContainsAny(h, " \t\r\n:") {
+		return fmt.Errorf("platform.llm_auth_header 不能包含空白或冒号（当前 %q）", h)
+	}
+	if s.SandboxLLMBaseURL != "" {
+		if err := validateEndpoint("platform.sandbox_llm_base_url", s.SandboxLLMBaseURL); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -173,6 +188,8 @@ func (s *platformSection) convert() PlatformConf {
 		WorkspaceRoot:       s.WorkspaceRoot,
 		PluginURL:           s.PluginURL,
 		SandboxHostDataRoot: s.SandboxHostDataRoot,
+		LLMAuthHeader:       s.LLMAuthHeader,
+		SandboxLLMBaseURL:   s.SandboxLLMBaseURL,
 	}
 }
 

@@ -89,19 +89,26 @@ func TestP5构建出站白名单NetworkPolicy(t *testing.T) {
 			t.Fatalf("规则动作应为 allow: %+v", r)
 		}
 	}
+	// 凭据保险柜模式下即使 EgressAllow 为空也固定 defaultAction=deny。
 	emptyOpts := p.buildCreateOptions(SandboxSpec{Image: "img:1"})
-	if emptyOpts.NetworkPolicy != nil {
-		t.Fatalf("空 EgressAllow 不应生成 NetworkPolicy（保持沙箱默认网络）: %+v", emptyOpts.NetworkPolicy)
+	if emptyOpts.NetworkPolicy == nil || emptyOpts.NetworkPolicy.DefaultAction != "deny" {
+		t.Fatalf("空 EgressAllow 也应生成 deny 策略: %+v", emptyOpts.NetworkPolicy)
 	}
 }
 
-func TestP5未配白名单时不自动开启网络限制(t *testing.T) {
+func Test凭据代理模式自动放行回连与MCP主机(t *testing.T) {
 	p := NewOpenSandboxProvider(OpenSandboxConfig{Domain: "localhost:8080"})
-	opts := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{"HARNESS_HUB_URL": "http://172.17.0.1:17091"}})
-	if opts.NetworkPolicy != nil {
-		t.Fatalf("未配 EgressAllow 时不应开启 NetworkPolicy，实际 %+v", opts.NetworkPolicy)
+	opts := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{
+		"HARNESS_HUB_URL":     "http://172.17.0.1:17091",
+		"HARNESS_HUB_MCP_URL": "http://172.17.0.2:19100/mcp",
+	}})
+	if opts.NetworkPolicy == nil || opts.NetworkPolicy.DefaultAction != "deny" {
+		t.Fatalf("默认应为 deny 策略: %+v", opts.NetworkPolicy)
 	}
-	// 配了白名单时自动附带 HARNESS_HUB_URL 主机
+	if len(opts.NetworkPolicy.Egress) != 2 {
+		t.Fatalf("应自动放行平台回连与 MCP 两台主机，实际 %+v", opts.NetworkPolicy.Egress)
+	}
+	// 同主机时去重，配白名单时合并去重。
 	opts2 := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{"HARNESS_HUB_URL": "http://172.17.0.1:17091"}, Network: SandboxNetwork{EgressAllow: []string{"api.example.com"}}})
 	if opts2.NetworkPolicy == nil || len(opts2.NetworkPolicy.Egress) != 2 {
 		t.Fatalf("配白名单时应自动附带回调主机规则，实际 %+v", opts2.NetworkPolicy)
