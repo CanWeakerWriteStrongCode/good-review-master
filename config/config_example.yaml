@@ -352,6 +352,7 @@ platform:
   previous_secret_keys: []
   # 平台 local 后端专用的会话工作区根与本地插件回环入口（runtime=local 时用）
   workspace_root: "data/superagent-sessions"
+  # 本机 DSH 内 superagent 插件的 HTTP 回环地址（默认端口 19300）；仅 platform.runtime=local 时平台本地桥接用
   plugin_url: "http://127.0.0.1:19300"
 
 # ===== 应用层（good-review）Harness 对接与渠道任务桥接配置 =====
@@ -372,7 +373,7 @@ app_harness:
   mcp_listen_addr: "127.0.0.1:19100"
   # 应用层工作区根目录：本地会话 cwd 与 projectworkspace 资料 worker 使用
   workspace_root: "data/superagent-sessions"
-  # 本地 harness 插件（superagent）的回环入口，local_dsh 模式下 Go 通过 POST /channel/inbound 投递任务指令
+  # 本机 DSH 内 superagent 插件的 HTTP 回环地址：仅 mode=local_dsh 时用来投递本地群任务（POST /channel/inbound）与查健康；platform_sandbox 模式不用
   plugin_url: "http://127.0.0.1:19300"
   # 以下三项仅 mode=local_dsh 生效：本机自动拉起开关、dsh profile、DSH_PERMISSION_MODE
   auto_start: true
