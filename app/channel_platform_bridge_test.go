@@ -1,6 +1,26 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func Test群窗口键与元数据(t *testing.T) {
+	adapter := qqChannelAdapter{}
+	ws, group := "qq_official_bot_1906xxxx", "123456"
+	want := "qq:" + ws + ":" + group
+	if got := adapter.WindowKey(ws, group); got != want {
+		t.Fatalf("WindowKey = %q, want %q", got, want)
+	}
+	key := adapter.SessionKey(ws, group, 1700000000)
+	if key != want+":1700000000" || !strings.HasPrefix(key, want+":") {
+		t.Fatalf("SessionKey = %q, want %q:<ts>", key, want)
+	}
+	meta := adapter.BindingMetadata(map[string]any{"workspace_id": ws, "group_id": group, "project_id": "p1"})
+	if meta["channel_window_key"] != want {
+		t.Fatalf("metadata.channel_window_key = %v, want %q", meta["channel_window_key"], want)
+	}
+}
 
 func TestPlatform沙箱回连地址改写(t *testing.T) {
 	publicBase := "http://172.17.0.1:17090"

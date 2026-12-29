@@ -18,14 +18,14 @@ ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
     DSH_PROFILE=${DSH_PROFILE} \
     HARNESS_WORKSPACE_DIR=/workspace \
     DSH_PERMISSION_MODE=danger-full-access \
-    GOOD_REVIEW_PLUGIN_PORT=19300 \
-    GOOD_REVIEW_SESSION_CWD=/workspace \
-    GOOD_REVIEW_OUTBOX_FILE=/tmp/superagent-outbox.json \
-    GOOD_REVIEW_AGENT_PRESET=minimal
+    HARNESS_HUB_PLUGIN_PORT=19300 \
+    HARNESS_HUB_SESSION_CWD=/workspace \
+    HARNESS_HUB_OUTBOX_FILE=/tmp/superagent-outbox.json \
+    HARNESS_HUB_AGENT_PRESET=minimal
 
 # git：DSH 插件管理与模型 git 工具链必需；python3 / curl：常见编码任务工具。
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git curl ca-certificates python3 bash \
+RUN apt-get -o Acquire::ForceIPv4=true update \
+ && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends git curl ca-certificates python3 bash \
  && rm -rf /var/lib/apt/lists/*
 
 # 预装 DSH 本体与 pnpm（DSH 插件管理器通过 pnpm add 安装插件）到全局 PATH，

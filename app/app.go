@@ -70,7 +70,7 @@ type App struct {
 	harness *harnessmgr.Manager
 
 	// workspaceRoot 是解析后的 harness.workspace_root（绝对路径），
-	// 与 harness.Options.SessionDir（GOOD_REVIEW_SESSION_CWD）共用同一目录；
+	// 与 harness.Options.SessionDir（HARNESS_HUB_SESSION_CWD）共用同一目录；
 	// projectworkspace worker 按它在 projects/<workspace_id>/<project_id>/<group_ref>/
 	// 群窗口内同步 code/、output/、knowledge/。
 	// 由 build.go 在装配后赋值（配置与工作目录只有组合根知道）。

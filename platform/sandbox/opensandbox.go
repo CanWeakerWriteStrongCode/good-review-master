@@ -334,11 +334,11 @@ func (p *OpenSandboxProvider) buildCreateOptions(spec SandboxSpec) opensandbox.S
 		opts.ResourceLimits = nil
 	}
 	// P5 出站白名单：非空时启用 defaultAction=deny + allow 规则，OpenSandbox 会拉起 egress sidecar 执行策略。
-	// 同时自动放行平台回连地址 GOOD_REVIEW_URL 的主机，避免 deny 默认策略把沙箱轮询/事件回传通道本身禁掉。
+	// 同时自动放行平台回连地址 HARNESS_HUB_URL 的主机，避免 deny 默认策略把沙箱轮询/事件回传通道本身禁掉。
 	egressRules := buildEgressAllowRules(nil)
 	if len(spec.Network.EgressAllow) > 0 {
 		egressTargets := append([]string(nil), spec.Network.EgressAllow...)
-		if h := hostFromURL(strings.TrimSpace(spec.Env["GOOD_REVIEW_URL"])); h != "" {
+		if h := hostFromURL(strings.TrimSpace(spec.Env["HARNESS_HUB_URL"])); h != "" {
 			egressTargets = append(egressTargets, h)
 		}
 		egressRules = buildEgressAllowRules(egressTargets)

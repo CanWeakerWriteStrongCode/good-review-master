@@ -12,7 +12,7 @@ import (
 const (
 	RuntimeProviderID   = "good-review"
 	RuntimeProviderName = "good-review"
-	RuntimeAPIKeyEnv    = "GOOD_REVIEW_API_KEY"
+	RuntimeAPIKeyEnv    = "HARNESS_HUB_LLM_API_KEY"
 )
 
 type runtimePatchDoc struct {
@@ -120,7 +120,7 @@ func buildCompactionPolicy(providerID, modelName string, contextWindow, outputTo
 //   - 用 id 覆写 agent-default-model，让新建会话默认使用该路由与项目模型；
 //   - 覆写 compaction-basic 的 modelPolicies：DSH 默认 headroomTokens=65536，小窗口
 //     （如 32K）下压力预算为负会被跳过、永不自动压缩，这里按模型窗口注入合法策略；
-//   - 真正的 API key 只通过环境变量 GOOD_REVIEW_API_KEY 传入，不写进补丁文件。
+//   - 真正的 API key 只通过环境变量 HARNESS_HUB_LLM_API_KEY 传入，不写进补丁文件。
 func BuildRuntimePatch(apiBase, modelName, reasoningEffort string, contextWindow int) ([]byte, error) {
 	apiBase = strings.TrimSpace(apiBase)
 	modelName = strings.TrimSpace(modelName)

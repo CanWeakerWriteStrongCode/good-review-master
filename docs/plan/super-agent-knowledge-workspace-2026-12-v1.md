@@ -15,7 +15,7 @@
 - 图片消息段只在 `messages.images` / `image_ids` 里记了 URL/标识，没有统一落盘，也没有 MCP 列表/查看入口。
 - 项目配置 `projects.knowledge` 存 `type`（空 / `object_storage` / `rag`）与 `storage`（云对象存储配置）/ `base_url` / `credential_ref` / `repo_url` 等；早期 `local_docs` 本地目录已弃用（云 harness 无法访问 Go 所在机器本地磁盘）。
 - DSH 插件按「机器人 × 项目 × 群」为每个群窗口建立独立工作区目录（同一项目的不同群、不同机器人互不串资料和代码）：
-  `<GOOD_REVIEW_SESSION_CWD>/projects/<workspace_id>/<project_id>/<group_ref>/`
+  `<HARNESS_HUB_SESSION_CWD>/projects/<workspace_id>/<project_id>/<group_ref>/`
   根会话与子代理会话都以该目录为 cwd，目录内包含 `code/`、`output/`、`knowledge/`。
 - `harness.sandbox_mode` 已支持 `read-only` / `workspace-write` / `danger-full-access`，按平台配置（`windows` 默认 `danger-full-access`，`linux` 默认 `workspace-write`，兼容旧单值），通过 `DSH_PERMISSION_MODE` 注入 DSH，由 DSH 自带的 `permissionPresets` 生效。
 
@@ -119,7 +119,7 @@ projects.knowledge.storage (object_storage) ─► S3 List/Get 增量同步（�
 ```
 
 - **窗口隔离边界**：路径必须带 `(workspace_id, project_id, group_id)` 三维。同一项目映射多个群、或不同机器人的群共用项目时，各自拥有独立 cwd、`code/`、`output/`、`knowledge/`；同一个物理群仍只允许一个机器人映射。
-- **路径来源**：新增/统一 `harness.workspace_root`（默认 `data/superagent-sessions`，对应 `GOOD_REVIEW_SESSION_CWD`）；Go worker 与插件必须使用同一根目录约定；`workspace_id`、`project_id`、`group_id` 各路径段做与插件 `safePathSegment` 对齐的校验/清洗，非法值跳过并记录日志，不允许 `..`、`/`、`\` 等。
+- **路径来源**：新增/统一 `harness.workspace_root`（默认 `data/superagent-sessions`，对应 `HARNESS_HUB_SESSION_CWD`）；Go worker 与插件必须使用同一根目录约定；`workspace_id`、`project_id`、`group_id` 各路径段做与插件 `safePathSegment` 对齐的校验/清洗，非法值跳过并记录日志，不允许 `..`、`/`、`\` 等。
 - **同步 worker**（Go 后台协程，类似 `groupfiles.Worker`）：
   - 启动时全量扫描一次；之后定时（如 1–5 分钟）触发增量同步；按活跃项目的 `project_groups` 映射逐窗口同步，而不是只按项目同步；
   - 按 `(workspace_id, project_id, group_id)` 加互斥锁，避免并发写同一窗口资料区；
@@ -253,7 +253,7 @@ projects.knowledge.storage (object_storage) ─► S3 List/Get 增量同步（�
 
 - [x] `state.ProjectKnowledgeConfig` 增加 `repo_url`（及预留 `repo_ref`/`repo_path`），`normalizeKnowledge` 校验、前端项目弹窗与卡片、类型与语言包、单测/e2e；
 - [x] 新增 `projectworkspace` 包：`files/` 投影（群文件硬链接/复制 + manifest）、`docs/` 投影（已升级为 `object_storage` 云对象存储同步）、`code/` git 同步（`repo_url`）、增量与清理、状态文件；
-- [x] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `GOOD_REVIEW_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_ref>/{code,output,knowledge}` 布局；
+- [x] 配置/约定统一 `harness.workspace_root`（经 `config` → `app/build.go` → `harness.Options.SessionDir` → 插件 `HARNESS_HUB_SESSION_CWD`）与群窗口路径；实现 `projects/<workspace_id>/<project_id>/<group_ref>/{code,output,knowledge}` 布局；
 - [x] 窗口隔离：`projectworkspace` worker 按活跃 `project_groups` 映射逐 `(workspace_id, project_id, group_id)` 同步；state 投影/消息查询、MCP 搜索/附件/文件/图片查看均按当前 `(workspace_id, group_id)` 收口；
 - [x] MCP 聊天查询：`state` 搜索/上下文方法 + `knowledge.Service` + `mcpserver/knowledge.go` 工具注册 + 单测；
 - [x] 插件提示词更新（聊天走 MCP、资料读 `knowledge/`），保留文件 MCP 工具兼容；

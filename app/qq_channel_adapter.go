@@ -21,19 +21,22 @@ type qqChannelAdapter struct{}
 
 func (qqChannelAdapter) Name() string { return qqChannelName }
 
-func (qqChannelAdapter) SessionRef(workspaceID, groupID string) string {
-	return fmt.Sprintf("%s:%s:%s", qqChannelName, workspaceID, groupID)
+func (qqChannelAdapter) WindowKey(workspaceID, groupID string) string {
+	return ChannelWindowKey(qqChannelName, workspaceID, groupID)
 }
 
 func (qqChannelAdapter) SessionKey(workspaceID, groupID string, ts int64) string {
-	return fmt.Sprintf("%s:%s:%s:%d", qqChannelName, workspaceID, groupID, ts)
+	return fmt.Sprintf("%s:%d", ChannelWindowKey(qqChannelName, workspaceID, groupID), ts)
 }
 
 func (qqChannelAdapter) BindingMetadata(payload map[string]any) map[string]any {
+	workspaceID := channelPayloadString(payload, "workspace_id")
+	groupID := channelPayloadString(payload, "group_id")
 	return map[string]any{
 		"channel":              qqChannelName,
-		"channel_workspace_id": channelPayloadString(payload, "workspace_id"),
-		"channel_group_id":     channelPayloadString(payload, "group_id"),
+		"channel_window_key":   ChannelWindowKey(qqChannelName, workspaceID, groupID),
+		"channel_workspace_id": workspaceID,
+		"channel_group_id":     groupID,
 		"channel_project_id":   channelPayloadString(payload, "project_id"),
 		"channel_root_id":      channelPayloadString(payload, "root_id"),
 	}

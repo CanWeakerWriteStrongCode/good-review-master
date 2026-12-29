@@ -51,7 +51,7 @@ type Bridge interface {
 type HTTPBridge struct {
 	// BaseURL 插件 HTTP 基地址，如 http://127.0.0.1:19300。
 	BaseURL string
-	// Token Bearer token（GOOD_REVIEW_HARNESS_TOKEN / harness_token）。
+	// Token Bearer token（HARNESS_HUB_INTERNAL_TOKEN / harness_token）。
 	Token  string
 	Client *http.Client
 }

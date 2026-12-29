@@ -113,16 +113,16 @@ func TestSandboxBackend环境变量与能力(t *testing.T) {
 		},
 	})
 	want := map[string]string{
-		"GOOD_REVIEW_PLATFORM_POLL":       "1",
-		"GOOD_REVIEW_PLATFORM_SESSION_ID": "sess_abc",
-		"GOOD_REVIEW_PLATFORM_TOKEN":      "pst_sess_abc_24h0m0s",
-		"GOOD_REVIEW_SESSION_CWD":         "/workspace",
-		"HARNESS_LLM_MODEL":               "qwen3.8-27b",
-		"HARNESS_LLM_API_BASE":            "http://172.21.48.1:9070/v1",
-		"HARNESS_LLM_CONTEXT_WINDOW":      "48000",
-		"HARNESS_LLM_REASONING_EFFORT":    "medium",
-		"GOOD_REVIEW_API_KEY":             "sk-test",
-		"GOOD_REVIEW_URL":                 "http://172.21.48.1:17090",
+		"HARNESS_HUB_POLL":                 "1",
+		"HARNESS_HUB_SESSION_ID":           "sess_abc",
+		"HARNESS_HUB_SESSION_TOKEN":        "pst_sess_abc_24h0m0s",
+		"HARNESS_HUB_SESSION_CWD":          "/workspace",
+		"HARNESS_HUB_LLM_MODEL":            "qwen3.8-27b",
+		"HARNESS_HUB_LLM_API_BASE":         "http://172.21.48.1:9070/v1",
+		"HARNESS_HUB_LLM_CONTEXT_WINDOW":   "48000",
+		"HARNESS_HUB_LLM_REASONING_EFFORT": "medium",
+		"HARNESS_HUB_LLM_API_KEY":          "sk-test",
+		"HARNESS_HUB_URL":                  "http://172.21.48.1:17090",
 	}
 	for k, v := range want {
 		if env[k] != v {

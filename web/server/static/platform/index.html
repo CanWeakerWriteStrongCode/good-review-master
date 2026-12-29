@@ -290,7 +290,7 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
         '<div class="form-row"><label>entrypoint(JSON数组) <input id="tpEntry" value=\'["/usr/local/bin/harness-entrypoint.sh"]\' style="width:280px"/></label>' +
         '<label>工作目录 <input id="tpWd" value="/workspace" style="width:110px"/></label><label>TTL秒 <input id="tpTtl" value="1800" style="width:80px"/></label>' +
         '<label>CPU <input id="tpCpu" value="2" style="width:60px"/></label><label>内存 <input id="tpMem" value="4Gi" style="width:70px"/></label></div>' +
-        '<label class="muted">环境变量（每行 KEY=VALUE；模型地址 HARNESS_LLM_API_BASE / 模型名 HARNESS_LLM_MODEL / Key GOOD_REVIEW_API_KEY）</label><textarea id="tpEnv"></textarea>' +
+        '<label class="muted">环境变量（每行 KEY=VALUE；模型地址 HARNESS_HUB_LLM_API_BASE / 模型名 HARNESS_HUB_LLM_MODEL / Key HARNESS_HUB_LLM_API_KEY）</label><textarea id="tpEnv"></textarea>' +
         '<button id="btnCreateTmpl" class="primary" style="margin-top:8px">创建版本</button></div>' +
         '<div class="panel"><h3>模板最新版本</h3>' +
         tableHTML(['名称', '版本', '镜像', 'entrypoint', '资源', '环境变量（脱敏）', '创建时间', '操作'], items.map(t =>
@@ -354,7 +354,7 @@ pre.shell-out { background: #0f172a; color: #e2e8f0; max-height: none; white-spa
         const ext = s.external_ref || '';
         if (ext.indexOf('qq:') === 0) {
           const parts = ext.split(':');
-          return '<span class="badge blue">QQ 群</span> <span class="mono" title="' + esc(ext) + '">' + esc(parts[2] || ext) + '</span>';
+          return '<span class="badge blue" title="群窗口键 window_key">QQ 群窗口</span> <span class="mono" title="' + esc(ext) + '">' + esc(parts[2] || ext) + '</span>';
         }
         return '<span class="badge">API/SDK</span> <span class="mono" title="' + esc(s.session_key || '') + '">' + esc(s.session_key || '-') + '</span>';
       };

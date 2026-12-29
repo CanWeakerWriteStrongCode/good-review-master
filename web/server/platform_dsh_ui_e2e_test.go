@@ -93,10 +93,10 @@ func Test真实OpenSandbox沙箱DSH网页代理全链路(t *testing.T) {
 		Entrypoint: []string{"/usr/local/bin/harness-entrypoint.sh"},
 		ExtraEnvFunc: func(_ string) map[string]string {
 			return map[string]string{
-				"HARNESS_LLM_API_BASE":      "http://172.17.0.1:9070/v1",
-				"HARNESS_LLM_MODEL":         "qwen3.8-27b",
-				"GOOD_REVIEW_API_KEY":       "e2e-dsh-ui-placeholder",
-				"GOOD_REVIEW_PLATFORM_POLL": "0",
+				"HARNESS_HUB_LLM_API_BASE": "http://172.17.0.1:9070/v1",
+				"HARNESS_HUB_LLM_MODEL":    "qwen3.8-27b",
+				"HARNESS_HUB_LLM_API_KEY":  "e2e-dsh-ui-placeholder",
+				"HARNESS_HUB_POLL":         "0",
 			}
 		},
 	})

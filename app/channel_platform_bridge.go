@@ -19,17 +19,25 @@ import (
 
 // ChannelAdapter 是通讯平台渠道适配层接口：通用任务桥接层只负责
 // 「渠道任务 → 平台 Session（远程沙箱内完整 Super Agent）」的公共流程，
-// 渠道命名、会话映射键、绑定元数据与幂等键由具体渠道实现提供。
+// 渠道命名、群窗口键、会话映射键、绑定元数据与幂等键由具体渠道实现提供。
 type ChannelAdapter interface {
 	Name() string
-	// SessionRef 返回渠道窗口的外部引用（external_ref），如 qq:<workspace>:<group>。
-	SessionRef(workspaceID, groupID string) string
-	// SessionKey 返回新建平台会话的幂等键（每次新建会话唯一）。
+	// WindowKey 返回渠道群窗口的稳定键：<channel>:<workspace_id>:<group_id>。
+	// workspace_id 标识机器人账号、group_id 标识该账号下的群；同一窗口跨沙箱重建保持不变，
+	// 写入平台会话的 external_ref 与元数据 channel_window_key，用于查找/复用最近活跃会话。
+	WindowKey(workspaceID, groupID string) string
+	// SessionKey 返回新建平台会话的幂等键（每次新建会话唯一），由群窗口键 + 时间戳派生。
 	SessionKey(workspaceID, groupID string, ts int64) string
 	// BindingMetadata 生成平台会话绑定元数据（供 pst_ 令牌 scope 校验使用）。
 	BindingMetadata(payload map[string]any) map[string]any
 	// IdempotencyKey 根据渠道入站载荷生成 Run 幂等键（无可幂等来源时返回空）。
 	IdempotencyKey(payload map[string]any) string
+}
+
+// ChannelWindowKey 生成渠道群窗口的稳定键：<channel>:<workspace_id>:<group_id>。
+// 它是「哪个机器人账号(workspace)下的哪个群」的显式标识，也是平台会话 external_ref 的取值。
+func ChannelWindowKey(channel, workspaceID, groupID string) string {
+	return fmt.Sprintf("%s:%s:%s", channel, workspaceID, groupID)
 }
 
 // ChannelInboundTask 是渠道适配层归一化后的入站任务指令。
@@ -136,14 +144,14 @@ func ensureChannelPlatformSession(
 ) (state.PlatformSession, error) {
 	tenant := cfg.Platform.DefaultTenant
 	appID := cfg.Platform.DefaultApp
-	externalRef := adapter.SessionRef(in.WorkspaceID, in.GroupID)
+	windowKey := adapter.WindowKey(in.WorkspaceID, in.GroupID)
 	ttlSeconds := cfg.Platform.SandboxTTLSeconds
 	if ttlSeconds <= 0 {
 		ttlSeconds = 1800
 	}
 
 	if st != nil {
-		existing, ok, err := st.FindLatestActivePlatformSessionByExternalRef(ctx, tenant, externalRef)
+		existing, ok, err := st.FindLatestActivePlatformSessionByExternalRef(ctx, tenant, windowKey)
 		if err != nil {
 			return state.PlatformSession{}, err
 		}
@@ -161,7 +169,7 @@ func ensureChannelPlatformSession(
 		image = strings.TrimSpace(cfg.Platform.SandboxImage)
 	}
 	opts := platformsession.CreateSessionOptions{
-		ExternalRef: externalRef,
+		ExternalRef: windowKey,
 		TemplateID:  strings.TrimSpace(cfg.Platform.ChannelTaskTemplateID),
 		Metadata:    adapter.BindingMetadata(in.Payload),
 	}
@@ -182,32 +190,37 @@ func ensureChannelPlatformSession(
 }
 
 // channelSessionEnv 是渠道绑定会话的通用沙箱环境注入（模型网关、MCP 与 agent preset）。
+// 平台层统一使用 HARNESS_HUB_ 前缀。
 func channelSessionEnv(cfg config.Config, svc *platformsession.Service, sessionID string) map[string]string {
 	publicBase := cfg.Platform.PublicBaseURL
 	llmBase := rewriteSandboxReachableURL(cfg.LLMConfig.APIBase, publicBase)
 	llmModel := cfg.LLMConfig.ModelName
+	mcpURL := sandboxMCPURL(cfg.Harness.MCPListenAddr, publicBase)
+	mcpToken := svc.IssueInternalToken(sessionID, 24*time.Hour)
+	contextWindow := strconvItoa(cfg.LLMConfig.ContextWindow)
+	if contextWindow == "" {
+		contextWindow = "32768"
+	}
+	effort := strings.TrimSpace(cfg.LLMConfig.ReasoningEffort)
+	if effort == "" {
+		effort = "off"
+	}
 	out := map[string]string{
-		"GOOD_REVIEW_SESSION_CWD":      "/workspace",
-		"GOOD_REVIEW_AGENT_PRESET":     cfg.Harness.AgentPreset,
-		"GOOD_REVIEW_MCP_URL":          sandboxMCPURL(cfg.Harness.MCPListenAddr, publicBase),
-		"GOOD_REVIEW_MCP_TOKEN":        svc.IssueInternalToken(sessionID, 24*time.Hour),
-		"HARNESS_LLM_CONTEXT_WINDOW":   strconvItoa(cfg.LLMConfig.ContextWindow),
-		"HARNESS_LLM_REASONING_EFFORT": strings.TrimSpace(cfg.LLMConfig.ReasoningEffort),
+		"HARNESS_HUB_SESSION_CWD":          "/workspace",
+		"HARNESS_HUB_AGENT_PRESET":         cfg.Harness.AgentPreset,
+		"HARNESS_HUB_MCP_URL":              mcpURL,
+		"HARNESS_HUB_MCP_TOKEN":            mcpToken,
+		"HARNESS_HUB_LLM_CONTEXT_WINDOW":   contextWindow,
+		"HARNESS_HUB_LLM_REASONING_EFFORT": effort,
 	}
 	if llmBase != "" {
-		out["HARNESS_LLM_API_BASE"] = llmBase
+		out["HARNESS_HUB_LLM_API_BASE"] = llmBase
 	}
 	if llmModel != "" {
-		out["HARNESS_LLM_MODEL"] = llmModel
+		out["HARNESS_HUB_LLM_MODEL"] = llmModel
 	}
 	if cfg.LLMConfig.APIKey != "" {
-		out["GOOD_REVIEW_API_KEY"] = cfg.LLMConfig.APIKey
-	}
-	if out["HARNESS_LLM_CONTEXT_WINDOW"] == "" {
-		out["HARNESS_LLM_CONTEXT_WINDOW"] = "32768"
-	}
-	if out["HARNESS_LLM_REASONING_EFFORT"] == "" {
-		out["HARNESS_LLM_REASONING_EFFORT"] = "off"
+		out["HARNESS_HUB_LLM_API_KEY"] = cfg.LLMConfig.APIKey
 	}
 	return out
 }

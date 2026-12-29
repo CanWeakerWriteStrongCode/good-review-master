@@ -118,24 +118,24 @@ if (Test-Path $PluginDir) { $PluginBuild = Get-PluginFingerprint $PluginDir }
 $env:XCX1_API_KEY = $ApiKey
 $env:DEEPSEEK_API_KEY = $ApiKey
 
-# 2. 插件与 Go 内部接口
-$env:GOOD_REVIEW_URL = "http://127.0.0.1:$WebPort"
-$env:GOOD_REVIEW_HARNESS_TOKEN = $Harness
-$env:GOOD_REVIEW_PLUGIN_PORT = "$PluginPort"
+# 2. 插件与平台控制面（统一 HARNESS_HUB_ 前缀）
+$env:HARNESS_HUB_URL = "http://127.0.0.1:$WebPort"
+$env:HARNESS_HUB_INTERNAL_TOKEN = $Harness
+$env:HARNESS_HUB_PLUGIN_PORT = "$PluginPort"
 $SessionDir = Read-YamlScalar $ConfigPath "workspace_root"
 if ([string]::IsNullOrWhiteSpace($SessionDir)) { $SessionDir = "data\superagent-sessions" }
 if (-not [System.IO.Path]::IsPathRooted($SessionDir)) { $SessionDir = Join-Path $Repo $SessionDir }
 $SessionDir = [System.IO.Path]::GetFullPath($SessionDir)
 New-Item -ItemType Directory -Force -Path $SessionDir | Out-Null
-$env:GOOD_REVIEW_SESSION_CWD = $SessionDir
-$env:GOOD_REVIEW_MCP_URL = "http://$McpAddr/mcp"
-$env:GOOD_REVIEW_MCP_TOKEN = $McpToken
+$env:HARNESS_HUB_SESSION_CWD = $SessionDir
+$env:HARNESS_HUB_MCP_URL = "http://$McpAddr/mcp"
+$env:HARNESS_HUB_MCP_TOKEN = $McpToken
 $OutboxFile = Join-Path $Repo "data\harness\superagent-outbox.json"
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutboxFile) | Out-Null
-$env:GOOD_REVIEW_OUTBOX_FILE = $OutboxFile
-$env:GOOD_REVIEW_PLUGIN_BUILD = $PluginBuild
-if ([string]::IsNullOrWhiteSpace($env:GOOD_REVIEW_AGENT_PRESET)) {
-  $env:GOOD_REVIEW_AGENT_PRESET = "minimal"
+$env:HARNESS_HUB_OUTBOX_FILE = $OutboxFile
+$env:HARNESS_HUB_PLUGIN_BUILD = $PluginBuild
+if ([string]::IsNullOrWhiteSpace($env:HARNESS_HUB_AGENT_PRESET)) {
+  $env:HARNESS_HUB_AGENT_PRESET = "minimal"
 }
 # DSH 会话沙箱模式：按平台配置（sandbox_mode.windows / sandbox_mode.linux，兼容旧单值）；
 # Linux 等非 Windows 默认 workspace-write，Windows 默认 danger-full-access（避免 ACL 权限前提）。
@@ -253,5 +253,5 @@ if (-not $Installed) {
   if ($LASTEXITCODE -ne 0) { throw "dsh plugin add 失败，退出码 $LASTEXITCODE" }
 }
 
-Write-Host "[start_harness] 启动 harness ($Profile)：Go=$($env:GOOD_REVIEW_URL) MCP=$($env:GOOD_REVIEW_MCP_URL)" -ForegroundColor Cyan
+Write-Host "[start_harness] 启动 harness ($Profile)：Hub=$($env:HARNESS_HUB_URL) MCP=$($env:HARNESS_HUB_MCP_URL)" -ForegroundColor Cyan
 & npx --yes "@deepseek-ai/dsh@latest" --profile $Profile @args

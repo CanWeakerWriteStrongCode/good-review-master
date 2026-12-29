@@ -9,13 +9,14 @@
  *   3. super agent 工具：send_group_message / dispatch_task / revise_task / approve_task /
  *      cancel_task / list_tasks / get_task；子代理通过内嵌 MCP（good-review）读项目知识文件。
  *
- * 配置从启动环境读取：
- *   GOOD_REVIEW_URL             Go Web 地址（默认 http://127.0.0.1:17090）
- *   GOOD_REVIEW_HARNESS_TOKEN   内部接口 Bearer token（secret.yaml 的 harness_token）
- *   GOOD_REVIEW_PLUGIN_PORT     插件 HTTP 回环端口（默认 19300）
- *   GOOD_REVIEW_SESSION_CWD     根会话工作目录（默认 process.cwd()）
- *   GOOD_REVIEW_OUTBOX_FILE     离线结果队列文件（默认 <SESSION_CWD>/superagent-outbox.json）
- *   GOOD_REVIEW_PLUGIN_BUILD    启动时注入的插件内容指纹（/channel/health 返回，供主程序判断在线实例是否最新）
+ * 配置从启动环境读取（统一使用平台层 HARNESS_HUB_ 前缀）：
+ *   HARNESS_HUB_URL             平台控制面地址（默认 http://127.0.0.1:17090）
+ *   HARNESS_HUB_INTERNAL_TOKEN  内部接口 Bearer token（secret.yaml 的 harness_token，本地模式）
+ *   HARNESS_HUB_SESSION_TOKEN   会话级短期令牌（平台沙箱拉取模式，pst_）
+ *   HARNESS_HUB_PLUGIN_PORT     插件 HTTP 回环端口（默认 19300）
+ *   HARNESS_HUB_SESSION_CWD     根会话工作目录（默认 process.cwd()）
+ *   HARNESS_HUB_OUTBOX_FILE     离线结果队列文件（默认 <SESSION_CWD>/superagent-outbox.json）
+ *   HARNESS_HUB_PLUGIN_BUILD    启动时注入的插件内容指纹（/channel/health 返回，供主程序判断在线实例是否最新）
  *
  * 断线与补发：good-review 项目关闭期间，插件把需要回调项目的写请求（发群消息、任务台账同步、
  * 任务事件、会话映射）落到本地 outbox 队列并持久化；子代理完成的结果照常记录。项目重新启动后，
@@ -55,12 +56,12 @@ function envString(key, fallback) {
 }
 
 function goBaseUrl() {
-  return envString('GOOD_REVIEW_URL', 'http://127.0.0.1:17090').replace(/\/+$/u, '')
+  return envString('HARNESS_HUB_URL', 'http://127.0.0.1:17090').replace(/\/+$/u, '')
 }
 
 function harnessToken() {
-  // 平台沙箱内不注入全局 harness_token，而是注入会话级短期令牌 GOOD_REVIEW_PLATFORM_TOKEN。
-  return envString('GOOD_REVIEW_HARNESS_TOKEN', '') || envString('GOOD_REVIEW_PLATFORM_TOKEN', '')
+  // 平台沙箱内不注入全局 harness_token，而是注入会话级短期令牌 HARNESS_HUB_SESSION_TOKEN。
+  return envString('HARNESS_HUB_INTERNAL_TOKEN', '') || envString('HARNESS_HUB_SESSION_TOKEN', '')
 }
 
 function authorized(req) {
@@ -266,8 +267,8 @@ export function apply(ctx) {
   const channelPlatformRuns = new Map()
   /** task_id → 任务快照（good-review 离线时供工具校验/补发；持久化到 outbox 文件） */
   const taskCache = new Map()
-  const sessionCwd = path.resolve(envString('GOOD_REVIEW_SESSION_CWD', process.cwd()))
-  const outboxPath = envString('GOOD_REVIEW_OUTBOX_FILE', path.join(sessionCwd, 'superagent-outbox.json'))
+  const sessionCwd = path.resolve(envString('HARNESS_HUB_SESSION_CWD', process.cwd()))
+  const outboxPath = envString('HARNESS_HUB_OUTBOX_FILE', path.join(sessionCwd, 'superagent-outbox.json'))
   /** 待补发到 good-review 的写请求（FIFO） */
   let outbox = []
   let goOffline = false
@@ -707,7 +708,7 @@ export function apply(ctx) {
   async function resolveDefaultPreset() {
     const presets = ctx.get('agentPresets')
     if (presets === undefined) return undefined
-    const requested = envString('GOOD_REVIEW_AGENT_PRESET', 'minimal')
+    const requested = envString('HARNESS_HUB_AGENT_PRESET', 'minimal')
     try {
       const resolved = await presets.resolve(requested)
       return resolved?.id ? { service: presets, id: resolved.id } : undefined
@@ -1965,8 +1966,8 @@ export function apply(ctx) {
   }), {})
 
   // ---------- HTTP 入口 ----------
-  const port = Number.parseInt(envString('GOOD_REVIEW_PLUGIN_PORT', '19300'), 10) || 19300
-  const pluginBuild = envString('GOOD_REVIEW_PLUGIN_BUILD', '')
+  const port = Number.parseInt(envString('HARNESS_HUB_PLUGIN_PORT', '19300'), 10) || 19300
+  const pluginBuild = envString('HARNESS_HUB_PLUGIN_BUILD', '')
   /** 沙箱按需模式下，把当前群的最新资料索引（群文件/群图片清单）拉到窗口目录 knowledge/manifest.json。 */
   async function syncGroupManifestForSandbox(mapping) {
     const wsId = String(mapping.workspace_id ?? '').trim()
@@ -2093,7 +2094,7 @@ export function apply(ctx) {
     return { status: 200, body: { accepted: true, session_id: mapping.session_id } }
   }
 
-  // 平台 Run 投递共用处理：HTTP /platform/inbound 推送与 GOOD_REVIEW_PLATFORM_POLL 轮询领取共用。
+  // 平台 Run 投递共用处理：HTTP /platform/inbound 推送与 HARNESS_HUB_POLL 轮询领取共用。
   async function handlePlatformInboundBody(body) {
     const runId = String(body.run_id ?? '').trim()
     const platformSessionId = String(body.session_id ?? '').trim()
@@ -2133,9 +2134,9 @@ export function apply(ctx) {
   // 沙箱轮询模式：沙箱只需出站访问控制面即可领取 Run，无需暴露入站端口。
   async function pollOnePlatformRun() {
     if (closing || platformPolling) return
-    const platformSessionId = envString('GOOD_REVIEW_PLATFORM_SESSION_ID', '').trim()
+    const platformSessionId = envString('HARNESS_HUB_SESSION_ID', '')
     if (platformSessionId === '') return
-    const platformToken = envString('GOOD_REVIEW_PLATFORM_TOKEN', '')
+    const platformToken = envString('HARNESS_HUB_SESSION_TOKEN', '')
     platformPolling = true
     try {
       const data = await rawGoRequest('/internal/platform/runs/claim', {
@@ -2436,7 +2437,7 @@ export function apply(ctx) {
       ctx.logger?.info?.(`superagent: 插件入口已监听 http://127.0.0.1:${port}（Go=${goBaseUrl()}，outbox=${outboxPath}）`)
     })
     startBackgroundLoop()
-    if (envString('GOOD_REVIEW_PLATFORM_POLL', '') === '1') {
+    if (envString('HARNESS_HUB_POLL', '') === '1') {
       platformPollTimer = setInterval(() => { void pollOnePlatformRun() }, 1500)
       void pollOnePlatformRun()
     }

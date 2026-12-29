@@ -62,30 +62,30 @@ func (b *SandboxBackend) Bridge() platformsession.Bridge { return b.bridge }
 
 func (b *SandboxBackend) SerializePull() bool { return true }
 
-// EnvForSession 注入沙箱内插件回连控制面与访问模型所需的环境变量。
+// EnvForSession 注入沙箱内插件回连控制面与访问模型所需的环境变量（平台层统一 HARNESS_HUB_ 前缀）。
 func (b *SandboxBackend) EnvForSession(ec EnvContext) map[string]string {
 	publicURL := strings.TrimSpace(b.opts.PublicBaseURL)
 	out := map[string]string{
-		"GOOD_REVIEW_PLATFORM_POLL":       "1",
-		"GOOD_REVIEW_PLATFORM_SESSION_ID": ec.SessionID,
-		"GOOD_REVIEW_SESSION_CWD":         "/workspace",
-		"HARNESS_LLM_MODEL":               strings.TrimSpace(b.opts.LLMModel),
-		"HARNESS_LLM_API_BASE":            strings.TrimSpace(b.opts.LLMBaseURL),
+		"HARNESS_HUB_POLL":         "1",
+		"HARNESS_HUB_SESSION_ID":   ec.SessionID,
+		"HARNESS_HUB_SESSION_CWD":  "/workspace",
+		"HARNESS_HUB_LLM_MODEL":    strings.TrimSpace(b.opts.LLMModel),
+		"HARNESS_HUB_LLM_API_BASE": strings.TrimSpace(b.opts.LLMBaseURL),
 	}
 	if ec.IssueToken != nil {
-		out["GOOD_REVIEW_PLATFORM_TOKEN"] = ec.IssueToken(ec.SessionID, 24*time.Hour)
+		out["HARNESS_HUB_SESSION_TOKEN"] = ec.IssueToken(ec.SessionID, 24*time.Hour)
 	}
 	if b.opts.LLMContextWindow > 0 {
-		out["HARNESS_LLM_CONTEXT_WINDOW"] = strconv.Itoa(b.opts.LLMContextWindow)
+		out["HARNESS_HUB_LLM_CONTEXT_WINDOW"] = strconv.Itoa(b.opts.LLMContextWindow)
 	}
 	if effort := strings.TrimSpace(b.opts.LLMReasoningEffort); effort != "" {
-		out["HARNESS_LLM_REASONING_EFFORT"] = effort
+		out["HARNESS_HUB_LLM_REASONING_EFFORT"] = effort
 	}
 	if apiKey := strings.TrimSpace(b.opts.LLMAPIKey); apiKey != "" {
-		out["GOOD_REVIEW_API_KEY"] = apiKey
+		out["HARNESS_HUB_LLM_API_KEY"] = apiKey
 	}
 	if publicURL != "" {
-		out["GOOD_REVIEW_URL"] = publicURL
+		out["HARNESS_HUB_URL"] = publicURL
 	}
 	return out
 }

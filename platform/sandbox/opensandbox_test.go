@@ -97,12 +97,12 @@ func TestP5构建出站白名单NetworkPolicy(t *testing.T) {
 
 func TestP5未配白名单时不自动开启网络限制(t *testing.T) {
 	p := NewOpenSandboxProvider(OpenSandboxConfig{Domain: "localhost:8080"})
-	opts := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{"GOOD_REVIEW_URL": "http://172.17.0.1:17091"}})
+	opts := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{"HARNESS_HUB_URL": "http://172.17.0.1:17091"}})
 	if opts.NetworkPolicy != nil {
 		t.Fatalf("未配 EgressAllow 时不应开启 NetworkPolicy，实际 %+v", opts.NetworkPolicy)
 	}
-	// 配了白名单时自动附带 GOOD_REVIEW_URL 主机
-	opts2 := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{"GOOD_REVIEW_URL": "http://172.17.0.1:17091"}, Network: SandboxNetwork{EgressAllow: []string{"api.example.com"}}})
+	// 配了白名单时自动附带 HARNESS_HUB_URL 主机
+	opts2 := p.buildCreateOptions(SandboxSpec{Image: "img:1", Env: map[string]string{"HARNESS_HUB_URL": "http://172.17.0.1:17091"}, Network: SandboxNetwork{EgressAllow: []string{"api.example.com"}}})
 	if opts2.NetworkPolicy == nil || len(opts2.NetworkPolicy.Egress) != 2 {
 		t.Fatalf("配白名单时应自动附带回调主机规则，实际 %+v", opts2.NetworkPolicy)
 	}

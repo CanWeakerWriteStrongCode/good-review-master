@@ -248,7 +248,7 @@ P0 ──► P1 ──► P2 ──► P4 ──► P5
 - ✅ 管理端 API `/api/platform/*`：概览、租户/App、API Key、模板与回滚、Webhook、配额、会话与 Run、审计游标、用量按天、密钥状态与轮换；写操作全部落 `platform_audit_logs`。
 - ✅ 内嵌管理台 `GET /platform-console/`：Go embed 单页原生 H5（不走 uni-app），9 个标签页覆盖上述管理能力。
 - ✅ 可观测：7 个 `platform_*` Prometheus 指标（低基数 label 归一化）+ `deploy/prometheus-alerts.yml` 5 条告警规则 + `telemetry` 单测。
-- ✅ 出站白名单：模板 `egress_allow` → `SandboxSpec.Network.EgressAllow` → OpenSandbox `NetworkPolicy{DefaultAction:"deny", Egress}`（自动放行 `GOOD_REVIEW_URL` 主机；未配置时不下发策略），含单测与 `OPENSANDBOX_E2E=1` 真机验证。2026-12-25 WSL2 OpenSandbox 1.3.1 实测通过（8.83s）：白名单内 `registry.npmmirror.com` 200、白名单外 `www.baidu.com` 被 DNS 拦截（curl exit 6），测试后无残留容器/沙箱。
+- ✅ 出站白名单：模板 `egress_allow` → `SandboxSpec.Network.EgressAllow` → OpenSandbox `NetworkPolicy{DefaultAction:"deny", Egress}`（自动放行 `HARNESS_HUB_URL` 主机；未配置时不下发策略），含单测与 `OPENSANDBOX_E2E=1` 真机验证。2026-12-25 WSL2 OpenSandbox 1.3.1 实测通过（8.83s）：白名单内 `registry.npmmirror.com` 200、白名单外 `www.baidu.com` 被 DNS 拦截（curl exit 6），测试后无残留容器/沙箱。
 - ✅ 拆仓决策：**维持同仓 `platform/`，暂不拆仓**（理由见下文「P5 拆仓决策」）。
 - ⏸ 延后项（按需再评估）：KMS/OpenBao 外置密钥、多副本事件总线（Redis Pub/Sub 或 `LISTEN/NOTIFY`）、镜像扫描/签名、强隔离第二 Provider（E2B/Firecracker/gVisor/Kata）、反向隧道、自定义 MCP Server 挂载与 MCP Gateway、LLM Gateway、配额排队（当前超限直接 429）、前端 `web/frontend` 内嵌平台页签（当前用独立内嵌 H5 管理台替代）。
 

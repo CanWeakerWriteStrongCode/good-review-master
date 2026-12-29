@@ -27,7 +27,7 @@ Channel Task Bridge（app/channel_platform_bridge.go）
   ├── 配置：channel_task_enabled / channel_task_template_id / channel_task_image
   ├── 会话映射：external_ref = <channel>:<workspace>:<group>，存活检查与复用
   ├── Run 投递：kind="channel_task"，input={channel, channel_payload, prompt}
-  ├── 沙箱环境注入：channelSessionEnv（模型参数、GOOD_REVIEW_MCP_*、GOOD_REVIEW_AGENT_PRESET）
+  ├── 沙箱环境注入：channelSessionEnv（模型参数、HARNESS_HUB_MCP_*、HARNESS_HUB_AGENT_PRESET）
   └── 终态看门狗 watchPlatformRun
         │ 依赖 ▼
 ChannelAdapter（app/qq_channel_adapter.go 实现）

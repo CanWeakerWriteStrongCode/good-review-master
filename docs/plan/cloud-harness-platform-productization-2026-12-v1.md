@@ -133,7 +133,7 @@ type SandboxSpec struct {
     SessionKey   string            // 会话唯一键：tenant/app/session_key
     Image        string            // harness 镜像（含 DSH + superagent 插件）
     WorkspaceDir string            // 沙箱内会话 cwd（沿用 projects/<ws>/<proj>/<group_ref> 规范）
-    Env          map[string]string // GOOD_REVIEW_URL / 短期会话令牌 / GOOD_REVIEW_SESSION_CWD 等
+    Env          map[string]string // HARNESS_HUB_URL / 短期会话令牌 / HARNESS_HUB_SESSION_CWD 等
     Resources    SandboxResources  // CPU/内存/磁盘上限
     Network      SandboxNetwork    // 出站白名单（控制面 + 代理）、是否需要公网
     TTL          time.Duration     // 空闲/最长存活时间
@@ -195,7 +195,7 @@ type SandboxProvider interface {
 - **快照与恢复（借鉴 E2B / Daytona）**：按 Provider 能力提供会话快照（工作区 + 关键状态），用于长任务恢复、模板预热与排障复现。
 - **会话状态机**：`creating → ready → running → idle → stopping → stopped / failed`；状态与事件持久化到 Postgres，事件流可重放。
 - **工作区策略**：默认临时（代码经 Git 代理 clone、文档按需下载、产物上传对象存储）；可选持久卷（按租户/模板开关）。任务产物 `output/` 在沙箱回收前由控制面 `CopyOut` 到对象存储（复用现有发布链路）。
-- **鉴权与回调**：控制面签发绑定 `tenant + app + session + sandbox_id + exp` 的短期令牌，替代全局 `harness_token`；`/internal/*` 中间件兼容全局 token（本地 harness）与短期 token（远程）两种。沙箱只访问控制面入口（`GOOD_REVIEW_URL`，HTTPS），无需访问内网 git 或 MinIO；无法入站时可选反向隧道（Phase 4）。
+- **鉴权与回调**：控制面签发绑定 `tenant + app + session + sandbox_id + exp` 的短期令牌，替代全局 `harness_token`；`/internal/*` 中间件兼容全局 token（本地 harness）与短期 token（远程）两种。沙箱只访问控制面入口（`HARNESS_HUB_URL`，HTTPS），无需访问内网 git 或 MinIO；无法入站时可选反向隧道（Phase 4）。
 - **兼容与回滚**：配置开关 `harness.runtime`（`local` 默认 / `sandbox`）可按环境灰度；DB 只新增 `sandbox_instances` 等表；回滚只需关闭开关并统一 `Stop` 已创建沙箱。
 
 ## 7. 平台能力层（从当前代码沉淀）

@@ -560,4 +560,4 @@ components:
         env: { type: object, additionalProperties: { type: string } }
         workspace_dir: { type: string }
         ttl_seconds: { type: integer }
-        egress_allow: { type: array, items: { type: string }, description: 出站白名单（域名/通配域名/IP/CIDR）；非空时启用 defaultAction=deny 并自动放行 GOOD_REVIEW_URL 主机 }
+        egress_allow: { type: array, items: { type: string }, description: 出站白名单（域名/通配域名/IP/CIDR）；非空时启用 defaultAction=deny 并自动放行 HARNESS_HUB_URL 主机 }

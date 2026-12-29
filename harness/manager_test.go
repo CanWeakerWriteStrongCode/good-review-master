@@ -358,7 +358,7 @@ func TestNewSandboxMode默认按平台(t *testing.T) {
 func TestBuildEnv(t *testing.T) {
 	base := []string{
 		"PATH=/usr/bin",
-		"GOOD_REVIEW_API_KEY=old",
+		"HARNESS_HUB_LLM_API_KEY=old",
 		"XCX1_API_KEY=old",
 		"UNRELATED=1",
 	}
@@ -376,21 +376,21 @@ func TestBuildEnv(t *testing.T) {
 		SandboxMode:  "danger-full-access",
 	})
 	want := map[string]string{
-		"PATH":                      "/usr/bin",
-		"UNRELATED":                 "1",
-		"GOOD_REVIEW_API_KEY":       "sk-new",
-		"XCX1_API_KEY":              "sk-new",
-		"DEEPSEEK_API_KEY":          "sk-new",
-		"GOOD_REVIEW_URL":           "http://127.0.0.1:17090",
-		"GOOD_REVIEW_HARNESS_TOKEN": "ht",
-		"GOOD_REVIEW_PLUGIN_PORT":   "19399",
-		"GOOD_REVIEW_SESSION_CWD":   `D:\tmp\sessions`,
-		"GOOD_REVIEW_MCP_URL":       "http://127.0.0.1:19100/mcp",
-		"GOOD_REVIEW_MCP_TOKEN":     "mt",
-		"GOOD_REVIEW_AGENT_PRESET":  "minimal",
-		"GOOD_REVIEW_OUTBOX_FILE":   `D:\tmp\harness\superagent-outbox.json`,
-		"GOOD_REVIEW_PLUGIN_BUILD":  "fp1234567890abcd",
-		"DSH_PERMISSION_MODE":       "danger-full-access",
+		"PATH":                       "/usr/bin",
+		"UNRELATED":                  "1",
+		"HARNESS_HUB_LLM_API_KEY":    "sk-new",
+		"HARNESS_HUB_URL":            "http://127.0.0.1:17090",
+		"HARNESS_HUB_INTERNAL_TOKEN": "ht",
+		"HARNESS_HUB_PLUGIN_PORT":    "19399",
+		"HARNESS_HUB_SESSION_CWD":    `D:\tmp\sessions`,
+		"HARNESS_HUB_MCP_URL":        "http://127.0.0.1:19100/mcp",
+		"HARNESS_HUB_MCP_TOKEN":      "mt",
+		"HARNESS_HUB_AGENT_PRESET":   "minimal",
+		"HARNESS_HUB_OUTBOX_FILE":    `D:\tmp\harness\superagent-outbox.json`,
+		"HARNESS_HUB_PLUGIN_BUILD":   "fp1234567890abcd",
+		"XCX1_API_KEY":               "sk-new",
+		"DEEPSEEK_API_KEY":           "sk-new",
+		"DSH_PERMISSION_MODE":        "danger-full-access",
 	}
 	got := map[string]string{}
 	dupes := map[string]int{}

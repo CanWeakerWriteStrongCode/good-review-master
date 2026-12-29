@@ -358,7 +358,7 @@ harness:
   #     output/    任务产物
   #     knowledge/ Go 同步的资料区（files/ images/ docs/ manifest.json .sync.json，只读约定）
   #   同一项目的不同群/机器人窗口完全隔离；未关联项目的群按 groups/<workspace_id>_<group_id>/ 兜底。
-  #   插件环境变量 GOOD_REVIEW_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
+  #   插件环境变量 HARNESS_HUB_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
   workspace_root: "data/superagent-sessions"
 
 # ===== 云 Harness 平台 API（实验） =====

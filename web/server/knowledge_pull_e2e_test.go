@@ -246,11 +246,11 @@ process.exit(0)
 	cmd := exec.Command("node", scriptPath)
 	cmd.Env = append(os.Environ(),
 		"PKG_INDEX="+filepath.ToSlash(filepath.Join(pkgDir, "index.js")),
-		"GOOD_REVIEW_URL="+ts.URL,
-		"GOOD_REVIEW_HARNESS_TOKEN=test-harness-token",
-		"GOOD_REVIEW_SESSION_CWD="+sessionRoot,
-		"GOOD_REVIEW_OUTBOX_FILE="+outboxFile,
-		"GOOD_REVIEW_PLUGIN_PORT="+strconv.Itoa(freePort),
+		"HARNESS_HUB_URL="+ts.URL,
+		"HARNESS_HUB_INTERNAL_TOKEN=test-harness-token",
+		"HARNESS_HUB_SESSION_CWD="+sessionRoot,
+		"HARNESS_HUB_OUTBOX_FILE="+outboxFile,
+		"HARNESS_HUB_PLUGIN_PORT="+strconv.Itoa(freePort),
 	)
 	out, err := cmd.CombinedOutput()
 	t.Logf("Node 插件全链路输出:\n%s", out)

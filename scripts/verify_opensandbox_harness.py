@@ -3,7 +3,7 @@
 
 验证链路：
   Template(entrypoint 指定 harness-entrypoint.sh)
-    → POST /v1/sessions（OpenSandbox 起容器，自动注入 GOOD_REVIEW_PLATFORM_* 与 pst_ 令牌）
+    → POST /v1/sessions（OpenSandbox 起容器，自动注入 HARNESS_HUB_SESSION_* 与 pst_ 令牌）
     → POST /v1/sessions/:id/runs（拉取桥接：沙箱内插件轮询 /internal/platform/runs/claim 领取）
     → 并发读取 SSE /v1/sessions/:id/events，确认 run.started / tool.called / message.delta / run.completed
     → DELETE /v1/sessions/:id 销毁远程沙箱
@@ -71,11 +71,11 @@ def main():
         "ttl_seconds": 1800,
         "resources": {"cpu": "2", "memory": "4Gi"},
         "env": {
-            "HARNESS_LLM_API_BASE": args.model_base,
-            "HARNESS_LLM_MODEL": args.model,
-            "HARNESS_LLM_CONTEXT_WINDOW": args.context_window,
-            "HARNESS_LLM_REASONING_EFFORT": os.environ.get("HARNESS_MODEL_REASONING_EFFORT", "off"),
-            "GOOD_REVIEW_API_KEY": args.api_key,
+            "HARNESS_HUB_LLM_API_BASE": args.model_base,
+            "HARNESS_HUB_LLM_MODEL": args.model,
+            "HARNESS_HUB_LLM_CONTEXT_WINDOW": args.context_window,
+            "HARNESS_HUB_LLM_REASONING_EFFORT": os.environ.get("HARNESS_MODEL_REASONING_EFFORT", "off"),
+            "HARNESS_HUB_LLM_API_KEY": args.api_key,
             "DSH_PERMISSION_MODE": "danger-full-access",
         },
     }
