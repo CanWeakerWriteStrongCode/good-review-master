@@ -323,75 +323,68 @@ mcp:
         DEFAULT_SEARCH_ENGINE: "bing"
         MCP_TOOL_FETCH_WEB_NAME: "<disabled>"
 
-# ===== 云 Harness 平台 API（/v1）、OpenSandbox 远程沙箱与 Harness (DSH) 对接 =====
-# 默认 platform.enabled=false：不挂载 /v1 路由，不影响现有机器人与本地 harness。
-# 开启后挂载 /v1（默认 JWT 鉴权与面板同源 JWT_SECRET），并 seed 默认租户/默认 App。
+# 平台层 / 应用层配置分离说明：
+#   - platform     ：Harness Hub 平台层自身配置（/v1 API、计算后端、沙箱默认参数）。
+#   - app_harness  ：应用层（good-review 业务）使用 Harness Hub 的配置（渠道任务桥接、agent preset、MCP 等）。
+#   - 两边共用的配置（default_tenant / default_app / sandbox_ttl_seconds / workspace_root / plugin_url）
+#     在两段中各写一份相同值，代码不做跨段自动读取或兜底。
+# ===== 云 Harness 平台层（Harness Hub）自身配置 =====
+# 只放平台层能力：/v1 API、计算后端（local / opensandbox）、沙箱默认镜像与 TTL、密钥轮换等。
+# 开启后挂载 /v1（面板 JWT 鉴权），并 seed 默认租户/默认 App（default_tenant / default_app）。
 platform:
   enabled: false
-  # API 前缀（不能以 /api、/internal、/gitproxy 等开头）
   base_path: "/v1"
   default_tenant: "default"
   default_app: "default"
-  # 沙箱/外部接入方访问控制面的公开基地址（可选，如 https://harness.example.com；
-  # 沙箱内插件回连控制面用；channel_task_enabled=true 时必填且沙箱可达）
+  # 平台公开回调基地址：沙箱容器内插件回连控制面的地址，取 WSL2 NAT 网关 + 本机 web_port；
+  # 需 Windows 防火墙放行 WSL/docker 网段访问 17090/19100（见 docs/architecture/deployment.md），无需 SSH 反向隧道。
   public_base_url: ""
-  # 计算面运行时：local（本地单 DSH 进程 + 目录，默认）| opensandbox（OpenSandbox 远程沙箱）
   runtime: "local"
-  # OpenSandbox server 地址（Docker 单机 runtime 即可，无需 K8s）与 API Key（推荐用环境变量 OPEN_SANDBOX_API_KEY）
+  # OpenSandbox server 地址（WSL2 内监听 127.0.0.1:8080，Windows 侧可直连 localhost:8080）
   opensandbox_domain: "localhost:8080"
+  # OpenSandbox server 的 API Key；留空则读环境变量 OPEN_SANDBOX_API_KEY
   opensandbox_api_key: ""
-  # 未指定模板时的默认沙箱镜像；生产应换成内置 DSH + 插件的 harness 镜像（alpine 仅适合 Provider 冒烟）
-  sandbox_image: "alpine:latest"
-  # 沙箱默认存活时间（秒）；到期由 OpenSandbox server 自动回收
+  # 平台默认沙箱镜像（未指定模板时使用，需内置 DSH + superagent 插件；模板里仍需显式 entrypoint）
+  sandbox_image: "harness-hub/harness-sandbox:latest"
+  # 平台默认沙箱存活秒数（到期由 OpenSandbox server 回收）
   sandbox_ttl_seconds: 1800
-  # 历史凭据加密口令列表（仅当轮换 secret.yaml 的 credential_encryption_key 后需要解密/重加密旧密文时填写，轮换完成后清空）：
-  # 通过 POST /api/platform/secrets/rotate 可将存量密文重加密为新主口令。
   previous_secret_keys: []
-  # 通讯平台任务桥接到平台远程沙箱（当前接入渠道：QQ）：开启后群 #新建任务 / #项目查询 等指令不再投递本机 DSH，
-  # 而是按「每群窗口一个平台 Session」在 OpenSandbox 沙箱内跑完整 Super Agent（含子代理/任务状态机/群回复/按需拉资料）；
-  # 同时主程序不再自动拉起本地 DSH。要求 enabled=true、runtime 支持多会话隔离+拉取模式（如 opensandbox），且 public_base_url 沙箱可达。
+  # 平台 local 后端专用的会话工作区根与本地插件回环入口（runtime=local 时用）
+  workspace_root: "data/superagent-sessions"
+  plugin_url: "http://127.0.0.1:19300"
+
+# ===== 应用层（good-review）Harness 对接与渠道任务桥接配置 =====
+# 与 platform 段解耦：下面 default_tenant / default_app / sandbox_ttl_seconds / workspace_root / plugin_url
+# 与平台层共用语义，在两边各写一份相同的值，代码不做跨段自动继承。
+app_harness:
+  # 应用层 harness 对接总开关（内嵌项目知识 MCP、/internal 接口、本地插件桥接）
+  enabled: true
+  # 应用层调用 Harness Hub 平台时使用的租户与 App（与 platform 中相同配置保持一致）
+  default_tenant: "default"
+  default_app: "default"
+  # 通讯平台任务指令（当前渠道为 QQ）直接投递到平台远程沙箱（每个群窗口一个平台 Session），不再拉起本地 DSH；
+  # 需要 platform.enabled=true、platform.runtime=opensandbox、platform.public_base_url 沙箱可达。
+  # 开启后内嵌 MCP 监听 0.0.0.0（端口取下方 mcp_listen_addr 的端口），沙箱凭 pst_ 短期令牌访问且仅限本群 scope。
   channel_task_enabled: false
-  # 可选：通讯平台任务使用的模板 ID（指定后用模板的镜像/entrypoint/env）；留空则用下面的 channel_task_image + 内置入口脚本。
-  channel_task_template_id: ""
-  # 未指定模板时的通讯平台沙箱镜像（必须内置 DSH 与 superagent 插件）
+  # channel_task_template_id: ""        # 非空则按平台模板创建会话；留空使用 channel_task_image + 内置 entrypoint
   channel_task_image: "harness-hub/harness-sandbox:latest"
-
-  # ===== DeepSeek Harness (DSH) 对接配置 =====
-  # 规范位置为 platform.harness（旧顶层 harness 段已废弃，仅作兼容读取）。
-  # runtime: local / opensandbox 两种模式共用这段配置；harness_token 放 secret.yaml。
-  harness:
-    enabled: true
-    # 根会话/子代理使用的 agent preset：DSH 内置 standard/chat/ptc/minimal/cordis；
-    # minimal 工具少、上下文占用小（默认 minimal）。
-    agent_preset: "minimal"
-    # 内嵌 MCP 固定监听地址（harness 的 mcp-client 指向 http://<addr>/mcp）
-    # 本地 harness 默认 127.0.0.1 即可；跨机沙箱需可达地址（channel_task_enabled=true 时会自动按此端口监听 0.0.0.0，
-    # 并务必配置 secret.yaml 的非空 mcp_builtin_token 启用 Bearer 鉴权）。
-    mcp_listen_addr: "127.0.0.1:19100"
-    # harness 项目工作区根目录（默认 data/superagent-sessions，相对路径按程序工作目录解析）：
-    #   projects/<workspace_id>/<project_id>/<group_ref>/  群窗口会话 cwd（group_ref 为群短号 g<id>）
-    #     code/      repo_url 的 git 工作副本（按窗口独立同步）
-    #     output/    任务产物
-    #     knowledge/ Go 同步的资料区（files/ images/ manifest.json，只读约定）
-    #   插件环境变量 HARNESS_HUB_SESSION_CWD 与 Go worker 使用同一根目录；上线后保持固定，改动后旧会话不会跟随。
-    workspace_root: "data/superagent-sessions"
-
-    # 仅 runtime=local（本机单 DSH 进程）生效；runtime=opensandbox 时以下项不生效。
-    local:
-      # 启动主程序时是否自动拉起本地 DSH（false = 只启用内部接口与 MCP，需自己手动启动）
-      # 已有在线实例直接复用（不自动比较插件指纹、不重启）；不在线时才按需安装/更新 profile 插件并拉起；
-      # 主程序退出时保留本地 DSH 继续运行。需要更新插件并重启本地 DSH 时手动运行 restart_harness.bat。
-      auto_start: true
-      # 启动的 dsh profile 名（默认 web）
-      profile: "web"
-      # harness 插件（superagent）的回环入口，Go 通过 POST /channel/inbound 投递任务指令
-      plugin_url: "http://127.0.0.1:19300"
-      # 注入 DSH_PERMISSION_MODE 的会话沙箱模式：read-only / workspace-write / danger-full-access。
-      # Windows 上 workspace-write 需要 SeSecurityPrivilege（未提权会启动失败），默认 danger-full-access；
-      # Linux 默认 workspace-write。也兼容旧的单值写法 sandbox_mode: "danger-full-access"。
-      sandbox_mode:
-        windows: "danger-full-access"
-        linux: "workspace-write"
+  # 应用层判断沙箱存活/创建沙箱使用的 TTL 秒数（与 platform.sandbox_ttl_seconds 相同）
+  sandbox_ttl_seconds: 1800
+  # 应用层根会话/子代理的 agent preset：DSH 内置 standard/chat/ptc/minimal/cordis；
+  # standard 工具最全（提示词与工具定义占用上下文较大），minimal 最精简。
+  agent_preset: "minimal"
+  # 应用层内嵌 MCP 监听地址（渠道沙箱回连时按 public_base_url 改写主机）
+  mcp_listen_addr: "127.0.0.1:19100"
+  # 应用层工作区根目录：本地会话 cwd 与 projectworkspace 资料 worker 使用
+  workspace_root: "data/superagent-sessions"
+  # 本地 harness 插件（superagent）的回环入口，Go 通过 POST /channel/inbound 投递任务指令
+  plugin_url: "http://127.0.0.1:19300"
+  # 以下三项仅本机 DSH 模式（非 channel_task）生效：本机自动拉起开关、dsh profile、DSH_PERMISSION_MODE
+  auto_start: true
+  profile: "web"
+  sandbox_mode:
+    windows: "danger-full-access"
+    linux: "workspace-write"
 
 # ===== PostgreSQL 数据库 =====
 # 程序只使用 PostgreSQL（不再使用 SQLite 的 state.db）。首次启动会自动建表。

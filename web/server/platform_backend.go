@@ -14,7 +14,7 @@ func newPlatformBackend(cfg *config.Config, root string, localHarness func() pla
 	return platformbackend.New(platformbackend.Options{
 		Name:               cfg.Platform.Runtime,
 		WorkspaceRoot:      root,
-		PluginURL:          cfg.Harness.PluginURL,
+		PluginURL:          cfg.Platform.PluginURL,
 		HarnessToken:       cfg.HarnessToken,
 		LocalHarness:       localHarness,
 		PublicBaseURL:      publicURL,

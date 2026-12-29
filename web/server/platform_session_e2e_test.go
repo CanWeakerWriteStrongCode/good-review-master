@@ -82,9 +82,10 @@ func Test平台API与HTTPBridge插件回传端到端(t *testing.T) {
 		cfg: staticSnapshot(&config.Config{
 			JWTSecret:    jwtSecret,
 			HarnessToken: harnessToken,
-			Harness:      config.HarnessConf{PluginURL: pluginSrv.URL, WorkspaceRoot: t.TempDir()},
+			AppHarness:   config.AppHarnessConf{PluginURL: pluginSrv.URL, WorkspaceRoot: t.TempDir()},
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
+				PluginURL: pluginSrv.URL,
 			},
 		}),
 		platformStore: st,

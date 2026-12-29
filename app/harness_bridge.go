@@ -134,7 +134,7 @@ func recentGroupChat(st *state.Store, projectID, workspaceID, groupID, currentMs
 func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) speech.TaskBridgeFunc {
 	client := &http.Client{Timeout: 10 * time.Second}
 	return func(ctx context.Context, workspaceID string, event onebot.Event, groupID, command, text string) error {
-		if !cfg().Harness.Enabled {
+		if !cfg().AppHarness.Enabled {
 			return fmt.Errorf("harness 对接未启用（config.yaml harness.enabled）")
 		}
 		payload, err := buildQQChannelPayload(workspaces, workspaceID, event, groupID, command, text)
@@ -142,7 +142,7 @@ func newHarnessTaskBridge(cfg config.Snapshot, workspaces *workspace.Manager) sp
 			return err
 		}
 		body, _ := json.Marshal(payload)
-		url := strings.TrimRight(cfg().Harness.PluginURL, "/") + "/channel/inbound"
+		url := strings.TrimRight(cfg().AppHarness.PluginURL, "/") + "/channel/inbound"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			return err

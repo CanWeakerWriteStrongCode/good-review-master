@@ -247,16 +247,16 @@ func TestQQ平台真实OpenSandbox群任务全链路(t *testing.T) {
 			APIBase: fmt.Sprintf("http://127.0.0.1:%d/v1", llmPort), APIKey: "mock-key",
 			ModelName: "mock-qq-model", ContextWindow: 32768, ReasoningEffort: "off",
 		},
-		Harness: config.HarnessConf{
+		AppHarness: config.AppHarnessConf{
 			Enabled: false, WorkspaceRoot: t.TempDir(),
 			MCPListenAddr: fmt.Sprintf("0.0.0.0:%d", mcpPort), AgentPreset: "minimal",
+			ChannelTaskEnabled: true, ChannelTaskImage: "harness-hub/harness-sandbox:latest",
 		},
 		Platform: config.PlatformConf{
-			Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+			Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
 			PublicBaseURL: fmt.Sprintf("http://172.17.0.1:%d", webPort),
 			Runtime:       "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: osbKey,
 			SandboxImage: "harness-hub/harness-sandbox:latest", SandboxTTLSeconds: 600,
-			ChannelTaskEnabled: true, ChannelTaskImage: "harness-hub/harness-sandbox:latest",
 		},
 	}
 	cfg.Database = testutil.Database(t)
@@ -281,7 +281,7 @@ func TestQQ平台真实OpenSandbox群任务全链路(t *testing.T) {
 		t.Fatal(err)
 	}
 	groupRef := st.GroupRef(wsID, groupID)
-	kdir := projectworkspace.KnowledgeDir(cfg.Harness.WorkspaceRoot, wsID, "proj_e2e", groupRef)
+	kdir := projectworkspace.KnowledgeDir(cfg.AppHarness.WorkspaceRoot, wsID, "proj_e2e", groupRef)
 	if err := os.MkdirAll(filepath.Join(kdir, "files"), 0o755); err != nil {
 		t.Fatal(err)
 	}

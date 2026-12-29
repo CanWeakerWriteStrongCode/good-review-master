@@ -84,9 +84,9 @@ func (a *App) Ctx() context.Context { return a.ctx }
 // MCP 建连已在 New 中完成（内嵌看图的地址必须参与装配），故这里不再启动它。
 func (a *App) Start() {
 	// 任务指令桥接：workspace.Router 的 #新建任务/#项目查询/... 默认投给本地 harness 插件；
-	// 当 platform.channel_task_enabled=true 时改投平台 Session（OpenSandbox 沙箱内的完整 Super Agent），不依赖本地 DSH。
+	// 当 app_harness.channel_task_enabled=true 时改投平台 Session（OpenSandbox 沙箱内的完整 Super Agent），不依赖本地 DSH。
 	if a.Workspaces != nil && a.Config != nil {
-		if a.Config().Platform.ChannelTaskEnabled {
+		if a.Config().AppHarness.ChannelTaskEnabled {
 			a.Workspaces.SetTaskBridge(newQQChannelTaskBridge(a.Config, a.Workspaces, func() (*platformsession.Service, error) {
 				if a.Web == nil {
 					return nil, errors.New("Web 面板未启用，平台会话服务不可用")

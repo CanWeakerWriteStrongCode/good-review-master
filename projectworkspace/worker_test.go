@@ -69,7 +69,7 @@ func newWorkspaceEnv(t *testing.T) *workspaceEnv {
 	filesRoot := t.TempDir()
 	cfg := &config.Config{
 		Files:         config.FilesConf{StorageRoot: filesRoot},
-		Harness:       config.HarnessConf{WorkspaceRoot: workspaceRoot},
+		AppHarness:    config.AppHarnessConf{WorkspaceRoot: workspaceRoot},
 		CredentialKey: "worker-test-credential-key",
 	}
 	w := New(st, func() *config.Config { return cfg }, workspaceRoot)

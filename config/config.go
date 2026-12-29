@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -52,7 +53,7 @@ type Config struct {
 	Pipeline              PipelineConf
 	Assets                AssetsConf
 	Files                 FilesConf
-	Harness               HarnessConf
+	AppHarness            AppHarnessConf
 	Database              DatabaseConf
 	Platform              PlatformConf
 }
@@ -71,14 +72,43 @@ type PlatformConf struct {
 	SandboxTTLSeconds int    // 沙箱默认存活秒数
 	// PreviousSecretKeys 历史加密口令列表（仅用于解密与轮换，新加密仍用主口令 credential_encryption_key/jwt_secret）。
 	PreviousSecretKeys []string
+	// WorkspaceRoot 平台 local 后端会话工作目录根（默认 data/superagent-sessions）。
+	WorkspaceRoot string
+	// PluginURL 平台 local 后端与本地插件通信的回环入口（默认 http://127.0.0.1:19300）。
+	PluginURL string
+}
+
+// AppHarnessConf 应用层（good-review 宿主业务）对接 Harness / Harness Hub 的配置（config.yaml 的 app_harness 段）。
+// 与平台层 platform 段解耦：两边都用到的配置（default_tenant / default_app / sandbox_ttl_seconds /
+// workspace_root / plugin_url）在各自段里各写一份，不做跨段自动继承。
+type AppHarnessConf struct {
+	Enabled       bool   // 是否启用应用层 harness 对接（内嵌 MCP 项目知识工具、本地插件桥接等）
+	DefaultTenant string // 应用层调用 Harness Hub 平台时使用的租户（建议与 platform.default_tenant 写相同值）
+	DefaultApp    string // 应用层调用 Harness Hub 平台时使用的 App（建议与 platform.default_app 写相同值）
 	// ChannelTaskEnabled 为 true 时通讯平台任务指令（#新建任务 等，当前渠道为 QQ）投递到平台 Session
 	//（远程沙箱内的完整 Super Agent），不再投递本地 DSH 插件，主程序也不再自动拉起本地 DSH
-	//（要求 platform.enabled=true 且 runtime 具备 MultiSession+PullMode 能力，如 opensandbox）。
+	//（要求 platform.enabled=true 且 platform.public_base_url 沙箱可达、runtime 具备 MultiSession+PullMode 能力）。
 	ChannelTaskEnabled bool
 	// ChannelTaskTemplateID 可选：通讯平台任务默认使用的模板 ID；空则按 ChannelTaskImage + 内置 entrypoint 创建。
 	ChannelTaskTemplateID string
 	// ChannelTaskImage 通讯平台任务默认镜像（未指定模板时使用，需内置 DSH 与 superagent 插件）。
 	ChannelTaskImage string
+	// SandboxTTLSeconds 应用层创建/判断沙箱存活使用的 TTL 秒数（与 platform.sandbox_ttl_seconds 同义，各写一份）。
+	SandboxTTLSeconds int
+	// AgentPreset 应用层根会话/子代理的 agent preset（本地 DSH 与渠道沙箱环境变量都用）。
+	AgentPreset string
+	// MCPListenAddr 应用层内嵌 MCP 服务监听地址。
+	MCPListenAddr string
+	// WorkspaceRoot 应用层 harness 工作区根目录（本地会话 cwd 与资料 worker 共用）。
+	WorkspaceRoot string
+	// PluginURL 应用层投递本地 harness 插件 /channel/inbound 的回环入口。
+	PluginURL string
+	// AutoStart 本机模式（非 channel_task）下启动主程序时是否自动拉起本地 harness。
+	AutoStart bool
+	// Profile 本机模式拉起的 dsh profile 名。
+	Profile string
+	// SandboxMode 当前平台生效的会话沙箱模式（注入 DSH_PERMISSION_MODE）。
+	SandboxMode string
 }
 
 // DatabaseConf PostgreSQL 连接信息（密码来自 secret.yaml / 环境变量）。
@@ -232,6 +262,14 @@ func (cfg *Config) Validate() error {
 		return fmt.Errorf("web 管理面板已启用（runtime.web_port=%d）但未设置登录账号密码："+
 			"请在 config.yaml 的 runtime 段配置 web_username，在 secret.yaml 配置 web_password"+
 			"（本程序没有免密模式）", cfg.WebPort)
+	}
+	if cfg.AppHarness.ChannelTaskEnabled {
+		if !cfg.Platform.Enabled {
+			return fmt.Errorf("app_harness.channel_task_enabled=true 需要同时开启 platform.enabled=true")
+		}
+		if strings.TrimSpace(cfg.Platform.PublicBaseURL) == "" {
+			return fmt.Errorf("app_harness.channel_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
+		}
 	}
 	return nil
 }

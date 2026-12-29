@@ -21,7 +21,7 @@ import (
 // 这里把索引与文件字节以只读流式接口提供给沙箱内插件（平台短期令牌严格限定绑定群窗口）。
 
 func (s *Server) harnessWorkspaceRootAbs() string {
-	root := strings.TrimSpace(s.cfg().Harness.WorkspaceRoot)
+	root := strings.TrimSpace(s.cfg().AppHarness.WorkspaceRoot)
 	if root == "" {
 		root = "data/superagent-sessions"
 	}

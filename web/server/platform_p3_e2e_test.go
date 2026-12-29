@@ -59,9 +59,10 @@ func TestP3APIKeyScope限流Webhook投递用量与分页(t *testing.T) {
 			JWTSecret:     jwtSecret,
 			HarnessToken:  harnessToken,
 			CredentialKey: "p3-cred-key",
-			Harness:       config.HarnessConf{PluginURL: pluginSrv.URL, WorkspaceRoot: t.TempDir()},
+			AppHarness:    config.AppHarnessConf{PluginURL: pluginSrv.URL, WorkspaceRoot: t.TempDir()},
 			Platform: config.PlatformConf{
-				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
+				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "default",
+				PluginURL: pluginSrv.URL,
 			},
 		}),
 		platformStore: st,

@@ -191,7 +191,7 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		return s.platformSessionSvc
 	}
 	cfg := s.cfg()
-	root := filepath.Join(cfg.Harness.WorkspaceRoot, "platform")
+	root := filepath.Join(cfg.Platform.WorkspaceRoot, "platform")
 
 	passphrase := cfg.CredentialKey
 	if passphrase == "" {
@@ -208,7 +208,7 @@ func (s *Server) getPlatformService(st *state.Store) *platformsession.Service {
 		harnessBackend, _ = platformbackend.New(platformbackend.Options{
 			Name:          "local",
 			WorkspaceRoot: root,
-			PluginURL:     cfg.Harness.PluginURL,
+			PluginURL:     cfg.Platform.PluginURL,
 			HarnessToken:  cfg.HarnessToken,
 		})
 	}

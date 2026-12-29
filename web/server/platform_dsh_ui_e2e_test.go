@@ -62,7 +62,7 @@ func Test真实OpenSandbox沙箱DSH网页代理全链路(t *testing.T) {
 				Runtime: "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: apiKey,
 				SandboxImage: "harness-hub/harness-sandbox:latest", SandboxTTLSeconds: 900,
 			},
-			Harness: config.HarnessConf{WorkspaceRoot: t.TempDir(), PluginURL: "http://127.0.0.1:1"},
+			AppHarness: config.AppHarnessConf{WorkspaceRoot: t.TempDir(), PluginURL: "http://127.0.0.1:1"},
 		}),
 		platformStore: st,
 	}

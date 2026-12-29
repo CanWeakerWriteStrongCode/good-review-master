@@ -101,12 +101,12 @@ func assemble(sections *sections) *Config {
 			BreakerCooldown:   time.Duration(sections.MCP.BreakerCooldownSec) * time.Second,
 			Servers:           servers,
 		},
-		Pipeline: sections.Pipeline.convert(),
-		Platform: sections.Platform.convert(),
-		Assets:   sections.Assets.convert(),
-		Files:    sections.Files.convert(),
-		Harness:  sections.Harness.convert(),
-		Database: sections.Database.convert(secret.DatabasePassword),
+		Pipeline:   sections.Pipeline.convert(),
+		Platform:   sections.Platform.convert(),
+		AppHarness: sections.AppHarness.convert(),
+		Assets:     sections.Assets.convert(),
+		Files:      sections.Files.convert(),
+		Database:   sections.Database.convert(secret.DatabasePassword),
 	}
 }
 

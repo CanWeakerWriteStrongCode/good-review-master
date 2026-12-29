@@ -443,7 +443,7 @@ func configsEqual(a, b *Config) bool {
 		a.WebPort != b.WebPort || a.WebUsername != b.WebUsername ||
 		a.WebPassword != b.WebPassword || a.JWTSecret != b.JWTSecret ||
 		a.McpBuiltinToken != b.McpBuiltinToken || a.EnablePprof != b.EnablePprof ||
-		a.ShutdownDelay != b.ShutdownDelay || a.Harness != b.Harness || a.Database != b.Database {
+		a.ShutdownDelay != b.ShutdownDelay || a.AppHarness != b.AppHarness || a.Database != b.Database {
 		return false
 	}
 	if a.ProactiveEnabled != b.ProactiveEnabled ||

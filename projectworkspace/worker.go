@@ -411,7 +411,7 @@ func (w *Worker) root() string {
 		configured := ""
 		if w.cfg != nil {
 			if cfg := w.cfg(); cfg != nil {
-				configured = cfg.Harness.WorkspaceRoot
+				configured = cfg.AppHarness.WorkspaceRoot
 			}
 		}
 		root = harnessmgr.ResolveWorkspaceRoot(apppath.ExeDir(), configured)

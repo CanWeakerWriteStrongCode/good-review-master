@@ -86,7 +86,7 @@ func (b *channelTaskBridge) Submit(ctx context.Context, in ChannelInboundTask) e
 			speech.ErrSubAgentDown, svc.Provider().Name())
 	}
 	st := b.workspaces.StateStore()
-	tenant := pc.DefaultTenant
+	tenant := b.cfg().AppHarness.DefaultTenant
 
 	createCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	sess, err := ensureChannelPlatformSession(createCtx, svc, st, *b.cfg(), b.adapter, in)
@@ -142,10 +142,10 @@ func ensureChannelPlatformSession(
 	adapter ChannelAdapter,
 	in ChannelInboundTask,
 ) (state.PlatformSession, error) {
-	tenant := cfg.Platform.DefaultTenant
-	appID := cfg.Platform.DefaultApp
+	tenant := cfg.AppHarness.DefaultTenant
+	appID := cfg.AppHarness.DefaultApp
 	windowKey := adapter.WindowKey(in.WorkspaceID, in.GroupID)
-	ttlSeconds := cfg.Platform.SandboxTTLSeconds
+	ttlSeconds := cfg.AppHarness.SandboxTTLSeconds
 	if ttlSeconds <= 0 {
 		ttlSeconds = 1800
 	}
@@ -164,13 +164,10 @@ func ensureChannelPlatformSession(
 		}
 	}
 
-	image := strings.TrimSpace(cfg.Platform.ChannelTaskImage)
-	if image == "" {
-		image = strings.TrimSpace(cfg.Platform.SandboxImage)
-	}
+	image := strings.TrimSpace(cfg.AppHarness.ChannelTaskImage)
 	opts := platformsession.CreateSessionOptions{
 		ExternalRef: windowKey,
-		TemplateID:  strings.TrimSpace(cfg.Platform.ChannelTaskTemplateID),
+		TemplateID:  strings.TrimSpace(cfg.AppHarness.ChannelTaskTemplateID),
 		Metadata:    adapter.BindingMetadata(in.Payload),
 	}
 	if opts.TemplateID == "" {
@@ -195,7 +192,7 @@ func channelSessionEnv(cfg config.Config, svc *platformsession.Service, sessionI
 	publicBase := cfg.Platform.PublicBaseURL
 	llmBase := rewriteSandboxReachableURL(cfg.LLMConfig.APIBase, publicBase)
 	llmModel := cfg.LLMConfig.ModelName
-	mcpURL := sandboxMCPURL(cfg.Harness.MCPListenAddr, publicBase)
+	mcpURL := sandboxMCPURL(cfg.AppHarness.MCPListenAddr, publicBase)
 	mcpToken := svc.IssueInternalToken(sessionID, 24*time.Hour)
 	contextWindow := strconvItoa(cfg.LLMConfig.ContextWindow)
 	if contextWindow == "" {
@@ -207,7 +204,7 @@ func channelSessionEnv(cfg config.Config, svc *platformsession.Service, sessionI
 	}
 	out := map[string]string{
 		"HARNESS_HUB_SESSION_CWD":          "/workspace",
-		"HARNESS_HUB_AGENT_PRESET":         cfg.Harness.AgentPreset,
+		"HARNESS_HUB_AGENT_PRESET":         cfg.AppHarness.AgentPreset,
 		"HARNESS_HUB_MCP_URL":              mcpURL,
 		"HARNESS_HUB_MCP_TOKEN":            mcpToken,
 		"HARNESS_HUB_LLM_CONTEXT_WINDOW":   contextWindow,

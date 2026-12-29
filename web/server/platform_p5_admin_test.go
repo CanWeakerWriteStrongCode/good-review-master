@@ -29,10 +29,10 @@ func TestP5管理端API配额限流停用与内嵌控制台(t *testing.T) {
 		cfg: staticSnapshot(&config.Config{
 			JWTSecret:     jwtSecret,
 			CredentialKey: "p5-cred-key",
-			Harness:       config.HarnessConf{PluginURL: "http://127.0.0.1:1", WorkspaceRoot: t.TempDir()},
+			AppHarness:    config.AppHarnessConf{PluginURL: "http://127.0.0.1:1", WorkspaceRoot: t.TempDir()},
 			Platform: config.PlatformConf{
 				Enabled: true, BasePath: "/v1", DefaultTenant: "default", DefaultApp: "good-review",
-				Runtime: "local", SandboxImage: "test-image:latest", SandboxTTLSeconds: 600,
+				Runtime: "local", SandboxImage: "test-image:latest", SandboxTTLSeconds: 600, PluginURL: "http://127.0.0.1:1",
 			},
 		}),
 		platformStore: st,

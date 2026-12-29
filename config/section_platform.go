@@ -7,9 +7,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// platformSection 云 Harness 平台 API 配置（config.yaml 的 platform 段）。
+// platformSection 云 Harness 平台层（Harness Hub）自身配置（config.yaml 的 platform 段）。
 //
-// 默认 enabled=false：不挂载 /v1 路由，现有 good-review 行为完全不变。
+// 只放平台能力配置（API 路由、计算后端、沙箱 Provider、平台默认配额/镜像/TTL、local 后端工作区）。
+// 应用层（QQ 渠道任务桥接、项目知识 MCP、agent preset 等）的配置在 app_harness 段。
+// 默认 enabled=false：不挂载 /v1 路由。
 type platformSection struct {
 	Enabled           bool   `yaml:"enabled"`
 	BasePath          string `yaml:"base_path"`
@@ -22,19 +24,19 @@ type platformSection struct {
 	SandboxImage      string `yaml:"sandbox_image"`       // 未指定模板时的默认沙箱镜像
 	SandboxTTLSeconds int    `yaml:"sandbox_ttl_seconds"` // 沙箱默认 TTL（秒）
 	// PreviousSecretKeys 历史凭据加密口令（轮换 credential_encryption_key 后保留旧口令用于解密旧密文，轮换完成后清空）。
-	PreviousSecretKeys    []string `yaml:"previous_secret_keys"`
-	ChannelTaskEnabled    bool     `yaml:"channel_task_enabled"`
-	ChannelTaskTemplateID string   `yaml:"channel_task_template_id"`
-	ChannelTaskImage      string   `yaml:"channel_task_image"`
+	PreviousSecretKeys []string `yaml:"previous_secret_keys"`
+	WorkspaceRoot      string   `yaml:"workspace_root"` // 平台 local 后端会话目录根
+	PluginURL          string   `yaml:"plugin_url"`     // 平台 local 后端访问本地插件的回环入口
 }
 
 const (
-	defaultPlatformBasePath         = "/v1"
-	defaultPlatformTenant           = "default"
-	defaultPlatformApp              = "default"
-	defaultPlatformSandboxImage     = "alpine:latest"
-	defaultPlatformTTLSeconds       = 1800
-	defaultPlatformChannelTaskImage = "harness-hub/harness-sandbox:latest"
+	defaultPlatformBasePath      = "/v1"
+	defaultPlatformTenant        = "default"
+	defaultPlatformApp           = "default"
+	defaultPlatformSandboxImage  = "alpine:latest"
+	defaultPlatformTTLSeconds    = 1800
+	defaultPlatformWorkspaceRoot = "data/superagent-sessions"
+	defaultPlatformPluginURL     = "http://127.0.0.1:19300"
 )
 
 // platformReservedPrefixes 平台 API base_path 不能占用的顶层前缀。
@@ -77,10 +79,13 @@ func (s *platformSection) SetDefaults() {
 	if s.SandboxTTLSeconds <= 0 {
 		s.SandboxTTLSeconds = defaultPlatformTTLSeconds
 	}
-	s.ChannelTaskTemplateID = strings.TrimSpace(s.ChannelTaskTemplateID)
-	s.ChannelTaskImage = strings.TrimSpace(s.ChannelTaskImage)
-	if s.ChannelTaskImage == "" {
-		s.ChannelTaskImage = defaultPlatformChannelTaskImage
+	s.WorkspaceRoot = strings.TrimSpace(s.WorkspaceRoot)
+	if s.WorkspaceRoot == "" {
+		s.WorkspaceRoot = defaultPlatformWorkspaceRoot
+	}
+	s.PluginURL = strings.TrimRight(strings.TrimSpace(s.PluginURL), "/")
+	if s.PluginURL == "" {
+		s.PluginURL = defaultPlatformPluginURL
 	}
 }
 
@@ -110,15 +115,11 @@ func (s *platformSection) Validate() error {
 			return err
 		}
 	}
-	if s.ChannelTaskEnabled {
-		if !s.Enabled {
-			return fmt.Errorf("platform.channel_task_enabled=true 需要同时开启 platform.enabled=true")
-		}
-		// runtime 是否为已注册的沙箱后端、是否具备 MultiSession+PullMode 能力由 app 层启动校验
-		// （validatePlatformRuntime），避免 config 包反向依赖 platform/backend。
-		if strings.TrimSpace(s.PublicBaseURL) == "" {
-			return fmt.Errorf("platform.channel_task_enabled=true 需要配置 platform.public_base_url（沙箱回连控制面地址）")
-		}
+	if strings.ContainsAny(s.WorkspaceRoot, "\x00\r\n") {
+		return fmt.Errorf("platform.workspace_root 不能包含控制字符")
+	}
+	if strings.ContainsAny(s.PluginURL, " \t\r\n") || s.PluginURL == "" {
+		return fmt.Errorf("platform.plugin_url 不能为空或包含空白字符")
 	}
 	return nil
 }
@@ -138,20 +139,19 @@ func validPlatformIdentifier(v string) bool {
 
 func (s *platformSection) convert() PlatformConf {
 	return PlatformConf{
-		Enabled:               s.Enabled,
-		BasePath:              s.BasePath,
-		DefaultTenant:         s.DefaultTenant,
-		DefaultApp:            s.DefaultApp,
-		PublicBaseURL:         s.PublicBaseURL,
-		Runtime:               s.Runtime,
-		OpenSandboxDomain:     s.OpenSandboxDomain,
-		OpenSandboxAPIKey:     s.OpenSandboxAPIKey,
-		SandboxImage:          s.SandboxImage,
-		SandboxTTLSeconds:     s.SandboxTTLSeconds,
-		PreviousSecretKeys:    cleanPlatformStringList(s.PreviousSecretKeys),
-		ChannelTaskEnabled:    s.ChannelTaskEnabled,
-		ChannelTaskTemplateID: s.ChannelTaskTemplateID,
-		ChannelTaskImage:      s.ChannelTaskImage,
+		Enabled:            s.Enabled,
+		BasePath:           s.BasePath,
+		DefaultTenant:      s.DefaultTenant,
+		DefaultApp:         s.DefaultApp,
+		PublicBaseURL:      s.PublicBaseURL,
+		Runtime:            s.Runtime,
+		OpenSandboxDomain:  s.OpenSandboxDomain,
+		OpenSandboxAPIKey:  s.OpenSandboxAPIKey,
+		SandboxImage:       s.SandboxImage,
+		SandboxTTLSeconds:  s.SandboxTTLSeconds,
+		PreviousSecretKeys: cleanPlatformStringList(s.PreviousSecretKeys),
+		WorkspaceRoot:      s.WorkspaceRoot,
+		PluginURL:          s.PluginURL,
 	}
 }
 

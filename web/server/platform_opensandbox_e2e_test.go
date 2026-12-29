@@ -55,7 +55,7 @@ func TestP4OpenSandbox真实远程沙箱平台闭环(t *testing.T) {
 				Runtime: "opensandbox", OpenSandboxDomain: domain, OpenSandboxAPIKey: apiKey,
 				SandboxImage: "alpine:latest", SandboxTTLSeconds: 300,
 			},
-			Harness: config.HarnessConf{WorkspaceRoot: t.TempDir()},
+			AppHarness: config.AppHarnessConf{WorkspaceRoot: t.TempDir()},
 		}),
 		platformStore: st,
 	}
