@@ -338,6 +338,11 @@ platform:
   # 平台公开回调基地址：沙箱容器内插件回连控制面的地址，取 WSL2 NAT 网关 + 本机 web_port；
   # 需 Windows 防火墙放行 WSL/docker 网段访问 17090/19100（见 docs/architecture/deployment.md），无需 SSH 反向隧道。
   public_base_url: ""
+  # 平台层计算后端（平台自己拉起/运行 DSH 的方式，只管平台 /v1 会话；QQ 群任务走不走平台由下方 app_harness.mode 决定）：
+  #   local      ：复用本机同一个 DSH 进程（只按会话分工作目录到 workspace_root/platform/ 下，无多会话隔离、不支持拉取模式），通过 plugin_url 推送 Run；
+  #   opensandbox：通过 OpenSandbox server 为每个会话拉起独立 Docker 沙箱跑 DSH（支持多会话隔离、拉取模式、多会话队列）。
+  # opensandbox_domain 可指本机/WSL，也可指远程服务器上的 OpenSandbox server；若指远程服务器，远端沙箱必须能访问
+  # 本平台的 public_base_url 与模型网关/MCP 地址。注意 app_harness.mode=platform_sandbox 时要求 runtime 支持多会话+拉取模式（当前选 opensandbox）。
   runtime: "local"
   # OpenSandbox server 地址（WSL2 内监听 127.0.0.1:8080，Windows 侧可直连 localhost:8080）
   opensandbox_domain: "localhost:8080"
